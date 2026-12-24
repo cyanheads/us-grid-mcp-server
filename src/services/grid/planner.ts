@@ -272,6 +272,8 @@ function seriesOf<Row extends Interval>(
 /** One region over part of a window. */
 interface EiaPart {
   region: RegionRef;
+  /** The share of rows of the scope that asked. */
+  rowsPerSeries: number;
   span: Span;
 }
 
@@ -312,7 +314,13 @@ function gatherEia<Row extends Interval>(
     const groups = await Promise.all(
       groupNear(parts).map(async ({ members, span }) => {
         const regions = byKey(members.map(({ region }) => region));
-        const found = await read(regions, { kind: 'range', ...span }, call);
+        // Rows are counted from the start of the read, and a part can begin hours after it.
+        const rowsPerSeries = Math.max(
+          ...members.map(
+            (part) => part.rowsPerSeries + Math.ceil((part.span.startMs - span.startMs) / HOUR_MS),
+          ),
+        );
+        const found = await read(regions, { kind: 'range', ...span }, { ...call, rowsPerSeries });
         return members.map((part) => {
           const series = partOf(seriesOf(found, part.region), part.span);
           return [part, series] as const;
@@ -362,7 +370,8 @@ function planKind<Row extends Interval>(
   };
 
   const eiaPart = async (region: RegionRef, span: Span, call: CallScope): Promise<Series<Row>> => {
-    const [series] = isEmpty(span) ? [] : await gather([{ region, span }], call);
+    const { rowsPerSeries } = call;
+    const [series] = isEmpty(span) ? [] : await gather([{ region, rowsPerSeries, span }], call);
     return series ?? { gaps: [], segments: [] };
   };
 
@@ -374,7 +383,8 @@ function planKind<Row extends Interval>(
     call: CallScope,
   ): Promise<Series<Row>> => {
     const series = await own(operator, region, { kind: 'range', ...span }, call);
-    const holes = hoursToFill(series.gaps).map((hours) => ({ region, span: hours }));
+    const { rowsPerSeries } = call;
+    const holes = hoursToFill(series.gaps).map((hours) => ({ region, rowsPerSeries, span: hours }));
     return holes.length > 0 ? fill(series, await gather(holes, call)) : series;
   };
 
