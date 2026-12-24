@@ -353,9 +353,9 @@ A bare date means the market's local day. For MISO that is Eastern Standard Time
 
 ### Irregular intervals
 
-NYISO inserts extra real-time intervals: `10:25:00`, `10:25:29`, `10:30:00`, `10:30:29`, `10:30:59`, `10:35:00`. December 2026 had 92 off-grid labels in 24 days. A NYISO row's length is the time since the previous label. For demand and the fuel mix, up to 5.5 minutes counts as one interval, because some labels are a second late; a larger hole is a gap. A price has no such limit: it holds for the whole time between two labels, up to 51 minutes in the files read.
+NYISO inserts extra real-time intervals: `10:25:00`, `10:25:29`, `10:30:00`, `10:30:29`, `10:30:59`, `10:35:00`. December 2026 had 92 off-grid labels in 24 days. A NYISO row's length is the time since the previous label. For demand and the fuel mix, up to 5.5 minutes counts as one interval, because some labels are a second late; a larger hole is a gap. A price has no such limit: it holds for the whole time between two labels, up to 60 minutes in the files read.
 
-**NYISO's early price files label the start.** Through 2005-01-30 a real-time file begins with a label at midnight and each price lasts until the next label; from 2005-01-31 labels are ends. Read this way, 11 months between 2000 and 2005 match NYISO's own hourly prices (`rtlbmp`) within 0.01 USD/MWh in 7,984 of 7,993 hours, with both clock changes. The other nine, all in 2000, were changed in one report and not the other. Read as ends, the early files miss by up to 40 USD/MWh.
+**NYISO's early price files label the start.** Through 2005-01-30 a real-time file begins with a label at midnight and each price lasts until the next label; from 2005-01-31 labels are ends. Read this way, 11 months between 2000 and 2005 match NYISO's own hourly prices (`rtlbmp`) within 0.02 USD/MWh in 8,031 of 8,040 hours, with both clock changes. The other nine, all in 2000, were changed in one report and not the other. Read as ends, the early files miss by up to 40 USD/MWh.
 
 Means are therefore weighted by interval length. In markets with even intervals that equals the plain average.
 
