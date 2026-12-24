@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "us-grid-mcp-server",
   "version": "0.1.1",
-  "description": "Get US wholesale electricity prices, demand, forecasts, and generation by fuel from grid operators and the EIA via MCP. STDIO or Streamable HTTP.",
+  "description": "Get US wholesale electricity prices, demand, forecasts, and generation by fuel from grid operators (CAISO, ERCOT, MISO, NYISO, ISO-NE, SPP) and the EIA via MCP. STDIO or Streamable HTTP.",
   "author": {
     "name": "cyanheads"
   },

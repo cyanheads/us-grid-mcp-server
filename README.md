@@ -1,6 +1,6 @@
 <div align="center">
   <h1>@cyanheads/us-grid-mcp-server</h1>
-  <p><b>Get US wholesale electricity prices, demand, forecasts, and generation by fuel from grid operators and the EIA via MCP. STDIO or Streamable HTTP.</b>
+  <p><b>Get US wholesale electricity prices, demand, forecasts, and generation by fuel from grid operators (CAISO, ERCOT, MISO, NYISO, ISO-NE, SPP) and the EIA via MCP. STDIO or Streamable HTTP.</b>
   <div>9 Tools (+1 opt-in)</div>
   </p>
 </div>
@@ -19,144 +19,83 @@
 
 </div>
 
+<div align="center">
+
+**Public Hosted Server:** [https://us-grid.caseyjhand.com/mcp](https://us-grid.caseyjhand.com/mcp)
+
+</div>
+
 ---
 
 ## Overview
 
-US wholesale electricity data from the grid operators and the U.S. Energy Information Administration (EIA). Look up the price at a place, hub, or node, find when prices spiked, and follow demand, forecasts, and generation by fuel for grid regions. No API key required.
+Current and historical wholesale power prices from six US grid operators, plus demand and generation by fuel across the lower 48. Ask for the price in Houston right now, last week's Texas price spikes, or the solar share of California's generation. No API key needed.
 
-Data results name the operator and report their numbers came from.
+PJM prices need your own PJM key. Some operators restrict commercial use or redistribution: see [Source terms](#source-terms).
 
 ### Tools
 
 | Tool | Description |
 |:---|:---|
-| `usgrid_get_conditions` | What the grid is doing now in a region: demand against forecast, today's peak, fuel mix, hub prices, operator status |
-| `usgrid_get_prices` | Wholesale prices at places, hubs, zones, or node IDs, now or over a window |
-| `usgrid_find_price_spikes` | When and where prices were most extreme, with demand and generation beside each event |
-| `usgrid_get_load` | Demand, demand forecasts, forecast error, and net interchange |
-| `usgrid_get_generation` | Generation by fuel, with optional wind and solar forecasts |
+| `usgrid_get_conditions` | A region's grid right now: demand against forecast, today's peak, fuel mix, hub prices, and operator status |
+| `usgrid_get_prices` | Real-time and day-ahead locational marginal prices (LMPs) at places, hubs, zones, or nodes, now or over a window |
+| `usgrid_find_price_spikes` | When and where prices were highest or lowest, with demand and generation beside each event |
+| `usgrid_get_load` | Demand, demand forecasts, forecast error, net interchange, and optional flows to each neighbor |
+| `usgrid_get_generation` | Generation by fuel, with each fuel's share and optional wind and solar forecasts |
 | `usgrid_find_locations` | What a name could mean: hubs, zones, nodes, and the regions that serve a place |
 | `usgrid_list_reference` | Regions, trading points, fuel names, data history, source terms, and a glossary |
-| `usgrid_dataframe_describe` | Columns, row count, and expiry of staged tables |
-| `usgrid_dataframe_query` | Run one SELECT over staged tables |
-| `usgrid_dataframe_drop` | Remove a staged table; opt-in via `USGRID_DATAFRAME_DROP_ENABLED=true` |
-
-### Coverage
-
-| Source | Prices | Demand and generation |
-|:---|:---|:---|
-| CAISO, ERCOT, MISO, NYISO, SPP | Yes | From the operator |
-| ISO New England | Yes | From EIA |
-| PJM | Only with `PJM_API_KEY` | From EIA |
-| EIA | No | Every balancing authority in the lower 48 |
-
-- Prices are read from the operators. PJM's price reading is built from PJM's documentation and hasn't been checked against the live service.
-- EIA publishes demand and generation by the hour, with sub-regions for demand only. It also serves the hours before an operator's own feed begins.
-- CAISO, ERCOT, and SPP publish wind and solar forecasts. ERCOT and NYISO publish a grid status.
-- Alaska and Hawaii are not covered.
-
-How far back each source goes, and how soon new data appears:
-
-| Source | Prices from | Demand from | Generation from | Delay |
-|:---|:---|:---|:---|:---|
-| CAISO | 39 months ago | 2018-06 | 2018-06 | Minutes; real-time prices within 30 minutes |
-| ERCOT | 2010-12-01 for hubs and load zones; other points keep 7 days (real-time) or 31 days (day-ahead) | Yesterday | Yesterday | Minutes |
-| MISO | 2005-04-01; 5-minute for today, hourly before | Today | Yesterday | Minutes; hourly file the next day |
-| NYISO | 1999-11-18 | 2018-06 | 2016-01 | Minutes |
-| ISO New England | 2017-06-30 real-time, 2015-11-30 day-ahead | EIA | EIA | The last completed hour |
-| SPP | 2014-03-01 | 2017-01-01 | 2011-01-01 | Minutes; some hours for generation older than 2 hours |
-| PJM (with key) | Two years back | EIA | EIA | Minutes |
-| EIA | None | 2015-07-01; sub-regions 2018-07-01 | 2018-07-01 | About 2 days without a key; with one, about 2 hours for demand and 1 day for generation |
-
-EIA's sub-region demand runs 2 to 11 days behind, by area. Day-ahead prices for tomorrow appear once the operator posts them. `usgrid_list_reference` with topic `history` gives the detail, including how much one call can read.
-
-### Places, limits, and outcomes
-
-**Places.** Send a name ("Houston"), a hub or zone ("SP15", "Zone J"), an exact node ID, a county or town with its state ("Cook County, IL"), or a utility ("Seattle City Light"). For prices, a place resolves to the zone its load pays. A name with several real matches returns `ambiguous` with up to 50 candidates; call again with the `id` of one. ZIP codes and coordinates can't be looked up.
-
-**Limits.**
-
-- A call reads the first 10 distinct places or regions and returns the rest in `deferred`. A name has up to 200 characters.
-- Price, demand, and generation rows default to 24 a series, up to 1,000. `next_offset` pages them.
-- `usgrid_find_price_spikes` returns 5 events a market by default, up to 50. Without dates it scans today and the six days before, plus tomorrow's day-ahead prices once published.
-- A call has 45 seconds and a ceiling of 120,000 rows. When it stops early, `next_start` says where to go on. A spike scan that runs out of time is finished by sending the same call again.
-- Requests to CAISO for prices are spaced 5 seconds apart for all callers of one server, so put several locations in one call.
-- SPP real-time prices read about three days a call, or one of the last five days.
-
-**Outcomes.** Each location or region reports its own `outcome`, so one can fail while others succeed: `ok`, `partial`, `no_data`, `ambiguous`, `not_found`, `price_not_covered`, `no_market`, `needs_eia_key`, `forecast_not_published`, `upstream_unavailable`, `none_found` (no price passed a spike threshold), or `not_published` (a conditions block no source has). `guidance` says what to do next.
-
-**Gaps.** Missing time is listed in `gaps` with a reason: `not_published_yet`, `before_history`, `missing_upstream`, `needs_eia_key`, `upstream_unavailable`, `key_rejected`, `time_budget`, or `row_ceiling`.
-
-### Staged tables and SQL
-
-Set `stage: true` on `usgrid_get_prices`, `usgrid_get_load`, or `usgrid_get_generation` to store every row read as one DuckDB table. The result's `dataset` field names it. Read its columns with `usgrid_dataframe_describe`, then query it with `usgrid_dataframe_query`. A table lives for up to 24 hours; `expires_at` gives the time. The store keeps the 200 newest tables, with up to 2,000,000 rows in all.
-
-A query is one SELECT. A page holds up to 10,000 rows and 8 MB, a query has 45 seconds, and two run at a time over all callers. Writes, files, and system catalogs are refused, and so are some functions by name and statements whose functions lengthen a text too far.
-
-`CANVAS_PROVIDER_TYPE=none` turns staging off. The Claude Desktop bundle has no tables. Over HTTP with auth `none`, callers share one table store, so `usgrid_dataframe_describe` needs a table name.
-
-### Source terms
-
-Credit each source named in a result. Some limit reuse, so read the source's own terms before you redistribute its data.
-
-| Source | Credit | Reuse |
-|:---|:---|:---|
-| [CAISO](https://www.caiso.com/privacy-terms-of-use) | California ISO | Permitted with credit |
-| [ERCOT](https://www.ercot.com/help/terms) | ERCOT | Raw public data may be used and redistributed |
-| [MISO](https://www.misoenergy.org/meet-miso/legal-and-privacy) | MISO | The website notice restricts redistribution and automated access. MISO also offers these prices through a public data API, at most one request a minute per link |
-| [NYISO](https://www.nyiso.com/legal-notice) | NYISO | The notice grants no license. It bars republishing images and video |
-| [ISO-NE](https://www.iso-ne.com/legal-privacy) | ISO New England | The notice warns that duplication or non-personal use may violate copyright |
-| [SPP](https://portal.spp.org/terms-of-use) | Southwest Power Pool | Copying and distribution permitted with citation. Commercial use needs SPP's written authorization |
-| PJM | PJM Interconnection | PJM limits non-members to internal use, and they may not republish |
-| [EIA](https://www.eia.gov/about/copyrights_reuse.php) | U.S. Energy Information Administration | Public domain; EIA asks for acknowledgment |
-
-This server is independent of all of these organizations.
+| `usgrid_dataframe_describe` | Columns, units, and expiry of tables saved with `stage: true` |
+| `usgrid_dataframe_query` | Run SQL over those tables |
+| `usgrid_dataframe_drop` | Remove a saved table; opt-in via `USGRID_DATAFRAME_DROP_ENABLED=true` |
 
 ## Capability reference
 
 ### `usgrid_get_conditions` <sub>tool</sub>
 
-- `regions`: grid operators, states, cities, counties, or EIA codes; a place inside a region gets the whole region's conditions
-- Returns `demand`, `peak` (today), `generation`, `prices` (real-time and day-ahead at the region's hubs or main points), and `status` blocks, each with its own `outcome` and time
+- `regions`: grid operators, states, cities, counties, or U.S. Energy Information Administration (EIA) codes. A place inside a region gets the whole region's conditions
+- Returns `demand`, `peak`, `generation`, `prices`, and `status` blocks, each with its own `outcome` and time. Only ERCOT and NYISO publish a status
 
 ---
 
 ### `usgrid_get_prices` <sub>tool</sub>
 
-- `locations` (up to 50 entries, 10 read), `market_type` `real_time`, `day_ahead`, or `both` (default), optional `start` and `end`; without them, the latest interval
-- Each result has a `summary` of the whole window (mean, `min`, `max`, time below zero) and a page of `rows` in USD/MWh, with `energy`, `congestion`, `loss`, and `ghg` where the operator publishes them
-- `interval` `hourly` (default) or `native` sets the row length; a bare date means the market's local day
+- `locations`: places, hubs, zones, or node IDs. `market_type` is `real_time`, `day_ahead`, or `both` (default)
+- Without `start` and `end`, returns the latest interval. Over a window, `interval` makes rows `hourly` (default) or `native`
+- Prices are in USD/MWh, with `energy`, `congestion`, `loss`, and `ghg` parts where published. `summary` covers the whole window: mean, `min`, `max`, and time below zero
+- `include_days` adds each local day's mean, low, and high, and with both markets how far real time came in above or below day-ahead
 
 ---
 
 ### `usgrid_find_price_spikes` <sub>tool</sub>
 
-- `where` takes up to 10 markets or places; a place scans its whole market. A western utility outside CAISO, such as "Seattle", is scanned alone at its one load point
-- `direction` `high` (default) or `low`, optional `threshold`; without one, events are the most extreme 1% of intervals, and at least 12
-- Each event has its peak, every scanned location's price at that moment, and demand and generation for that hour and the one before (`include_context`, default on). These conditions don't say what caused the price
+- `where`: markets or places. A place scans its whole market, except a western utility's area, such as Seattle, which is scanned alone. `only_named: true` scans only the places you name
+- Scans `real_time` (default) or `day_ahead` prices, over the last 7 days unless you send dates. `direction` is `high` (default) or `low`
+- Without a `threshold`, events come from the most extreme 1% of intervals, and at least 12; a window that mixes hourly and shorter prices, as MISO's does up to today, is ranked by clock hour. `limit` is 5 events a market by default, up to 50
+- Each event has its peak, every scanned location's price at that moment, and demand and generation around it, which don't show what caused the price
 
 ---
 
 ### `usgrid_get_load` <sub>tool</sub>
 
-- `regions` including sub-regions such as Chicago or New York City; without dates, today through the last forecast hour
-- Rows carry `demand_mw`, day-ahead and latest forecasts, `error_mw`, and `net_interchange_mw` (from EIA only); `summary` gives the peak and mean forecast error
-- `source: "eia"` reads every region on one basis
+- `regions`: as in `usgrid_get_conditions`, plus sub-regions such as Chicago or New York City. Without dates, returns today through the last forecast hour
+- Rows carry `demand_mw`, day-ahead and latest forecasts, `error_mw`, and `net_interchange_mw` (EIA only). `summary` has the peak, the forecast peak, and the mean error
+- Forecasts reach 5 to 7 days ahead in ERCOT, NYISO, and SPP. `source: "eia"` reads every region from EIA, to compare them on one basis
+- `include_neighbors` adds a balancing authority's hourly imports from and exports to each neighbor, from 2015-07 to a day or two ago
 
 ---
 
 ### `usgrid_get_generation` <sub>tool</sub>
 
-- `regions` and an optional window; without dates, the latest interval. A sub-region gets its parent authority's generation
-- Rows give MW by fuel, with storage negative while charging; `summary` gives each fuel's average and share; `fuels` filters them
-- `include_forecast` adds wind and solar forecasts where published; `source: "eia"` compares regions on one basis
+- `regions`: a place inside a region gets the whole region's generation. Without dates, returns the latest interval. `source: "eia"` works here too
+- Rows give MW by fuel, with storage negative while charging. `summary` has each fuel's average and share, and average net imports where the operator lists them (CAISO and MISO)
+- Where EIA's fuels don't add up to EIA's own total, `eia_total_mw` gives that total beside them
+- `fuels` keeps only the fuels you name. `include_forecast` adds wind and solar forecasts for CAISO, ERCOT, and SPP
 
 ---
 
 ### `usgrid_find_locations` <sub>tool</sub>
 
-- `query` is a name, part of a name, or an ID; `market` and `types` filter; `limit` defaults to 25, up to 500
+- `query`: a name, part of a name, or an ID. `market` and `types` filter; `limit` defaults to 25, up to 500
 - Each match has an `id` that works as input, its market and grid region, and `available`, the tools that have data for it
 
 ---
@@ -164,28 +103,28 @@ This server is independent of all of these organizations.
 ### `usgrid_list_reference` <sub>tool</sub>
 
 - `topic`: `regions`, `trading_points`, `fuels`, `history`, `terms`, or `glossary`; optional `market`
-- Reads bundled tables and this server's settings, with no call to a source
+- Answers from bundled tables, without calling a source
 
 ---
 
 ### `usgrid_dataframe_describe` <sub>tool</sub>
 
-- Optional `name`; without it, lists every staged table
+- Optional `name`; without it, lists every saved table. Over HTTP with auth `none`, callers share one table store, so the name is required
 - Returns each table's columns with types and units, row count, the request behind it, and expiry
 
 ---
 
 ### `usgrid_dataframe_query` <sub>tool</sub>
 
-- `sql` is one DuckDB SELECT; joins, aggregates, window functions, and CTEs work
-- `limit` defaults to 100, up to 10,000; page with `offset` and an `ORDER BY`
+- `sql`: one DuckDB `SELECT`. Joins, aggregates, window functions, and CTEs work; writes, files, and system catalogs are refused
+- `limit` defaults to 100 rows, up to 10,000 rows or 8 MB a page. Page with `offset` and an `ORDER BY`
 
 ---
 
 ### `usgrid_dataframe_drop` <sub>tool</sub>
 
-- `name` of the table to remove; `dropped` is false when no table has that name
-- Off unless `USGRID_DATAFRAME_DROP_ENABLED=true`; tables also expire on their own
+- `name`: the table to remove. `dropped` is false when no table has that name
+- Off by default, since tables expire on their own
 
 ## Features
 
@@ -193,19 +132,79 @@ Built on [`@cyanheads/mcp-ts-core`](https://github.com/cyanheads/mcp-ts-core): s
 
 Grid-specific:
 
-- One schema for seven operators' formats and clocks; intervals are labeled by their start, in UTC and local time
-- Plain place names resolve to price points and balancing authorities
-- One request budget per source, shared by all callers, with results cached in memory
+- Ask by place: "Houston", "Zone J", "Cook County, IL", "Seattle City Light", or an exact node ID. A price lookup finds the zone that place's load pays. ZIP codes and coordinates don't work
+- One format for every operator: the same fuel names, and intervals labeled by their start in UTC and market-local time. A bare date means the market's local day
+- SQL over results: `stage: true` on the price, load, and generation tools saves every row read as a DuckDB table, named in `dataset`. The Claude Desktop bundle leaves this out
 
 Agent-friendly output:
 
-- Provenance: `sources` names each report, its URL, when it was read, its `basis`, and whether it is preliminary or final
-- Partial failure: per-item `outcome`, `guidance`, and `gaps`, so missing time is listed and not filled in
-- Ambiguity is returned as `candidates`, not guessed
+- Provenance: `sources` names each report behind the numbers, its URL, when it was read, and whether it is preliminary or final. `basis` separates measurements, market results, and forecasts
+- Partial failure: each place or region has its own `outcome`, and `guidance` says what to do next
+- Missing time: `gaps` lists every stretch without data and the `reason`. An EIA 0 that its other figures don't bear out counts as missing. When EIA stands in for a missing hour of an operator's demand or generation, `sources` says so
+- Ambiguity: a name with several real matches returns `candidates`; call again with the `id` of one
+- A bundled skill, `us-grid-guide` (`skill://us-grid-guide/SKILL.md`): the checks to make before comparing places or periods, or explaining a price
+
+### Coverage
+
+| Market | Prices since | Real-time interval | Demand since | Generation since | Newest demand and generation |
+|:---|:---|:---|:---|:---|:---|
+| CAISO | 39 months ago | 5 minutes | 2015-07 | 2018-06 | Minutes ago |
+| ERCOT | 2010-12 | 15 minutes | 2015-07 | 2018-07 | Minutes ago |
+| MISO | 2005-04 | 5 minutes today, hourly before | 2015-07 | 2018-07 | Minutes ago |
+| NYISO | 1999-11 | 5 minutes | 2015-07 | 2016-01 | Minutes ago |
+| ISO New England | 2015-11 day-ahead, 2017-06 real-time | 1 hour | 2015-07 | 2018-07 | 2 days ago |
+| SPP | 2014-03 | 5 minutes | 2015-07 | 2011-01 | Minutes ago |
+| PJM | 2 years ago, with `PJM_API_KEY` | 5 minutes today, hourly before | 2015-07 | 2018-07 | 2 days ago |
+| Western utilities in CAISO's real-time market | Up to 39 months ago | 5 minutes | 2015-07 | 2018-07 | 2 days ago |
+| Rest of the lower 48 | No market price | None | 2015-07 | 2018-07 | 2 days ago |
+
+- CAISO, ERCOT, MISO, NYISO, and SPP supply their own recent demand and generation. EIA supplies older dates and every other area, by the hour
+- A free `EIA_API_KEY` cuts "2 days ago" to about 2 hours for demand and 1 day for generation
+- Without that key, ERCOT and MISO can also have a gap of a day or so, because their own feeds go back only to yesterday (only today for MISO demand)
+- Day-ahead prices include tomorrow once the operator posts them. Real-time prices appear within minutes, or up to 30 for CAISO; ISO New England's cover the last completed hour
+- Demand for sub-regions such as Chicago starts in 2018-07 and runs 2 to 11 days behind. New York's zones are minutes behind
+- ERCOT nodes other than hubs and load zones go back only 7 days in real time and 31 days day-ahead
+- Some hours of SPP generation from earlier in the day can be missing until SPP updates its yearly file
+- PJM price support is written to PJM's documentation and unverified against the live service
+
+`usgrid_list_reference` with topic `history` lists each source's start date, delay, and how much one call can read.
+
+### Limits
+
+| What | Limit |
+|:---|:---|
+| Places or regions | The first 10 distinct ones a call; the rest come back in `deferred` |
+| Rows | 24 a series by default, up to 1,000; `next_offset` pages through the rest |
+| One call | 45 seconds or 120,000 rows; `next_start` says where to resume. To finish an incomplete spike scan, send the same call again |
+| CAISO prices | Requests are spaced 5 seconds apart for all callers, so put several locations in one call |
+| SPP real-time prices | About 3 days a call, or 1 of the last 5 days |
+| NYISO prices | Zones and interfaces, no individual nodes |
+| Saved tables | Up to 24 hours; the store keeps the newest 200, with up to 2,000,000 rows in all |
+
+### Source terms
+
+Credit each source named in a result, and read its own terms before you redistribute the data. This server is independent of all of these organizations.
+
+| Source | Credit | Reuse |
+|:---|:---|:---|
+| [CAISO](https://www.caiso.com/privacy-terms-of-use) | California ISO | Permitted with credit |
+| [ERCOT](https://www.ercot.com/help/terms) | ERCOT | Raw public data may be used and redistributed |
+| [MISO](https://www.misoenergy.org/meet-miso/legal-and-privacy) | MISO | Website notice restricts redistribution and automated access; MISO also offers these prices through a public data API |
+| [NYISO](https://www.nyiso.com/legal-notice) | NYISO | Notice grants no license, and bars republishing images and video |
+| [ISO-NE](https://www.iso-ne.com/legal-privacy) | ISO New England | Notice warns that duplication or non-personal use may violate copyright |
+| [SPP](https://portal.spp.org/terms-of-use) | Southwest Power Pool | Copying and distribution permitted with citation; commercial use needs SPP's written authorization |
+| PJM | PJM Interconnection | Non-members are limited to internal use and may not republish |
+| [EIA](https://www.eia.gov/about/copyrights_reuse.php) | U.S. Energy Information Administration | Public domain; EIA asks for acknowledgment |
 
 ## Getting started
 
-Add it to Claude Code:
+Connect to the hosted instance, no install:
+
+```sh
+claude mcp add --transport http us-grid-mcp-server https://us-grid.caseyjhand.com/mcp
+```
+
+Or run it locally. Add it to Claude Code:
 
 ```sh
 claude mcp add us-grid-mcp-server -- npx -y @cyanheads/us-grid-mcp-server
@@ -224,10 +223,17 @@ For other clients, add this to the MCP config file:
 }
 ```
 
-No key is needed. Two optional keys add data:
+Then ask, for example:
 
-- `EIA_API_KEY` ([free](https://www.eia.gov/opendata/register.php)) adds the most recent hours, about the last two days, of demand and generation for regions without a public operator feed.
-- `PJM_API_KEY` (your own Data Miner 2 key) turns on PJM prices. PJM limits non-members to internal use and bars republishing, so leave it unset on a server other people use.
+- "What are wholesale power prices in Houston and Boston right now?"
+- "When did Texas prices spike last week, and how much wind was running?"
+- "How far apart were day-ahead and real-time prices in New York City yesterday?"
+- "What share of California's generation was solar in June?"
+
+Two optional keys add data. Pass one with `-e EIA_API_KEY=your-key` after the server name, or in an `env` block:
+
+- `EIA_API_KEY` ([free](https://www.eia.gov/opendata/register.php)): fresher demand and generation for PJM, New England, and other areas without a public operator feed
+- `PJM_API_KEY` (your own Data Miner 2 key): PJM prices. PJM bars non-members from republishing its data, so leave it unset on a server other people use
 
 For Docker or a source build, see [Running the server](#running-the-server).
 
@@ -235,13 +241,14 @@ For Docker or a source build, see [Running the server](#running-the-server).
 
 | Variable | Description | Default |
 |:---|:---|:---|
-| `EIA_API_KEY` | EIA API key. Adds the most recent hours of demand and generation for regions without a public operator feed. | — |
-| `PJM_API_KEY` | PJM Data Miner 2 key. Turns on PJM prices. | — |
+| `EIA_API_KEY` | EIA API key, for fresher demand and generation. | — |
+| `PJM_API_KEY` | PJM Data Miner 2 key, for PJM prices. | — |
 | `USGRID_DISABLED_MARKETS` | Comma-separated operators to switch off: `CAISO`, `ERCOT`, `MISO`, `NYISO`, `ISO-NE`, `SPP`, `PJM`. Their demand and generation then come from EIA. | — |
 | `USGRID_DATAFRAME_DROP_ENABLED` | `true` registers `usgrid_dataframe_drop`. | `false` |
-| `CANVAS_PROVIDER_TYPE` | Table engine; `none` turns staging off. | `duckdb` |
+| `CANVAS_PROVIDER_TYPE` | Table engine behind `stage`: `duckdb`, or `none` to turn off saved tables and the `usgrid_dataframe_*` tools. | `duckdb` |
 | `MCP_TRANSPORT_TYPE` | Transport: `stdio` or `http`. | `stdio` |
 | `MCP_HTTP_PORT` | HTTP server port. | `3010` |
+| `MCP_SESSION_MODE` | HTTP session mode: `stateless`, `stateful`, or `auto`. | `stateless` |
 | `MCP_AUTH_MODE` | Authentication: `none`, `jwt`, or `oauth`. | `none` |
 | `MCP_LOG_LEVEL` | Log level (`debug`, `info`, `warning`, `error`, etc.). | `info` |
 | `LOG_TOOL_FAILURE_PAYLOADS` | Log each failed tool call's arguments and result, redacted by key name and capped at `LOG_TOOL_FAILURE_PAYLOAD_MAX_BYTES` (default `16384`). A secret inside a free-form value is not redacted. | `false` |
@@ -305,7 +312,8 @@ The image defaults to HTTP transport on port 3010, stateless session mode, and l
 | `src/services/grid` | Clocks, intervals, fuels, source selection, and price spikes. |
 | `src/services/places` | Place resolution and the bundled place tables. |
 | `src/services/net` | Fetching, request pacing, caching, and file readers. |
-| `src/services/canvas-bridge` | Staged tables and the limits on SQL. |
+| `src/services/canvas-bridge` | Tables saved with `stage`, and the limits on SQL. |
+| `skills` | The published skill, for agents that use the server. |
 | `scripts` | Build, devcheck, and lint tooling, plus the place-table builder. |
 | `tests` | Unit and integration tests, mirroring the `src/` structure. |
 | `docs` | Design and directory tree. |

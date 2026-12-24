@@ -1,12 +1,18 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.cyanheads/us-grid-mcp-server",
-  "description": "Get US wholesale electricity prices, demand, forecasts, and generation by fuel.",
+  "description": "Get US wholesale electricity prices, demand, and generation by fuel from grid operators and EIA.",
   "repository": {
     "url": "https://github.com/cyanheads/us-grid-mcp-server",
     "source": "github"
   },
   "version": "0.1.1",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://us-grid.caseyjhand.com/mcp"
+    }
+  ],
   "packages": [
     {
       "registryType": "npm",
@@ -44,7 +50,7 @@
         },
         {
           "name": "CANVAS_PROVIDER_TYPE",
-          "description": "Framework setting; this server defaults it to duckdb. none turns staging off.",
+          "description": "Table engine behind stage: duckdb (the default), or none to turn off staged tables and the usgrid_dataframe_* tools.",
           "format": "string",
           "isRequired": false,
           "default": "duckdb",
@@ -98,7 +104,7 @@
         },
         {
           "name": "CANVAS_PROVIDER_TYPE",
-          "description": "Framework setting; this server defaults it to duckdb. none turns staging off.",
+          "description": "Table engine behind stage: duckdb (the default), or none to turn off staged tables and the usgrid_dataframe_* tools.",
           "format": "string",
           "isRequired": false,
           "default": "duckdb",

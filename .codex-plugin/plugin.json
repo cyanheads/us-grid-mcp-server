@@ -1,7 +1,7 @@
 {
   "name": "us-grid-mcp-server",
   "version": "0.1.1",
-  "description": "Get US wholesale electricity prices, demand, forecasts, and generation by fuel from grid operators and the EIA via MCP. STDIO or Streamable HTTP.",
+  "description": "Get US wholesale electricity prices, demand, forecasts, and generation by fuel from grid operators (CAISO, ERCOT, MISO, NYISO, ISO-NE, SPP) and the EIA via MCP. STDIO or Streamable HTTP.",
   "author": {
     "name": "cyanheads",
     "email": "casey@caseyjhand.com",
@@ -14,11 +14,8 @@
     "mcp",
     "mcp-server",
     "model-context-protocol",
-    "electricity",
-    "power-grid",
-    "energy-data",
     "electricity-prices",
-    "lmp",
+    "energy-data",
     "caiso",
     "ercot",
     "miso",
@@ -38,7 +35,7 @@
   "mcpServers": "./.codex-plugin/mcp.json",
   "interface": {
     "displayName": "us-grid-mcp-server",
-    "shortDescription": "Get US wholesale electricity prices, demand, forecasts, and generation by fuel from grid operators and the EIA via MCP. STDIO or Streamable HTTP.",
+    "shortDescription": "Get US wholesale electricity prices, demand, forecasts, and generation by fuel from grid operators (CAISO, ERCOT, MISO, NYISO, ISO-NE, SPP) and the EIA via MCP. STDIO or Streamable HTTP.",
     "longDescription": "Read-only access to US wholesale electricity data. Read real-time and day-ahead prices from the CAISO, ERCOT, MISO, NYISO, ISO New England, and SPP markets, and from PJM with your own key, along with demand, demand forecasts, and generation by fuel for grid regions across the Lower 48. Start from a place name, a trading hub, or an exact node ID; every result names the operator and report it came from. No key is needed; an optional free EIA key adds the most recent hours, about the last two days, of demand and generation for areas without a public operator feed.",
     "developerName": "cyanheads",
     "category": "data",
