@@ -234,6 +234,26 @@ export function upstreamUnavailableGuidance(source: SourceId): string {
   return `${source} did not answer. Call again for this item in a few minutes.`;
 }
 
+/* ── Conditions, which are read for now and take no window ───────────── */
+
+/** `partial` in conditions: nothing failed. `retryAfterSec` is set when a queue or a pause was in the way. */
+export const notAskedGuidance = (source: SourceId, retryAfterSec: number | undefined): string =>
+  retryAfterSec === undefined
+    ? 'This call ran out of time before reading this. Send the same call again.'
+    : `${source} could not be asked within this call. Send the same call again in ${Math.ceil(retryAfterSec)} seconds.`;
+
+/** `no_data` in conditions: the source has this as a rule. */
+export function nothingNowGuidance({ asked, id }: SeriesQuestion, source: SourceId): string {
+  const [tool, input] = isPriceType(asked)
+    ? ['usgrid_get_prices', 'locations']
+    : [asked === 'demand' ? 'usgrid_get_load' : 'usgrid_get_generation', 'regions'];
+  return `${source} has nothing for this now, and may be late. Call again in a few minutes. For earlier hours, call ${tool} with ${input} ["${id}"], start, and end.`;
+}
+
+/** `partial` for today's peak, when part of the day so far is missing. */
+export const hiddenPeakGuidance = (gaps: readonly Gap[], source: SourceId): string =>
+  `${source} has nothing from ${spansOf(gaps)}, so today's peak so far may have been higher.`;
+
 /** `needs_eia_key`: the window is past the end of EIA's files. A key adds little to the fuel mix. */
 export function needsEiaKeyGuidance(
   asked: 'demand' | 'generation',

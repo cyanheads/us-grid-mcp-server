@@ -7,7 +7,7 @@
 import type { z } from '@cyanheads/mcp-ts-core';
 import { internalError } from '@cyanheads/mcp-ts-core/errors';
 import { getGridService } from '@/services/grid/grid-service.js';
-import type { CallScope, Interval, Series, Window } from '@/services/grid/types.js';
+import type { CallScope, Interval, LoadRow, Series, Window } from '@/services/grid/types.js';
 import { regionOf, regionText } from '@/services/places/bundled-places.js';
 import type { Matched, RegionMatch } from '@/services/places/types.js';
 import { describeFailures, type FailureReport } from './errors.js';
@@ -178,6 +178,26 @@ export function allFailed(items: readonly ReadItem<Interval>[]): FailureReport |
       retryAfterSec: retryAfter(gaps),
     })),
   );
+}
+
+/** What to know about EIA's demand for California, where any of these series has it. */
+export function chargingNotices(
+  loads: readonly { region: RegionMatch; series: Series<LoadRow> }[],
+): string[] {
+  const countsCharging = loads.some(
+    ({ region, series }) =>
+      region.authority === 'CISO' &&
+      series.segments.some(
+        ({ rows, sources }) =>
+          sources.some(({ source }) => source === 'EIA') &&
+          rows.some(({ demandMw }) => demandMw !== undefined),
+      ),
+  );
+  return countsCharging
+    ? [
+        "EIA's demand for CISO and its sub-regions counts batteries as they charge, which added up to about 10,000 MW around midday in late 2026. The day-ahead forecast leaves charging out, so midday errors run high.",
+      ]
+    : [];
 }
 
 /** What to say when the rows of a result hold more than one kind of number. */

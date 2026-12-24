@@ -9,6 +9,7 @@ import { ALL_SOURCES_UNAVAILABLE, INVALID_WINDOW } from '@/mcp-server/tools/shar
 import {
   allFailed,
   basisNotices,
+  chargingNotices,
   type RegionRead,
   readRegions,
   readsIn,
@@ -266,16 +267,11 @@ const usesEiaForecast = ({ match, series }: LoadRead): boolean =>
       rows.some(({ dayAheadForecastMw }) => dayAheadForecastMw !== undefined),
   );
 
-const countsCharging = ({ match, series }: LoadRead): boolean =>
-  match.region.authority === 'CISO' &&
-  series.segments.some(
-    ({ rows, sources }) =>
-      sources.some(({ source }) => source === 'EIA') &&
-      rows.some(({ demandMw }) => demandMw !== undefined),
-  );
-
 /** What to know about the numbers before using them. */
 function dataNotices(reads: readonly LoadRead[]): string[] {
+  const charging = chargingNotices(
+    reads.map(({ match, series }) => ({ region: match.region, series })),
+  );
   const lacksInterchange = reads.some(
     ({ series: { segments } }) =>
       segments.some(({ sources }) => sources.some(({ source }) => source !== 'EIA')) &&
@@ -304,10 +300,9 @@ function dataNotices(reads: readonly LoadRead[]): string[] {
           `EIA's day-ahead forecast for SPP's regions runs several percent above demand most of the time, so an error against it says little. SPP's own forecast is used with source "auto", for up to ${SPP_LOAD_DAYS} days at a time, back to January 1 of last year.`,
         ]
       : []),
-    ...(reads.some(countsCharging)
-      ? [
-          'EIA\'s demand for CISO and its sub-regions counts batteries as they charge, which added up to about 10,000 MW around midday in late 2026. The day-ahead forecast leaves charging out, so midday errors run high. CAISO\'s own demand for CISO leaves it out too, and source "auto" reads that.',
-        ]
+    ...charging,
+    ...(charging.length > 0 && getGridService().operators.has('CAISO')
+      ? ['CAISO\'s own demand for CISO leaves charging out too, and source "auto" reads it.']
       : []),
     ...poorForecasts.values(),
   ];

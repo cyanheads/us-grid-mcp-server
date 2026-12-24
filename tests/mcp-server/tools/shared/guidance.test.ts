@@ -11,6 +11,7 @@ import {
   GENERATION_ONLY_AUTHORITIES,
   needsEiaKeyGuidance,
   noMarketGuidance,
+  notAskedGuidance,
   priceNotCoveredGuidance,
   realTimeOnlyGuidance,
   type SeriesQuestion,
@@ -92,6 +93,17 @@ describe('a series cut short', () => {
         isScan: true,
       }),
     ).toContain('Reading stopped at 2026-07-04T07:00:00Z.');
+  });
+});
+
+describe('a block of conditions with no time left for it', () => {
+  it('is asked for again at once, or when its source can be asked', () => {
+    expect(notAskedGuidance('SPP', undefined)).toBe(
+      'This call ran out of time before reading this. Send the same call again.',
+    );
+    expect(notAskedGuidance('SPP', 12.4)).toBe(
+      'SPP could not be asked within this call. Send the same call again in 13 seconds.',
+    );
   });
 });
 

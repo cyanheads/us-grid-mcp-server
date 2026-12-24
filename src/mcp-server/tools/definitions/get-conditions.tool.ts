@@ -12,12 +12,17 @@ import {
   type FailedItem,
 } from '@/mcp-server/tools/shared/errors.js';
 import {
+  GENERATION_ONLY_AUTHORITIES,
+  hiddenPeakGuidance,
   noMarketGuidance,
+  notAskedGuidance,
+  nothingNowGuidance,
   priceNotCoveredGuidance,
   type SeriesQuestion,
   upstreamUnavailableGuidance,
 } from '@/mcp-server/tools/shared/guidance.js';
 import {
+  chargingNotices,
   foundFor,
   type RegionSeries,
   readByRegion,
@@ -27,6 +32,7 @@ import {
 } from '@/mcp-server/tools/shared/regions.js';
 import { renderFields } from '@/mcp-server/tools/shared/render.js';
 import {
+  dataEnrichment,
   fuelMwOutput,
   itemsInput,
   type Outcome,
@@ -53,7 +59,7 @@ import {
   summarizeLoad,
   totalMw,
 } from '@/services/grid/intervals.js';
-import { currentInterval, endOf } from '@/services/grid/series.js';
+import { currentInterval, endOf, missingGaps } from '@/services/grid/series.js';
 import type {
   CallScope,
   Fuel,
@@ -69,7 +75,7 @@ import type {
   SourceRef,
   Window,
 } from '@/services/grid/types.js';
-import { failedRead } from '@/services/net/fetch.js';
+import { type FailedRead, failedRead } from '@/services/net/fetch.js';
 import { OPERATOR_IDS } from '@/services/operators/operator-ids.js';
 import { pointsIn, pointText, regionText } from '@/services/places/bundled-places.js';
 import type { RegionMatch, TradingPointRow } from '@/services/places/types.js';
@@ -82,6 +88,7 @@ const LATEST: Window = { kind: 'latest' };
 const BLOCK_OUTCOMES = [
   'ok',
   'partial',
+  'no_data',
   'not_published',
   'needs_eia_key',
   'price_not_covered',
@@ -97,7 +104,7 @@ const blockFields = {
   outcome: z
     .enum(BLOCK_OUTCOMES)
     .describe(
-      'What happened to this block. partial has a part missing; not_published means the source publishes nothing for it now; any other value but ok names why there is no data.',
+      'What happened to this block. partial has a part missing, or time ran out before it was read; no_data means the source has nothing for it now; not_published means no source has it for this region; any other value but ok names why there is no data.',
     ),
   guidance: outcomeFields.guidance,
   available_through: outcomeFields.available_through,
@@ -219,7 +226,7 @@ const resultOutput = z
       'ambiguous',
       'not_found',
     ]).describe(
-      'ok when every block has what its source publishes, partial when some have, and otherwise why there is nothing. Each block has its own outcome.',
+      'ok when every block has what its source publishes, partial when some have or time ran out, and otherwise why there is nothing. Each block has its own outcome.',
     ),
     region: regionOutput.optional(),
     demand: demandOutput.optional(),
@@ -275,7 +282,7 @@ async function readPrices(
   return new Map(found.flat());
 }
 
-type StatusRead = { failed: { retryAfterSec?: number } } | { status: OperatorStatus };
+type StatusRead = { failed: FailedRead } | { status: OperatorStatus };
 
 /** Each operator's status. One that publishes none, or isn't in use, has no entry. */
 async function readStatuses(
@@ -309,36 +316,43 @@ interface BlockHead {
 
 /** A block's outcome, and what to do about any but `ok`. This tool takes no window of its own. */
 function toHead(question: SeriesQuestion): BlockHead {
-  const { gaps, segments } = question.series;
-  const hasRows = segments.length > 0;
-  const unread = gaps.find(
-    ({ filledBy, reason }) =>
-      filledBy === undefined && (reason === 'upstream_unavailable' || reason === 'time_budget'),
-  );
+  const { asked, id, series } = question;
+  const gaps = missingGaps(series);
+  const hasRows = series.segments.length > 0;
+  if (hasRows && gaps.length === 0) return { outcome: 'ok' };
   const { guidance, next_start: _, ...details } = outcomeDetails(question);
-  if (unread) {
+  const stop = gaps.find(({ reason }) => reason === 'time_budget');
+  if (stop) {
+    const guidance = notAskedGuidance(stop.source ?? question.source, stop.retryAfterSec);
+    return { outcome: 'partial', ...details, guidance };
+  }
+  const failed = gaps.find(({ reason }) => reason === 'upstream_unavailable');
+  if (failed) {
     return {
       outcome: hasRows ? 'partial' : 'upstream_unavailable',
       ...details,
-      guidance: upstreamUnavailableGuidance(unread.source ?? question.source),
+      guidance: upstreamUnavailableGuidance(failed.source ?? question.source),
     };
   }
-  if (hasRows) return { outcome: 'ok' };
-  const outcome = priceOutcome(question.series);
+  const source = gaps[0]?.source ?? question.source;
+  const outcome = priceOutcome(series);
+  if (outcome === 'partial') {
+    // Only today's peak is read over more than one interval.
+    return { outcome, ...details, guidance: hiddenPeakGuidance(gaps, source) };
+  }
   if (outcome === 'needs_eia_key') {
-    const withWindow =
-      question.asked === 'generation' ? 'usgrid_get_generation' : 'usgrid_get_load';
+    const withWindow = asked === 'generation' ? 'usgrid_get_generation' : 'usgrid_get_load';
     return {
       outcome,
       ...details,
-      guidance: `${guidance} To send a window, call ${withWindow} with regions ["${question.id}"], start, and end.`,
+      guidance: `${guidance} To send a window, call ${withWindow} with regions ["${id}"], start, and end.`,
     };
   }
-  return {
-    outcome: outcome === 'price_not_covered' ? outcome : 'not_published',
-    ...details,
-    ...(guidance !== undefined && { guidance }),
-  };
+  if (outcome === 'price_not_covered') return { outcome, ...(guidance && { guidance }) };
+  const isNever = asked === 'demand' && GENERATION_ONLY_AUTHORITIES.has(id);
+  return isNever
+    ? { outcome: 'not_published', ...(guidance && { guidance }) }
+    : { outcome: 'no_data', guidance: nothingNowGuidance(question, source) };
 }
 
 const lastRow = <Row extends Interval>({ segments }: Series<Row>): Row | undefined =>
@@ -464,10 +478,13 @@ function toPrices(
 function toStatus(market: OperatorId | undefined, read: StatusRead | undefined): Result['status'] {
   if (!market || !read) return { outcome: 'not_published' };
   if ('failed' in read) {
-    const { retryAfterSec } = read.failed;
+    const { reason, retryAfterSec } = read.failed;
+    const isLate = reason === 'time_budget';
     return {
-      outcome: 'upstream_unavailable',
-      guidance: upstreamUnavailableGuidance(market),
+      outcome: isLate ? 'partial' : 'upstream_unavailable',
+      guidance: isLate
+        ? notAskedGuidance(market, retryAfterSec)
+        : upstreamUnavailableGuidance(market),
       ...(retryAfterSec !== undefined && { retry_after_seconds: retryAfterSec }),
     };
   }
@@ -513,6 +530,7 @@ const refsOf = ({ segments }: Series<Interval>): SourceRef[] =>
 const REASON_ORDER = [
   'needs_eia_key',
   'upstream_unavailable',
+  'no_data',
   'price_not_covered',
   'no_market',
 ] as const satisfies readonly BlockOutcome[];
@@ -529,6 +547,7 @@ export const getConditionsTool = tool('usgrid_get_conditions', {
   description:
     "Report current grid conditions for one or more regions: latest demand against forecast, today's expected peak, generation by fuel, latest real-time and day-ahead hub prices, and the operator's status where published. Each block has its own time and source, because one can be older than another.",
   annotations: { readOnlyHint: true, openWorldHint: true },
+  enrichment: { notice: dataEnrichment.notice },
   errors: [ALL_SOURCES_UNAVAILABLE],
 
   input: z.object({
@@ -629,6 +648,12 @@ export const getConditionsTool = tool('usgrid_get_conditions', {
       const { data, literals, message } = describeFailures(failed);
       throw ctx.fail('all_sources_unavailable', message, data, { literals });
     }
+    const notices = chargingNotices(
+      regions.flatMap((region) =>
+        [demand, days].map((found) => ({ region, series: foundFor(found, region.key).series })),
+      ),
+    );
+    if (notices.length > 0) ctx.enrich.notice(notices.join(' '));
     return { results, ...(deferred.length > 0 && { deferred }) };
   },
 

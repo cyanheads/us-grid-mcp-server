@@ -885,7 +885,7 @@ Shared output pieces:
 | row | `interval_start`, `interval_start_local`, `minutes`, `segment?`. `segment` counts from 0, matches `sources[].segment`, and appears only when a series has more than one |
 | `dataset` | `name`, `row_count`, `expires_at` |
 
-Enrichment on every data tool: `notice` (last one wins, so the handler composes one string), `truncated`, `shown`, `cap`.
+Enrichment on every data tool: `notice` (last one wins, so the handler composes one string), `truncated`, `shown`, `cap`. Conditions have `notice` alone, since they aren't paged.
 
 Numbers are rounded once, on output: prices to 5 decimals, MW to 3, minutes to 2, shares to 4. That keeps every digit a source publishes and drops binary noise.
 
@@ -1006,7 +1006,17 @@ Output per region: `requested`, `outcome`, `region`, and the blocks. A failed bl
 
 Each block's `source` is the publisher's name, and one `sources[]` per region lists the reports, each with the `blocks` that use it.
 
-Block outcomes: `ok`, `partial`, `not_published`, `needs_eia_key`, `price_not_covered`, `no_market`, `upstream_unavailable`. Old data is never shown as current: a region served only by EIA's files returns `needs_eia_key` with `available_through`. The region's `outcome` is `ok` when every block is `ok` or `not_published`, `partial` when some are, and otherwise the shared reason.
+Block outcomes: `ok`, `partial`, `no_data`, `not_published`, `needs_eia_key`, `price_not_covered`, `no_market`, `upstream_unavailable`. Old data is never shown as current: a region served only by EIA's files returns `needs_eia_key` with `available_through`. The region's `outcome` is `ok` when every block is `ok` or `not_published`, `partial` when some are or time ran out, and otherwise the shared reason.
+
+`not_published` is for what no source ever has, such as a status outside ERCOT and NYISO or the demand of a generation-only authority. A source that has the data as a rule and lacks it now is `no_data`, so the region is `partial`. The tool takes no window, so its blocks have texts of their own:
+
+| Block | Text |
+|:--|:--|
+| `partial`, time ran out | `This call ran out of time before reading this. Send the same call again.` When a queue or a pause the source asked for was in the way: `<source> could not be asked within this call. Send the same call again in <n> seconds.` |
+| `no_data` | `<source> has nothing for this now, and may be late. Call again in a few minutes. For earlier hours, call <tool> with regions ["<id>"], start, and end.` |
+| `partial`, part of today is missing from the peak | `<source> has nothing from <start> to <end>, so today's peak so far may have been higher.` |
+
+The notice about EIA's California demand appears here too, when EIA stands in for CAISO.
 
 ### `usgrid_find_locations`
 

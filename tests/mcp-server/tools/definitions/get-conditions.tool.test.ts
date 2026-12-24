@@ -9,9 +9,10 @@ import { describe, expect, it } from 'vitest';
 import { getConditionsTool } from '@/mcp-server/tools/definitions/get-conditions.tool.js';
 import { restoreClockAfterEach, utc } from '../../../helpers/clock.js';
 import { eiaFixture } from '../../../helpers/eia.js';
+import { apiWith, hourly } from '../../../helpers/eia-api.js';
 import { fixtureBytes } from '../../../helpers/fixtures.js';
 import type { Site } from '../../../helpers/market.js';
-import { type Answer, stamp } from '../../../helpers/nyiso.js';
+import { type Answer, absent, stamp } from '../../../helpers/nyiso.js';
 import { type Surfaces, toldError } from '../../../helpers/surfaces.js';
 import {
   ERCOT_HOST,
@@ -271,6 +272,107 @@ describe('a block that fails', () => {
   });
 });
 
+describe('a call that runs out of time', () => {
+  it('says so for the block, and not that its source failed', async () => {
+    const grid = openGrid(NOW, {
+      [HOSTS.eiaFiles]: down,
+      [HOSTS.caisoOutlook]: outlookHost(NOW),
+      [HOSTS.caisoOasis]: status(429, { 'retry-after': '90' }),
+    });
+    const ask = { regions: ['California'] };
+    const refused = only(await grid.run(getConditionsTool, ask));
+    expect(refused.prices).toMatchObject(Array(3).fill({ outcome: 'upstream_unavailable' }));
+    // OASIS is left alone for the time it named, which is longer than a call may take.
+    grid.asked();
+    const again = only(await grid.run(getConditionsTool, ask));
+    expect(grid.asked().filter((text) => text.startsWith(HOSTS.caisoOasis))).toEqual([]);
+    expect(again.outcome).toBe('partial');
+    for (const price of again.prices ?? []) {
+      expect(price.outcome).toBe('partial');
+      expect(price.retry_after_seconds).toBeGreaterThan(45);
+      expect(price.guidance).toBe(
+        `CAISO could not be asked within this call. Send the same call again in ${price.retry_after_seconds} seconds.`,
+      );
+    }
+  });
+
+  it('is not the end of the call when that is so of every block', async () => {
+    const grid = openGrid(NOW, {
+      [HOSTS.nyiso]: status(429, { 'retry-after': '90' }),
+      [HOSTS.eiaFiles]: down,
+    });
+    const ask = { regions: ['New York'] };
+    await grid.run(getConditionsTool, ask);
+    const again = only(await grid.run(getConditionsTool, ask));
+    expect(again.outcome).toBe('partial');
+    for (const block of ['demand', 'peak', 'generation', 'status'] as const) {
+      expect(again[block], block).toMatchObject({
+        outcome: 'partial',
+        guidance: expect.stringMatching(/^NYISO could not be asked within this call\./),
+      });
+    }
+  });
+});
+
+describe('a block that its source is late with', () => {
+  it('is a part that is missing, with the call that has earlier hours', async () => {
+    const grid = openGrid(
+      NOW,
+      sites({ '20261223rtfuelmix.csv': absent, '20261222rtfuelmix.csv': absent }),
+    );
+    const result = only(await grid.run(getConditionsTool, { regions: ['New York'] }));
+    expect(result.outcome).toBe('partial');
+    expect(result.generation).toEqual({
+      outcome: 'no_data',
+      guidance:
+        'NYISO has nothing for this now, and may be late. Call again in a few minutes. For earlier hours, call usgrid_get_generation with regions ["NYIS"], start, and end.',
+    });
+    expect(result.demand?.outcome).toBe('ok');
+  });
+
+  it('is not one that its source never has', async () => {
+    // The Southeastern Power Administration's Hartwell authority reports generation alone.
+    const grid = openGrid(
+      NOW,
+      { [HOSTS.eiaFiles]: sites()[HOSTS.eiaFiles], [HOSTS.eiaApi]: apiWith([]) },
+      { eiaApiKey: 'SECRET0KEY' },
+    );
+    const { demand, generation, peak } = only(
+      await grid.run(getConditionsTool, { regions: ['SEPA'] }),
+    );
+    for (const block of [demand, peak]) {
+      expect(block).toEqual({
+        outcome: 'not_published',
+        guidance: 'SEPA reports generation only. Call usgrid_get_generation with regions ["SEPA"].',
+      });
+    }
+    expect(generation?.outcome).toBe('no_data');
+  });
+
+  it('can hide a higher peak', async () => {
+    const site = nyisoSite(NOW, { others: eventsFile(NOW, CALM) });
+    const grid = openGrid(NOW, {
+      ...sites(),
+      // Without 15:00 to 16:00 in New York.
+      [HOSTS.nyiso]: async (url, request) => {
+        const reply = await site(url, request);
+        if (!url.pathname.endsWith('20261223pal.csv')) return reply;
+        const lines = (await reply.text()).split('\r\n');
+        return new Response(lines.filter((line) => !/ 15:\d\d:00/.test(line)).join('\r\n'));
+      },
+    });
+    const { outcome, peak } = only(await grid.run(getConditionsTool, { regions: ['New York'] }));
+    expect(outcome).toBe('partial');
+    expect(peak).toMatchObject({
+      outcome: 'partial',
+      observed_peak_mw: 24_200,
+      guidance: expect.stringMatching(
+        /^NYISO has nothing from 2026-12-23T19:55:00Z to 2026-12-23T20:\d\d:00Z, so today's peak so far may have been higher\.$/,
+      ),
+    });
+  });
+});
+
 describe('a region without an operator’s feed', () => {
   it('needs a key for now, and says how to ask for the days there are', async () => {
     const result = only(await openGrid(NOW, sites()).run(getConditionsTool, { regions: ['PJM'] }));
@@ -367,6 +469,26 @@ describe('a list of regions', () => {
 });
 
 describe('California', () => {
+  it('has a notice where EIA’s demand, which counts charging, stands in for CAISO’s', async () => {
+    const api = apiWith(
+      hourly('2026-12-22T00:00Z', '2026-12-23T21:00Z', () => [
+        { respondent: 'CISO', type: 'D', value: '28000' },
+        { respondent: 'CISO', type: 'DF', value: '24000' },
+      ]),
+    );
+    const grid = openGrid(
+      NOW,
+      { ...sites(), [HOSTS.eiaApi]: api },
+      { disabledMarkets: new Set(['CAISO']), eiaApiKey: 'SECRET0KEY' },
+    );
+    const ask = { regions: ['California'] };
+    const surfaces = await grid.run(getConditionsTool, ask);
+    expect(only(surfaces).demand).toMatchObject({ demand_mw: 28_000, source: 'EIA' });
+    expect(surfaces.structured.notice).toContain(
+      "EIA's demand for CISO and its sub-regions counts batteries as they charge",
+    );
+  });
+
   it('has its three hubs, and no status, which is not a failure', async () => {
     const grid = openGrid(NOW, {
       ...sites(),
