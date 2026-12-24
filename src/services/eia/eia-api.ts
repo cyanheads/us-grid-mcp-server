@@ -53,9 +53,19 @@ export interface EiaApi {
 }
 
 const cellSchema = z.object({
-  /** The end of the hour in UTC, `2026-12-22T05`. */
-  period: z.string(),
-  value: z.union([z.string(), z.number(), z.null()]).optional(),
+  /** The start of the hour, from the label of its end: `2026-12-24T06`. */
+  period: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}T\d{2}$/)
+    .transform((label) => Date.parse(`${label}:00Z`) - HOUR_MS)
+    .pipe(z.number()),
+  value: z
+    .union([z.string(), z.number()])
+    .nullish()
+    .transform((value) =>
+      value === undefined || value === null || value === '' ? undefined : Number(value),
+    )
+    .pipe(z.number().optional()),
 });
 const regionSchema = cellSchema.extend({ respondent: z.string(), type: z.string() });
 const subRegionSchema = cellSchema.extend({ parent: z.string(), subba: z.string() });
@@ -130,23 +140,8 @@ function fuelNamed(name: string): Fuel | undefined {
   return meaning === 'imports' || meaning === 'counted_elsewhere' ? undefined : meaning;
 }
 
-const PERIOD = /^(\d{4})-(\d{2})-(\d{2})T(\d{2})$/;
-
-function hourStart(period: string, report: string): number {
-  const [, year, month, day, hour] = PERIOD.exec(period) ?? [];
-  if (hour === undefined) throw unexpectedReply(report, 'a period is not an hour');
-  return Date.UTC(Number(year), Number(month) - 1, Number(day), Number(hour)) - HOUR_MS;
-}
-
 /** The API's hour label for an hour that ends at `ms`. */
 const periodEnding = (ms: number): string => new Date(ms).toISOString().slice(0, 13);
-
-function cellValue({ value }: z.infer<typeof cellSchema>, report: string): number | undefined {
-  if (value === undefined || value === null || value === '') return;
-  const number = Number(value);
-  if (!Number.isFinite(number)) throw unexpectedReply(report, 'a value is not a number');
-  return number;
-}
 
 export function createEiaApi(apiKey: string, upstream: Upstream): EiaApi {
   let isRefusalLogged = false;
@@ -243,24 +238,24 @@ export function createEiaApi(apiKey: string, upstream: Upstream): EiaApi {
   return {
     load: (regions, span, call) => {
       if (regions.some(({ subRegion }) => subRegion !== undefined)) {
-        return readSpan(SUB_REGION_ROUTE, regions, span, call, (cells, report) => {
+        return readSpan(SUB_REGION_ROUTE, regions, span, call, (cells) => {
           const hours = new HourTable<LoadRow>(() => ({}));
           const wanted = new Set(regions.map(({ key }) => key));
           for (const cell of cells) {
             const key = `${cell.parent}:${cell.subba}`;
-            const mw = cellValue(cell, report);
+            const mw = cell.value;
             if (mw === undefined || !wanted.has(key)) continue;
-            hours.at(key, hourStart(cell.period, report)).demandMw = mw;
+            hours.at(key, cell.period).demandMw = mw;
           }
           return hours.rows();
         });
       }
-      return readSpan(REGION_ROUTE, regions, span, call, (cells, report) => {
+      return readSpan(REGION_ROUTE, regions, span, call, (cells) => {
         const hours = new HourTable<LoadRow>(() => ({}));
         for (const cell of cells) {
-          const mw = cellValue(cell, report);
+          const mw = cell.value;
           if (mw === undefined) continue;
-          const row = hours.at(cell.respondent, hourStart(cell.period, report));
+          const row = hours.at(cell.respondent, cell.period);
           if (cell.type === 'D') row.demandMw = mw;
           else if (cell.type === 'DF') row.dayAheadForecastMw = mw;
           else if (cell.type === 'TI') row.netInterchangeMw = mw;
@@ -274,7 +269,7 @@ export function createEiaApi(apiKey: string, upstream: Upstream): EiaApi {
         const unrecognized = new Set<string>();
         const counted = new Set<string>();
         for (const cell of cells) {
-          const mw = cellValue(cell, report);
+          const mw = cell.value;
           // One code can come twice for an hour, under two spellings of its name.
           const id = `${cell.respondent} ${cell.fueltype} ${cell.period}`;
           if (mw === undefined || counted.has(id)) continue;
@@ -282,7 +277,7 @@ export function createEiaApi(apiKey: string, upstream: Upstream): EiaApi {
           const known = fuelNamed(cell['type-name']);
           if (!known) unrecognized.add(cell['type-name']);
           const fuel = known ?? 'unknown';
-          const row = hours.at(cell.respondent, hourStart(cell.period, report));
+          const row = hours.at(cell.respondent, cell.period);
           row.mw[fuel] = (row.mw[fuel] ?? 0) + mw;
         }
         if (unrecognized.size > 0) {

@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 /**
- * @fileoverview Writes the county table and checks every bundled place table against its source.
+ * @fileoverview Writes the county and town tables and checks every bundled place table against its
+ * source.
  *
  * Source of the county table: the yearly Form EIA-861 zip. Each utility's counties are joined to the
- * balancing authority it reports for that state.
+ * balancing authority it reports for that state. Source of the town table: the Census Bureau's lists
+ * of places and county subdivisions, with the counties they are in.
  *
  * The checks:
  *   - regions and sub-regions: the codes are those in EIA's reference tables, and each clock gives
@@ -14,8 +16,8 @@
  *   - ids: every id a result can hold resolves to the same place
  *
  * Modes:
- *   - default    write `counties.data.ts`, then check
- *   - `--check`  write nothing; also compare the county table with the one on disk
+ *   - default    write `counties.data.ts` and `towns.data.ts`, then check
+ *   - `--check`  write nothing; also compare both tables with the ones on disk
  *   - `--prices` also ask every operator for a price at each trading point, which takes some minutes
  *
  * Exits with 1 when anything differs. Reads about 60 MB from EIA and the Census Bureau, so run it by
@@ -50,9 +52,11 @@ import {
   readState,
   regionText,
   stateName,
+  UTILITY_BRANDS,
 } from '@/services/places/bundled-places.js';
 import { AMBIGUOUS_NAMES } from '@/services/places/data/ambiguous-names.data.js';
 import { CITIES } from '@/services/places/data/cities.data.js';
+import { utilityRows } from '@/services/places/data/counties.data.js';
 import { REGIONS } from '@/services/places/data/regions.data.js';
 import { SUB_REGIONS } from '@/services/places/data/sub-regions.data.js';
 import { TRADING_POINTS } from '@/services/places/data/trading-points.data.js';
@@ -64,9 +68,11 @@ const EIA = 'https://www.eia.gov/electricity';
 const FORM_861_URL = `${EIA}/data/eia861/zip/f861${DATA_YEAR}.zip`;
 const REFERENCE_TABLES_URL = `${EIA}/930-content/EIA930_Reference_Tables.xlsx`;
 const CITY_ESTIMATES_URL = `https://www2.census.gov/programs-surveys/popest/datasets/2020-${DATA_YEAR}/cities/totals/sub-est${DATA_YEAR}.csv`;
-const COUNTIES_PATH = fileURLToPath(
-  new URL('../src/services/places/data/counties.data.ts', import.meta.url),
-);
+const CENSUS_CODES = 'https://www2.census.gov/geo/docs/reference/codes2020';
+const PLACES_URL = `${CENSUS_CODES}/national_place_by_county2020.txt`;
+const SUBDIVISIONS_URL = `${CENSUS_CODES}/national_cousub2020.txt`;
+const dataPath = (name: string): string =>
+  fileURLToPath(new URL(`../src/services/places/data/${name}`, import.meta.url));
 
 const MINUTE_MS = 60_000;
 const DAY_MS = 24 * 60 * MINUTE_MS;
@@ -313,7 +319,8 @@ const cleanUtility = (name: string): string =>
     .replace(/^WAPA-- ?/, '')
     .replace(/\s+/g, ' ');
 
-function buildCounties(form: Uint8Array): string {
+/** `counties` has the counties of each state in the order of the table. */
+function buildCounties(form: Uint8Array): { counties: Map<string, string[]>; text: string } {
   const workbooks = new Map(openZip(form).map((entry) => [entry.name, entry]));
   const open = (name: string): Uint8Array => {
     const workbook = workbooks.get(`${name}_${DATA_YEAR}.xlsx`);
@@ -388,7 +395,8 @@ function buildCounties(form: Uint8Array): string {
   }
 
   const known = new Set([...REGIONS.map((row) => row.id), ...OUTSIDE_COVERAGE]);
-  const names = new Set<string>();
+  const authoritiesOf = new Map<string, Set<string>>();
+  const byState = new Map<string, string[]>();
   const lines: { key: string; served: [string, string[]][] }[] = [];
   const seen = new Map<string, string>();
   for (const key of [...counties.keys()].sort(byText)) {
@@ -404,13 +412,19 @@ function buildCounties(form: Uint8Array): string {
     const other = seen.get(compared);
     if (other) problems.push(`counties: ${key} and ${other} are one name once normalized`);
     seen.set(compared, key);
-    // The utility on a bill settles a county with several authorities. Elsewhere it adds nothing.
-    if (served.length > 1)
-      for (const [, utilities] of served) for (const u of utilities) names.add(u);
+    for (const [authority, utilities] of served) {
+      for (const utility of utilities) {
+        authoritiesOf.set(
+          utility,
+          (authoritiesOf.get(utility) ?? new Set<string>()).add(authority),
+        );
+      }
+    }
+    byState.set(state, [...(byState.get(state) ?? []), county]);
     lines.push({ key, served });
   }
 
-  const utilities = [...names].sort(byText);
+  const utilities = [...authoritiesOf.keys()].sort(byText);
   const position = new Map(utilities.map((name, index) => [name, index]));
   const text = lines.map(({ key, served }) => {
     const authoritiesText = served.map(([authority, own]) =>
@@ -424,25 +438,33 @@ function buildCounties(form: Uint8Array): string {
   console.log(
     `Counties: ${lines.length}, ${several} with several authorities. ${withoutCode} of ${rowCount} utility rows have no code.`,
   );
-  return renderCounties(utilities, text);
+  const utilityLines = utilities.map(
+    (name) => `${name}|${[...(authoritiesOf.get(name) ?? [])].sort(byText).join(',')}`,
+  );
+  return { counties: byState, text: renderCounties(utilityLines, text) };
+}
+
+/** Fails on text that would end a template literal, or mean something in one. */
+function checkLiterals(lines: readonly string[]): void {
+  const literal = lines.find((line) => /[`\\$\n]/.test(line));
+  if (literal !== undefined)
+    throw new Error(`"${literal}" can't go in a template literal as it is.`);
 }
 
 function renderCounties(utilities: readonly string[], counties: readonly string[]): string {
-  const literal = [...utilities, ...counties].find((line) => /[`\\$\n]/.test(line));
-  if (literal !== undefined)
-    throw new Error(`"${literal}" can't go in a template literal as it is.`);
+  checkLiterals([...utilities, ...counties]);
   return `/**
  * @fileoverview The balancing authorities that serve each county of the Lower 48 and the District of
  * Columbia, from Form EIA-861. Written by \`scripts/build-place-data.ts\`: change that, not this file.
  * @module services/places/data/counties.data
  */
 
-import type { CountyRow } from '@/services/places/types.js';
+import type { CountyRow, UtilityRow } from '@/services/places/types.js';
 
 /** The year the utilities reported for. */
 export const COUNTY_DATA_YEAR = ${DATA_YEAR};
 
-/** One name a line, for the utilities in counties that have several authorities. */
+/** \`name|AUTHORITY,AUTHORITY\`: every authority a utility has in the counties below. */
 const UTILITIES = \`
 ${utilities.join('\n')}
 \`;
@@ -455,12 +477,25 @@ const COUNTIES = \`
 ${counties.join('\n')}
 \`;
 
+let utilities: readonly UtilityRow[] | undefined;
+
+/** Every utility. Parsed on the first call. */
+export function utilityRows(): readonly UtilityRow[] {
+  utilities ??= UTILITIES.trim()
+    .split('\\n')
+    .map((line) => {
+      const [name = '', authorities = ''] = line.split('|');
+      return { name, authorities: authorities.split(',') };
+    });
+  return utilities;
+}
+
 let rows: readonly CountyRow[] | undefined;
 
 /** Every county. Parsed on the first call. */
 export function countyRows(): readonly CountyRow[] {
   if (rows) return rows;
-  const names = UTILITIES.trim().split('\\n');
+  const names = utilityRows().map(({ name }) => name);
   rows = COUNTIES.trim()
     .split('\\n')
     .map((line) => {
@@ -478,6 +513,143 @@ export function countyRows(): readonly CountyRow[] {
       };
     });
   return rows;
+}
+`;
+}
+
+// ---- Towns ----
+
+/** Cities outside any county that the form leaves out, with the county around each. */
+const CITY_COUNTIES: ReadonlyMap<string, string> = new Map([
+  ['VA|Galax city', 'Grayson'],
+  ['VA|Lynchburg city', 'Campbell'],
+  ['VA|Roanoke city', 'Roanoke'],
+]);
+
+interface CensusTown {
+  counties: Set<number>;
+  isTownship: boolean;
+  name: string;
+}
+
+/** The table's name for a county, which leaves out the word: `Autauga`, `Norfolk City`. */
+const countyKey = (censusName: string): string =>
+  compactName(censusName.replace(/ (?:County|Parish)$/, ''));
+
+/**
+ * Every place the Census Bureau lists, incorporated or not, and the towns and townships of the states
+ * where those are municipalities, with their counties by position in the county table.
+ */
+function buildTowns(
+  places: string,
+  subdivisions: string,
+  counties: ReadonlyMap<string, readonly string[]>,
+): string {
+  const positions = new Map(
+    [...counties].map(([state, names]) => [
+      state,
+      new Map(names.map((name, index) => [compactName(name), index])),
+    ]),
+  );
+  /** The towns of one list, by state and then by normalized name. */
+  const readList = (
+    text: string,
+    nameColumn: string,
+    isTown: (kind: string, state: string) => boolean,
+  ): Map<string, Map<string, CensusTown>> => {
+    const [header = '', ...lines] = text.trim().split(/\r?\n/);
+    const at = findColumns(header.split('|'), 'Census codes', {
+      county: 'COUNTYNAME',
+      kind: 'CLASSFP',
+      name: nameColumn,
+      state: 'STATE',
+    });
+    const byState = new Map(
+      Array.from(counties.keys(), (state) => [state, new Map<string, CensusTown>()]),
+    );
+    for (const line of lines) {
+      const cells = line.split('|');
+      const state = cells[at.state] ?? '';
+      const inState = byState.get(state);
+      if (!inState || !isTown(cells[at.kind] ?? '', state)) continue;
+      const county = cells[at.county] ?? '';
+      const listed = CITY_COUNTIES.get(`${state}|${county}`) ?? county;
+      const position = positions.get(state)?.get(countyKey(listed));
+      if (position === undefined) {
+        problems.push(`towns: ${county}, ${state} isn't in the county table`);
+        continue;
+      }
+      // Massachusetts has cities called towns: `Amherst Town city`.
+      const censusName = (cells[at.name] ?? '').replace(state === 'MA' ? / Town city$/ : '', '');
+      for (const name of placeNames(censusName)) {
+        const key = compactName(name);
+        const isTownship = / township$/.test(censusName);
+        const town = inState.get(key) ?? { counties: new Set<number>(), isTownship, name };
+        town.counties.add(position);
+        inState.set(key, town);
+      }
+    }
+    return byState;
+  };
+  const towns = readList(places, 'PLACENAME', () => true);
+  // T: a government. The rest are statistical areas, water, or places already read.
+  const townships = readList(
+    subdivisions,
+    'COUSUBNAME',
+    (kind, state) => TOWNSHIP_STATES.has(state) && kind.startsWith('T'),
+  );
+  // A place comes before a township of its name. In another county, that one keeps the word.
+  for (const [state, inState] of townships) {
+    for (const [key, town] of inState) {
+      const place = towns.get(state)?.get(key);
+      if (!place) towns.get(state)?.set(key, town);
+      else if (town.isTownship && !town.counties.isSubsetOf(place.counties)) {
+        const name = `${town.name} Township`;
+        towns.get(state)?.set(compactName(name), { ...town, name });
+      }
+    }
+  }
+
+  const lines = [...towns]
+    .sort(([a], [b]) => byText(a, b))
+    .flatMap(([state, inState]) => {
+      const byCounties = Map.groupBy(inState.values(), (town) =>
+        [...town.counties].sort((a, b) => a - b).join('+'),
+      );
+      return [...byCounties]
+        .map(
+          ([where, own]) =>
+            `${state}|${where}|${own
+              .map(({ name }) => name)
+              .sort(byText)
+              .join(';')}`,
+        )
+        .sort(byText);
+    });
+  const count = [...towns.values()].reduce((sum, inState) => sum + inState.size, 0);
+  console.log(`Towns: ${count} names in ${towns.size} states.`);
+  checkLiterals(lines);
+  return `/**
+ * @fileoverview The counties of every town in the Lower 48 and the District of Columbia, from the
+ * Census Bureau's lists of places and county subdivisions. Written by \`scripts/build-place-data.ts\`:
+ * change that, not this file.
+ * @module services/places/data/towns.data
+ */
+
+/**
+ * \`state|county+county|name;name\`. A county is its position, from 0, among its state's rows in
+ * \`counties.data.ts\`.
+ */
+const TOWNS = \`
+${lines.join('\n')}
+\`;
+
+let byState: ReadonlyMap<string, readonly string[]> | undefined;
+
+/** The lines of one state, as above. */
+export function townLines(state: string): readonly string[] {
+  byState ??= Map.groupBy(TOWNS.trim().split('\\n'), (line) => line.slice(0, 2));
+  return byState.get(state) ?? [];
 }
 `;
 }
@@ -621,15 +793,20 @@ function checkReferences(): void {
 /** `Nashville-Davidson metropolitan government (balance)` and `Cary town` as people write them. */
 function placeNames(censusName: string): string[] {
   const name = censusName.replace(/ \(balance\)$/, '');
-  const merged = /^(.+?)[-/].* (?:government|urban county|County)$/.exec(name);
+  const merged = /^(.+?)[-/].* (?:government|urban county|County|Silver Bow)$/.exec(name);
   if (merged?.[1]) return [merged[1]];
-  const plain = name.replace(/ (?:borough|CDP|city|municipality|town|township|village)$/, '');
+  const plain = name.replace(
+    / (?:borough|CDP|city|municipality|town|(?:charter )?township|village)$/,
+    '',
+  );
   const former = /^(.+) \((.+)\)$/.exec(plain);
   return former?.[1] && former[2] ? [former[1], former[2]] : [plain];
 }
 
 /** Where towns and townships are municipalities that people name like cities. */
 const TOWN_STATES = new Set(['CT', 'MA', 'ME', 'NH', 'NJ', 'NY', 'PA', 'RI', 'VT']);
+/** Where some large suburbs are townships, too: Canton in Michigan. No one means those by `Miami`. */
+const TOWNSHIP_STATES = new Set([...TOWN_STATES, 'MI', 'OH']);
 const INCORPORATED_PLACE = '162';
 const MINOR_CIVIL_DIVISION = '061';
 const LARGE_CITY = 50_000;
@@ -693,6 +870,10 @@ function isSameMeaning(a: Place, b: Place): boolean {
 }
 
 function checkNames(): void {
+  const utilities = new Set(utilityRows().map(({ name }) => name));
+  for (const name of [...UTILITY_BRANDS.values()].flat()) {
+    if (!utilities.has(name)) problems.push(`bundled-places.ts: no utility reports as "${name}"`);
+  }
   const listed = new Set(AMBIGUOUS_NAMES.map((row) => compactName(row.text)));
   const meanings = new Map<string, { matchedName: string; place: Place }[]>();
   for (const names of bundledNames()) {
@@ -849,10 +1030,19 @@ const { check: isCheck, prices: withPrices } = parseArgs({
 }).values;
 
 const form = await download(FORM_861_URL);
-const counties = buildCounties(new Uint8Array(await form.arrayBuffer()));
-if (!isCheck) writeFileSync(COUNTIES_PATH, counties);
-else if (readFileSync(COUNTIES_PATH, 'utf8') !== counties) {
-  problems.push('counties.data.ts: differs from a new build; run this script without --check');
+const { counties, text: countiesText } = buildCounties(new Uint8Array(await form.arrayBuffer()));
+const [places, subdivisions] = [
+  await (await download(PLACES_URL)).text(),
+  await (await download(SUBDIVISIONS_URL)).text(),
+];
+for (const [name, text] of [
+  ['counties.data.ts', countiesText],
+  ['towns.data.ts', buildTowns(places, subdivisions, counties)],
+] as const) {
+  if (!isCheck) writeFileSync(dataPath(name), text);
+  else if (readFileSync(dataPath(name), 'utf8') !== text) {
+    problems.push(`${name}: differs from a new build; run this script without --check`);
+  }
 }
 
 const referenceTables = await download(REFERENCE_TABLES_URL);

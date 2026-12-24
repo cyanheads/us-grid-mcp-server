@@ -71,6 +71,11 @@ export const AMBIGUOUS_NAMES: readonly AmbiguousNameRow[] = [
     region: ['PJM:DOM', 'SCEG'],
   },
   {
+    text: 'Dominion',
+    price: ['PJM:DOM', 'SCEG'],
+    region: ['PJM:DOM', 'SCEG'],
+  },
+  {
     text: 'Duke Energy',
     price: ['CPLE', 'CPLW', 'DUK', 'FPC', 'MISO:0006', 'PJM:DEOK'],
     region: ['CPLE', 'CPLW', 'DUK', 'FPC', 'MISO:0006', 'PJM:DEOK'],

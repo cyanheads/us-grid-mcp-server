@@ -22,7 +22,7 @@ export type NotFoundWhy =
   | 'too_short'
   | 'whole_country';
 
-export type MatchedOn = 'id' | 'alias' | 'city' | 'county' | 'node_name';
+export type MatchedOn = 'id' | 'alias' | 'city' | 'county' | 'utility' | 'node_name';
 
 export interface RegionMatch extends RegionRef {
   market?: OperatorId;
@@ -145,6 +145,21 @@ export interface CountyRow {
     utilities: readonly string[];
   }[];
   county: string;
+  /** Two-letter code. */
+  state: string;
+}
+
+/** One utility of `counties.data.ts`, by the name it reports under. */
+export interface UtilityRow {
+  /** EIA codes of the authorities it is in. */
+  authorities: readonly string[];
+  name: string;
+}
+
+/** A town of `towns.data.ts`, incorporated or not. */
+export interface TownRow {
+  counties: readonly CountyRow[];
+  name: string;
   /** Two-letter code. */
   state: string;
 }

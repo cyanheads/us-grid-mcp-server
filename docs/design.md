@@ -241,7 +241,7 @@ export interface Planner {
 `src/services/places/types.ts` holds what the resolver returns and the row types of the bundled tables:
 
 ```ts
-export type MatchedOn = 'id' | 'alias' | 'city' | 'county' | 'node_name';
+export type MatchedOn = 'id' | 'alias' | 'city' | 'county' | 'utility' | 'node_name';
 
 export interface RegionMatch extends RegionRef {
   name: string;
@@ -563,13 +563,14 @@ A text that is wholly a state's name or two-letter code (`DC` included, and `US-
 | `New York` | the state |
 | `New York, NY` | the city |
 | `West Virginia` | the state, never NYISO's `WEST` zone plus `Virginia` |
-| `Indiana, PA` | the county in Pennsylvania, never MISO's Indiana hub |
+| `Indiana, PA` | the borough in Pennsylvania, never MISO's Indiana hub |
 | `Ontario, CA` | the city in California |
 | `Kansas City` | the city; `City` is no state, so nothing is split off |
 | `Cook Co., IL` | Cook County. Between a name and a state, `Co` is short for County |
 | `Denver CO`, `Denver Co.` | the city in Colorado |
 | `Cook Co.` | Cook County in several states, since Colorado has no Cook |
-| `Houston, Texas, USA` | `Houston, Texas`; a country at the end is dropped when the whole text matches nothing |
+| `Houston, Texas, USA`, `City of Houston, TX 77002` | `Houston, Texas`; a country, a ZIP code after a state, and `City of` or `Township` are dropped when the whole text matches nothing |
+| `NYISO Zone J`, `ERCOT Houston` | the same as with a colon, when the rest means something in that market |
 
 ### IDs
 
@@ -590,12 +591,16 @@ The first step that matches wins, and `matched_on` reports it. `matched_name` gi
 | 1 | `id` | Exact ID after NFKC, removing `\p{Cf}`, trimming, uppercasing both sides, and turning dashes into `-`. Bundled tables only, so the answer never depends on what is cached | never |
 | 2 | `alias` | `compactName` equality with a trading-point or region alias | aliases are unique within `price` and within `region`; the data check enforces it |
 | 3 | `city` | `compactName` equality, plus the state when given | the row lists more than one candidate, or no state was given and the name also belongs to a city in another state, listed or in `sameNameIn` |
-| 4 | `county` | `<name> County`, `Parish`, or `<name>, ST` with no city match. An independent city's row (`Norfolk City`) also matches its bare name | no state was given and several states have the county (432 names do); or utilities there belong to more than one authority (1,082 of 3,106 counties) |
-| 5 | `id`, then `node_name` | An exact ID in a node list; else every query word appears in a location's name or ID | an exact ID is in two markets' lists; a word match is **always** ambiguous, even with one hit |
+| 4 | `city` | `<name>, ST` for any other town in the Census Bureau's lists, by the counties it is in. `matched_name` names them: `Akron, OH (Summit County)` | utilities in those counties belong to more than one authority |
+| 5 | `county` | `<name> County`, `Parish`, or `<name>, ST` with no city or town of that name. An independent city's row (`Norfolk City`) also matches its bare name | no state was given and several states have the county (432 names do); or utilities there belong to more than one authority (1,082 of 3,106 counties) |
+| 6 | `id` | An exact ID in a node list, for prices only | it is in two markets' lists, a border point included (`MHEB`) |
+| 7 | `city`, `utility` | A town with no state, or a utility by the words of its name, leaving out words like `Electric` and `Company` (`Con Edison`, `Entergy`) | several states have the town; the utility is in several authorities; both match |
+| 8 | `node_name` | Every query word appears in a location's name or ID, for prices only | **always**, even with one hit; what step 7 found comes first |
 
 - **A word match in a node list never resolves by itself.** The lists hold thousands of plant and substation names, so an unlisted town would otherwise price a node in another state.
 - **An authority asked for a price** gives its trading point when it has exactly one (`PSEI`, `SWPW`), `ambiguous` with its hubs and zones when it has several, and `no_market` when it has none. `PGE` is Portland General Electric, with a note that Pacific Gas and Electric is `PGAE`; `PG&E` is an alias of `PGAE`.
 - **Cities.** For prices, a city gives its load zone, the price paid by load there, with the hub under `alternates`. `Houston` is `LZ_HOUSTON`; `Houston hub` is `HB_HOUSTON` by alias. Areas inside one state (`Long Island`, `Brooklyn`) are city rows or city aliases, so they also work with a state.
+- **Towns** outside `cities.data.ts` go by county, because a county has a list of utilities and a town has none. A town comes before a county of the same name: `Sherman, TX` is in Grayson County and on ERCOT, 400 miles from Sherman County, which SPP serves. A township that shares its name with a place in another county keeps the word (`Clinton Township, MI`).
 - **Counties** give a region, never a load zone. For prices, the county's authority follows the rule above, so a county in New England returns `ambiguous` with ISO-NE's hub and zones.
 - **Nodes** are searched only for `want: 'price'`, over lists the operator modules cache for 24 hours: CAISO `ATL_APNODE` (2,206 aggregate nodes) and `ATL_PNODE` (about 22,000 single nodes, many of them outside California), ERCOT report 10008, MISO's latest day-ahead file, SPP's `latestInterval`, ISO-NE's latest day-ahead file, and NYISO's 11 zones and 4 external points. A prefix, or an ID whose shape belongs to one operator (`LZ_`, `HB_`, `-APND`, `.Z.`, `.H.`), reads that list only. If a list can't be loaded, the others still answer and `note` names the one that wasn't checked.
 - **An exact ID that no list holds** goes to the operator when a prefix, `market`, or the ID's shape names one, and comes back as `no_data` if the operator has nothing.
@@ -611,7 +616,7 @@ The first step that matches wins, and `matched_on` reports it. `matched_name` gi
 | `why` | Guidance |
 |:--|:--|
 | `no_match` | `No hub, zone, city, county, or node matches this name. Call usgrid_find_locations with a shorter name, or usgrid_list_reference with topic "trading_points".` |
-| `state_mismatch` | `<City> is listed for <states>, not <state>. Use one of those, or add "County" to search counties.` |
+| `state_mismatch` | `<City> is in <states>, not <state>. Use one of those, or add "County" to search counties.` |
 | `county_needs_name` | `Counties need a name and a state, such as "Cook County, IL".` |
 | `outside_lower_48` | `Alaska, Hawaii, US territories, Canada, and Mexico are not covered.` |
 | `market_mismatch` (`usgrid_find_locations`, or a prefix) | `This name exists in <market>, not <market>. Drop the market or change it.` |
@@ -632,9 +637,10 @@ All live in `src/services/places/data/` as TypeScript modules, so `tsc` puts the
 | `ambiguous-names.data.ts` | about 15 | 1 KB | `text`, `price[]`, `region[]` (candidate IDs) | By hand. Check: covers every collision, as above |
 | `regions.data.ts` | 60, plus retired codes | about 10 KB | `id`, `name`, `aliases[]`, `timeZone`, `market?`, `note?` | Codes from the EIA files; names and zones from `EIA930_Reference_Tables.xlsx` on EIA's About page (not read yet). Check: each zone gives the offset between the file's local and UTC columns, in July and in December. `MISO` and `LGEE` stay at UTC−5 all year |
 | `sub-regions.data.ts` | 89 | about 6 KB | `authority`, `id`, `name`, `aliases[]` | same |
-| `counties.data.ts` | 3,106 | 76 KB, plus 35 KB of names | `state\|county\|AUTH:utility,utility;AUTH:…`, and a utility-name list | Generated from the Form EIA-861 zip (4.8 MB, 2025 data) |
+| `counties.data.ts` | 3,106 | 76 KB, plus 75 KB of utilities | `state\|county\|AUTH:utility,utility;AUTH:…`, and `utility\|AUTH,AUTH` | Generated from the Form EIA-861 zip (4.8 MB, 2025 data) |
+| `towns.data.ts` | 34,889 | 389 KB | `state\|county+county\|name;name`, a county by its position in the county table | Generated from the Census Bureau's 2020 lists of places and county subdivisions (5 MB). Towns and townships count in the states where they are municipalities: New England, NJ, NY, PA, MI, OH |
 
-`scripts/build-place-data.ts` writes `counties.data.ts` and checks the rest; `--check` writes nothing and exits non-zero on drift. It reads the workbooks with `net/zip.ts` and a small cell reader of its own. It needs the network, so it is run by hand when EIA posts a new year, not by `devcheck`. Tests check the tables against each other offline: unique aliases, valid references, and no two keys that collide after normalizing.
+`scripts/build-place-data.ts` writes `counties.data.ts` and `towns.data.ts` and checks the rest; `--check` writes nothing and exits non-zero on drift. It reads the workbooks with `net/zip.ts` and a small cell reader of its own. It needs the network, so it is run by hand when EIA posts a new year, not by `devcheck`. Tests check the tables against each other offline: unique aliases, valid references, and no two keys that collide after normalizing.
 
 County build: join `Service_Territory` (sheet `Counties_States`) to authority codes by utility number and state, taking codes from `Sales_Ult_Cust` (`States`), `Delivery_Companies`, and `Short_Form` (`861S`). Of 11,803 rows, 187 find no code and are dropped; no Lower 48 county loses all its rows. Map `WACM` and `WAUW` to `SWPW`, where EIA-930 now reports them, after a short table of overrides by utility for the moves EIA made on 2026-04-01, later than this data: Black Hills Power and Cheyenne Light, Fuel & Power to `BHBA`, and the municipal utilities of Fort Collins, Loveland, Longmont, and Estes Park to `SWPW:PRPA`. The same table puts Valley Electric in `CISO`, 11 eastern utilities coded `WACM` or `WAUW` in `SWPP`, and drops the Western Area Power Administration's own rows in Kansas, Montana, Nebraska, and South Dakota. `NBSO` (northern Maine) has no EIA-930 data and is labeled outside coverage. Utility names are kept only for counties with more than one authority, because there the utility on a person's bill settles it: Harris County, TX is ERCOT for CenterPoint and MISO for Entergy Texas. Results give `data_year`.
 
@@ -788,7 +794,7 @@ Guidance text, with values filled in:
 | `price_not_covered`, PJM | `PJM prices need a working PJM key on this server. Demand and generation are available from usgrid_get_load and usgrid_get_generation.` |
 | `price_not_covered`, switched off | `<market> prices are switched off on this server. Demand and generation are available from usgrid_get_load and usgrid_get_generation.` |
 | `no_market` | `<region> has no locational market price. Call usgrid_get_load or usgrid_get_generation for its demand and fuel mix.` |
-| `ambiguous` | `Call again with one of the candidate ids.` |
+| `ambiguous` | Why there are several, then `Call again with the id of one candidate in place of this text.` |
 | `no_data`, day-ahead at a western load point | `This point has real-time prices only. Call again with market_type "real_time".` |
 | `upstream_unavailable` | `<source> did not answer. Call again in a few minutes; other results in this response are complete.` |
 
@@ -1013,7 +1019,7 @@ Block outcomes: `ok`, `partial`, `not_published`, `needs_eia_key`, `price_not_co
 | `types` | list of location types, optional | |
 | `limit`, `offset` | default 25, cap 500 | |
 
-Unlike the resolver, this returns matches from every step, in step order and then by ID. Output: `outcome` (`ok`, `not_found`), `matches[]` (`id`, `name`, `type?`, `market?`, `market_types[]`, `matched_on`, `region?` (left out for a CAISO or SPP node, whose lists cover several authorities and do not say which), `utilities[]?`, `data_year?`, `available[]`), `total`, `next_offset?`, `why?`, `guidance?`. `available` names the tools that have data for the match. If a location list can't be loaded, the others still answer and a notice names the missing one.
+Unlike the resolver, this returns matches from every step, in step order and then by ID. A hub or zone with the word in its name comes before towns and utilities, and nodes come last. Output: `outcome` (`ok`, `not_found`), `matches[]` (`id`, `name`, `type?`, `market?`, `market_types[]`, `matched_on`, `region?` (left out for a CAISO or SPP node, whose lists cover several authorities and do not say which), `utilities[]?`, `data_year?`, `available[]`), `total`, `next_offset?`, `why?`, `guidance?`. `available` names the tools that have data for the match. If a location list can't be loaded, the others still answer and a notice names the missing one.
 
 ### `usgrid_list_reference`
 

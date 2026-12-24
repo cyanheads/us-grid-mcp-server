@@ -179,7 +179,7 @@ export const REGIONS: readonly RegionRow[] = [
     name: 'ISO New England',
     timeZone: 'America/New_York',
     market: 'ISO-NE',
-    aliases: ['ISO-NE', 'NEISO', 'New England'],
+    aliases: ['ISO-NE', 'NEISO', 'NEPOOL', 'New England'],
     note: "Covers New England except part of northern Maine, which is on New Brunswick's system.",
   },
   {
@@ -205,7 +205,7 @@ export const REGIONS: readonly RegionRow[] = [
     name: 'Midcontinent ISO',
     timeZone: 'EST',
     market: 'MISO',
-    aliases: ['Midcontinent Independent System Operator'],
+    aliases: ['Midcontinent Independent System Operator', 'Midwest ISO'],
   },
   {
     id: 'NEVP',

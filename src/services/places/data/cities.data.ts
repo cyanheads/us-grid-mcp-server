@@ -2523,7 +2523,7 @@ export const CITIES: readonly CityRow[] = [
   {
     city: 'Dallas',
     state: 'TX',
-    aliases: [],
+    aliases: ['Dallas-Fort Worth', 'DFW'],
     sameNameIn: [],
     candidates: [{ authority: 'ERCO', subRegion: 'NCEN', pointId: 'LZ_NORTH', hubId: 'HB_NORTH' }],
     checkedUrl: 'https://www.ercot.com/news/mediakit/maps',

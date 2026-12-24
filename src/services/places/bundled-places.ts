@@ -8,9 +8,10 @@ import type { LocationRecord, OperatorId } from '@/services/grid/types.js';
 import { parseOperatorId } from '@/services/operators/operator-ids.js';
 import { AMBIGUOUS_NAMES } from './data/ambiguous-names.data.js';
 import { CITIES } from './data/cities.data.js';
-import { countyRows } from './data/counties.data.js';
+import { countyRows, utilityRows } from './data/counties.data.js';
 import { REGIONS } from './data/regions.data.js';
 import { SUB_REGIONS } from './data/sub-regions.data.js';
+import { townLines } from './data/towns.data.js';
 import { TRADING_POINTS } from './data/trading-points.data.js';
 import { compactName, normalizeName } from './normalize.js';
 import type {
@@ -20,7 +21,9 @@ import type {
   RegionMatch,
   RegionRow,
   SubRegionRow,
+  TownRow,
   TradingPointRow,
+  UtilityRow,
 } from './types.js';
 
 /** What a name can mean: somewhere with a price, or an area with demand. */
@@ -123,12 +126,24 @@ const COUNTRY = /[\s,]+(?:u\.?\s?s\.?(?:\s?a\.?)?|(?:the )?united states(?: of a
 
 /** Whether a text is the whole country and nothing more. */
 export const isCountry = (text: string): boolean =>
-  COUNTRY.test(` ${text}`) ||
+  (text.trim() !== '' && ` ${text}`.replace(COUNTRY, '').trim() === '') ||
   /^(?:contiguous|continental|lower 48)(?: (?:us|states))?$/.test(normalizeName(text));
 
-/** `Houston, Texas` for `Houston, Texas, USA`. `undefined` when no country comes at the end. */
-export function withoutCountry(text: string): string | undefined {
-  const name = text.replace(COUNTRY, '');
+const CITY_OF = /^\s*(?:the\s+)?(?:city|town|township|village|borough)\s+of\s+/iu;
+const TOWN_WORD = /\s+(?:(?:charter\s+)?township|twp\.?|borough|village)(?=\s*(?:,|$))/iu;
+const ZIP_AT_END = /[\s,]+\d{5}(?:-\d{4})?\s*$/u;
+
+/**
+ * `Houston, Texas` for `City of Houston, Texas 77002, USA`: a place without what people write around
+ * its name. `undefined` when the text has none of that.
+ */
+export function withoutExtras(text: string): string | undefined {
+  if (isCountry(text)) return;
+  const local = text.replace(COUNTRY, '');
+  const beforeZip = local.replace(ZIP_AT_END, '');
+  // Only after a state is a number a ZIP code.
+  const named = splitState(beforeZip) ? beforeZip : local;
+  const name = named.replace(CITY_OF, '').replace(TOWN_WORD, '');
   return name === text || name.trim() === '' ? undefined : name;
 }
 
@@ -448,6 +463,102 @@ export function countyLabel(row: CountyRow): string {
   if (state === 'DC') return county;
   if (isIndependentCity(row)) return `${county}, ${state}`;
   return `${county} ${state === 'LA' ? 'Parish' : 'County'}, ${state}`;
+}
+
+const townsByState = new Map<string, ReadonlyMap<string, TownRow>>();
+
+/** The towns of a state by {@link compactName}. Built when a state is first asked for. */
+function townsIn(state: string): ReadonlyMap<string, TownRow> {
+  let towns = townsByState.get(state);
+  if (!towns) {
+    const rows = countiesIn(state);
+    towns = new Map(
+      townLines(state).flatMap((line) => {
+        const [, positions = '', names = ''] = line.split('|');
+        const inTown = positions.split('+').flatMap((position) => rows[Number(position)] ?? []);
+        return names
+          .split(';')
+          .map((name) => [compactName(name), { counties: inTown, name, state }] as const);
+      }),
+    );
+    townsByState.set(state, towns);
+  }
+  return towns;
+}
+
+/** Every town of this name, in one state or in all of them. */
+export function townsNamed(name: string, state?: string): readonly TownRow[] {
+  const key = compactName(name);
+  const states = state === undefined ? [...STATE_NAMES.keys()] : [state];
+  return states.flatMap((code) => townsIn(code).get(key) ?? []);
+}
+
+/** `Akron, OH`: text that gives this town again. */
+export const townLabel = ({ name, state }: Pick<TownRow, 'name' | 'state'>): string =>
+  `${name}, ${state}`;
+
+/** Names on a bill that aren't the ones their utilities report under. */
+export const UTILITY_BRANDS: ReadonlyMap<string, readonly string[]> = new Map([
+  ['Alliant', ['Interstate Power and Light Co', 'Wisconsin Power & Light Co']],
+  ['Con Ed', ['Consolidated Edison Co-NY Inc']],
+  ['Con Edison', ['Consolidated Edison Co-NY Inc']],
+  [
+    'Eversource',
+    ['Connecticut Light & Power Co', 'NSTAR Electric Company', 'Public Service Co of NH'],
+  ],
+  ['National Grid', ['Massachusetts Electric Co', 'Niagara Mohawk Power Corp.']],
+  ['NYSEG', ['New York State Elec & Gas Corp']],
+  ['SWEPCO', ['Southwestern Electric Power Co']],
+  ['We', ['Wisconsin Electric Power Co']],
+  [
+    'Xcel',
+    [
+      'Northern States Power Co',
+      'Northern States Power Co - Minnesota',
+      'Public Service Co of Colorado',
+      'Southwestern Public Service Co',
+    ],
+  ],
+]);
+
+/** Words that say what a utility is, and not which one. */
+const UTILITY_WORDS = new Set(
+  'and assn association authority board city co company coop cooperative corp corporation county dba department dept district electric energies energy inc light lighting llc municipal of power public pud service services system the town utilities utility village water works'.split(
+    ' ',
+  ),
+);
+
+const ownWords = (name: string): string[] =>
+  normalizeName(name)
+    .split(' ')
+    .filter((word) => word !== '' && !UTILITY_WORDS.has(word));
+
+interface UtilityIndex {
+  /** By the words of the brand, run together. */
+  brands: ReadonlyMap<string, readonly string[]>;
+  words: readonly { row: UtilityRow; words: ReadonlySet<string> }[];
+}
+
+let utilityIndex: UtilityIndex | undefined;
+
+/** `Village of Akron` is the town's own, and `Duke Energy Carolinas` isn't Duke, Oklahoma's. */
+export const isLocalUtility = ({ name }: UtilityRow): boolean =>
+  /\b(?:assn|board|borough|city|comm|coop|cooperative|corp|county|dept|district|member|muni|municipal|pud|rural|town|utilities|village)\b/.test(
+    normalizeName(name),
+  );
+
+/** Utilities with every word of this name, leaving out words like `Electric` and `Company`. */
+export function utilitiesNamed(text: string): readonly UtilityRow[] {
+  const asked = ownWords(text);
+  if (asked.length === 0) return [];
+  utilityIndex ??= {
+    brands: new Map([...UTILITY_BRANDS].map(([brand, names]) => [ownWords(brand).join(''), names])),
+    words: utilityRows().map((row) => ({ row, words: new Set(ownWords(row.name)) })),
+  };
+  const branded = utilityIndex.brands.get(asked.join(''));
+  return utilityIndex.words.flatMap(({ row, words }) =>
+    (branded ? branded.includes(row.name) : asked.every((word) => words.has(word))) ? [row] : [],
+  );
 }
 
 /** Whether a bare ID or code could also be read as a state or a listed ambiguous name. */

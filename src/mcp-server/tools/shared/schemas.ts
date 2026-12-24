@@ -544,7 +544,7 @@ export const fuelMwOutput = z
 
 const matchFields = {
   matched_on: z
-    .enum(['id', 'alias', 'city', 'county', 'node_name'])
+    .enum(['id', 'alias', 'city', 'county', 'utility', 'node_name'])
     .describe('How the requested text was matched.'),
   matched_name: z.string().describe('The entry it matched, with its state for a city or county.'),
 };
