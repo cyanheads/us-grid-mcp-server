@@ -1,0 +1,48 @@
+{
+  "name": "us-grid-mcp-server",
+  "version": "0.1.0",
+  "description": "Get US wholesale electricity prices, demand, forecasts, and generation by fuel from grid operators and the EIA via MCP. STDIO or Streamable HTTP.",
+  "author": {
+    "name": "cyanheads",
+    "email": "casey@caseyjhand.com",
+    "url": "https://github.com/cyanheads"
+  },
+  "homepage": "https://github.com/cyanheads/us-grid-mcp-server#readme",
+  "repository": "https://github.com/cyanheads/us-grid-mcp-server",
+  "license": "Apache-2.0",
+  "keywords": [
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "electricity",
+    "power-grid",
+    "energy-data",
+    "electricity-prices",
+    "lmp",
+    "caiso",
+    "ercot",
+    "miso",
+    "nyiso",
+    "iso-ne",
+    "spp",
+    "pjm",
+    "eia",
+    "typescript",
+    "bun",
+    "stdio",
+    "streamable-http"
+  ],
+  "mcpServers": "./.codex-plugin/mcp.json",
+  "interface": {
+    "displayName": "us-grid-mcp-server",
+    "shortDescription": "US wholesale electricity prices, demand, forecasts, and generation by fuel, by grid region.",
+    "longDescription": "Read-only access to US wholesale electricity data. Read real-time and day-ahead prices from the CAISO, ERCOT, MISO, NYISO, ISO New England, and SPP markets, and from PJM with your own key, along with demand, demand forecasts, and generation by fuel for grid regions across the Lower 48. Start from a place name, a trading hub, or an exact node ID; every result names the operator and report it came from. An optional free EIA key adds the regions whose operators publish no open demand or generation feed.",
+    "developerName": "cyanheads",
+    "category": "data",
+    "capabilities": [
+      "Read"
+    ],
+    "websiteURL": "https://github.com/cyanheads/us-grid-mcp-server#readme",
+    "defaultPrompt": []
+  }
+}

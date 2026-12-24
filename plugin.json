@@ -1,0 +1,36 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "us-grid-mcp-server",
+  "version": "0.1.0",
+  "description": "Get US wholesale electricity prices, demand, forecasts, and generation by fuel from grid operators and the EIA via MCP. STDIO or Streamable HTTP.",
+  "author": {
+    "name": "Casey Hand",
+    "email": "casey@caseyjhand.com",
+    "url": "https://caseyjhand.com"
+  },
+  "homepage": "https://github.com/cyanheads/us-grid-mcp-server#readme",
+  "repository": "https://github.com/cyanheads/us-grid-mcp-server",
+  "license": "Apache-2.0",
+  "keywords": [
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "electricity",
+    "power-grid",
+    "energy-data",
+    "electricity-prices",
+    "lmp",
+    "caiso",
+    "ercot",
+    "miso",
+    "nyiso",
+    "iso-ne",
+    "spp",
+    "pjm",
+    "eia",
+    "typescript",
+    "bun",
+    "stdio",
+    "streamable-http"
+  ]
+}

@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
+  "name": "us-grid-mcp-server",
+  "version": "0.1.0",
+  "description": "Get US wholesale electricity prices, demand, forecasts, and generation by fuel from grid operators and the EIA via MCP. STDIO or Streamable HTTP.",
+  "author": {
+    "name": "cyanheads",
+    "email": "casey@caseyjhand.com",
+    "url": "https://github.com/cyanheads"
+  },
+  "homepage": "https://github.com/cyanheads/us-grid-mcp-server#readme",
+  "repository": "https://github.com/cyanheads/us-grid-mcp-server",
+  "license": "Apache-2.0",
+  "keywords": [
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "electricity",
+    "power-grid",
+    "energy-data",
+    "electricity-prices",
+    "lmp",
+    "caiso",
+    "ercot",
+    "miso",
+    "nyiso",
+    "iso-ne",
+    "spp",
+    "pjm",
+    "eia",
+    "typescript",
+    "bun",
+    "stdio",
+    "streamable-http"
+  ],
+  "userConfig": {
+    "EIA_API_KEY": {
+      "type": "string",
+      "title": "EIA API key",
+      "description": "Optional. Free key from https://www.eia.gov/opendata/register.php; adds demand, forecasts, and generation for every Lower 48 balancing authority.",
+      "sensitive": true,
+      "default": ""
+    },
+    "PJM_API_KEY": {
+      "type": "string",
+      "title": "PJM API key",
+      "description": "Optional. Your own PJM Data Miner 2 API key; turns on PJM prices. PJM limits non-members to internal use.",
+      "sensitive": true,
+      "default": ""
+    }
+  },
+  "mcpServers": {
+    "us-grid-mcp-server": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@cyanheads/us-grid-mcp-server"
+      ],
+      "env": {
+        "MCP_TRANSPORT_TYPE": "stdio",
+        "EIA_API_KEY": "${user_config.EIA_API_KEY}",
+        "PJM_API_KEY": "${user_config.PJM_API_KEY}"
+      }
+    }
+  }
+}

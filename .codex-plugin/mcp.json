@@ -1,0 +1,16 @@
+{
+  "us-grid-mcp-server": {
+    "command": "npx",
+    "args": [
+      "-y",
+      "@cyanheads/us-grid-mcp-server"
+    ],
+    "env": {
+      "MCP_TRANSPORT_TYPE": "stdio"
+    },
+    "env_vars": [
+      "EIA_API_KEY",
+      "PJM_API_KEY"
+    ]
+  }
+}
