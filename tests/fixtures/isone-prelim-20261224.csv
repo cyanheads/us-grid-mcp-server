@@ -1,0 +1,10 @@
+"C","Real-Time Energy Market Hourly LMP Report"
+"C","Filename: lmp_rt_prelim_20261224.csv"
+"C","Report for: 12/24/2026 - 12/24/2026"
+"C","Report generated: 12/24/2026 01:07:04 EST"
+"H","Date",Hour Ending,Location,LMP,Energy,Congestion,Loss
+"H","Date","HE","String","Number","Number","Number","Number"
+"D","12/24/2026","01","UN.FRNKLNSQ13.810CC",23.18,22.93,0,0.25
+"D","12/24/2026","01",".H.INTERNAL_HUB",23.17,22.93,0,0.24
+"D","12/24/2026","01",".Z.MAINE",21.97,22.93,0,-0.96
+"T","3 lines"

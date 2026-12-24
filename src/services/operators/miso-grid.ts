@@ -25,6 +25,7 @@ import type {
   SourceRef,
   Span,
 } from '@/services/grid/types.js';
+import { unexpectedReply } from '@/services/net/fetch.js';
 import { readCached, readUnits, UnitCache } from '@/services/net/unit-cache.js';
 import {
   API,
@@ -194,14 +195,17 @@ export function createGrid({ budgets, pacers: { misoApi } }: MisoDeps) {
       report: `MISO fuel mix, ${date}`,
       url: `${API}${link}`,
       costMs: FILE_COST_MS,
-      // Just after midnight, the reply for yesterday can still be the one for the day before.
-      ttlMs: ({ rows }: FuelDay) =>
-        !isToday && rows.some((row) => row.startMs >= startMs) ? DAY_MS : MINUTE_MS,
+      ttlMs: () => (isToday ? MINUTE_MS : DAY_MS),
       bytes: ({ rows }: FuelDay) => 1_000 + rows.length * 300,
     };
     return readCached(call, mixes, misoApi(link), unit, async (reply) => {
       const mix = await parseJson(reply, FuelMix, unit.report);
-      return { rows: parseFuelMix(mix, unit.report, call), source: sourceOf(unit, reply) };
+      const rows = parseFuelMix(mix, unit.report, call);
+      // Just after midnight, the reply for yesterday can still be the one for the day before.
+      if (!isToday && !rows.some((row) => row.startMs >= startMs)) {
+        throw unexpectedReply(unit.report, 'the reply is for another day');
+      }
+      return { rows, source: sourceOf(unit, reply) };
     });
   };
 

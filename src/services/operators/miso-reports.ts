@@ -13,7 +13,7 @@ import type {
   PriceRow,
   Revision,
 } from '@/services/grid/types.js';
-import { eachLine, findColumns, numberAt, splitCells } from '@/services/net/csv.js';
+import { checkLastBreak, eachLine, findColumns, numberAt, splitCells } from '@/services/net/csv.js';
 import { type SourceRequest, unexpectedReply } from '@/services/net/fetch.js';
 import { readCached, UnitCache } from '@/services/net/unit-cache.js';
 import { openZip } from '@/services/net/zip.js';
@@ -138,6 +138,7 @@ function parseReport(
   report: string,
   asked: ReadonlySet<string>,
 ): ParsedPrices {
+  checkLastBreak(file, report);
   let valueColumn: number | undefined;
   /** Empty until the header has been read. */
   let hours: { column: number; hour: number }[] = [];
@@ -215,6 +216,7 @@ const LOCATION_TYPES: ReadonlyMap<string, LocationType> = new Map([
 ]);
 
 function parseLocations(file: Uint8Array, report: string): LocationRecord[] {
+  checkLastBreak(file, report);
   let columns: { node: number; type: number } | undefined;
   const records = new Map<string, LocationRecord>();
   eachLine(file, (line) => {

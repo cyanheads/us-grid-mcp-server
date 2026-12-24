@@ -144,12 +144,14 @@ const LOCATION_TYPES: ReadonlyMap<string, LocationType> = new Map([
 
 function parseLocations(file: Uint8Array, report: string): LocationRecord[] {
   let columns: { name: number; type: number } | undefined;
+  let isWhole = false;
   const records = new Map<string, LocationRecord>();
   eachLine(file, (line) => {
     const cells = splitCells(line);
     if (cells[0] === 'H') {
       columns ??= findColumns(cells, report, { name: 'Location Name', type: 'Location Type' });
     }
+    if (cells[0] === 'T') isWhole = true;
     if (cells[0] !== 'D' || !columns) return;
     const id = cells[columns.name] ?? '';
     if (id === '' || records.has(id)) return;
@@ -162,6 +164,7 @@ function parseLocations(file: Uint8Array, report: string): LocationRecord[] {
     });
   });
   if (records.size === 0) throw unexpectedReply(report, 'the file lists no locations');
+  if (!isWhole) throw unexpectedReply(report, 'the file breaks off before its last line');
   return [...records.values()];
 }
 

@@ -160,6 +160,10 @@ function toPriceRows(
   report: string,
 ): Map<string, PriceRow[]> {
   const rows = new Map(Array.from(nameById.values(), (name): [string, PriceRow[]] => [name, []]));
+  const priceColumn = `total_lmp_${suffix}`;
+  if (items.length > 0 && !items.some((item) => Object.hasOwn(item, priceColumn))) {
+    throw unexpectedReply(report, `no row has ${priceColumn}`);
+  }
   const dollarsIn = (item: Item, column: string): number | undefined => {
     const { data, success } = Dollars.safeParse(item[`${column}_${suffix}`]);
     if (!success) throw unexpectedReply(report, `${column}_${suffix} is not a number`);
@@ -247,9 +251,11 @@ export function createPjm({ apiKey, budgets, pacers: { pjm } }: PjmDeps): Operat
         hasLoggedRefusal = true;
         return REFUSED;
       }
-      if (page.items.length === 0) break;
       items.push(...page.items);
       totalRows = page.totalRows;
+      if (page.items.length === 0 && items.length < totalRows) {
+        throw unexpectedReply(report, `${items.length} of ${totalRows} rows came`);
+      }
     }
     return items;
   };
@@ -397,6 +403,10 @@ export function createPjm({ apiKey, budgets, pacers: { pjm } }: PjmDeps): Operat
           const { value } = result;
           if (value === REFUSED) {
             return { ...within, lengthSec: nominalSec, why: { reason: 'key_rejected' } };
+          }
+          // PJM's list of places doesn't have it, so no rows are on their way.
+          if (!value?.asked.has(point)) {
+            return { ...within, lengthSec: nominalSec, why: { reason: 'missing_upstream' } };
           }
           return { ...priceBlock({ ok: true, value }, point, within), lengthSec: nominalSec };
         });

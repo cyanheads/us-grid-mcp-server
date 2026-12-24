@@ -115,7 +115,8 @@ const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/;
 /**
  * Reads 5-minute prices as they arrive. The reply is one JSON object of `["<time>","<node>",…]` lists
  * that grows to 39 MB by the end of a day, so it is taken apart list by list and never held or parsed
- * whole. The first list names the columns. Labels are interval ends.
+ * whole. The first list names the columns. Labels are interval ends. Only the closing brace tells a
+ * whole reply from one that broke off between two lists.
  */
 async function readTuples(
   body: ReadableStream<Uint8Array>,
@@ -165,6 +166,7 @@ async function readTuples(
     }
     rest = text.slice(from);
   }
+  if (rest.trim() !== '}') throw unexpectedReply(report, 'the reply breaks off before its end');
   if (!columns) throw unexpectedReply(report, 'the reply holds no lists');
   return rows;
 }

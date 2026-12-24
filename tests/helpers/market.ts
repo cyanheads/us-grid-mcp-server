@@ -18,8 +18,11 @@ export type Site = (url: URL, request: Request) => Promise<Response> | Response;
 /** The runtime's own, taken before any test replaces it. */
 const nextTurn = globalThis.setImmediate;
 
-/** Lets time pass, from one timer to the next, until the promise settles. Its rejection passes on. */
-export async function settle<T>(promise: Promise<T>): Promise<T> {
+/**
+ * Lets time pass, from one timer to the next, until the promise settles. Its rejection passes on.
+ * Before each timer, work that needs none gets `turns` of the event loop.
+ */
+export async function settle<T>(promise: Promise<T>, turns = 3): Promise<T> {
   let isPending = true;
   const end = () => {
     isPending = false;
@@ -27,7 +30,8 @@ export async function settle<T>(promise: Promise<T>): Promise<T> {
   promise.then(end, end);
   for (;;) {
     // Work that needs no timer, such as reading a body, comes first.
-    for (let turn = 0; turn < 3; turn++) await new Promise<void>((resolve) => nextTurn(resolve));
+    for (let turn = 0; turn < turns; turn++)
+      await new Promise<void>((resolve) => nextTurn(resolve));
     if (!isPending) return promise;
     await vi.advanceTimersToNextTimerAsync();
   }
@@ -54,11 +58,12 @@ export interface Market {
   site: Site;
 }
 
-/** Opens a market at an instant, with empty caches and rested pacers. */
+/** Opens a market at an instant, with empty caches and rested pacers. `turns` is for `settle()`. */
 export function openMarket(
   create: (deps: { budgets: OperatorBudgets; pacers: Pacers }) => OperatorModule,
   at: string,
   site: Site,
+  turns?: number,
 ): Market {
   stopClock(at);
   // Takes the give and take out of the waits before a retry.
@@ -76,7 +81,7 @@ export function openMarket(
       looked = http.calls.length;
       return urls;
     },
-    call: (ask, changes) => settle(ask(module, { ...startCall().call, ...changes })),
+    call: (ask, changes) => settle(ask(module, { ...startCall().call, ...changes }), turns),
   };
   return market;
 }
