@@ -527,9 +527,22 @@ const CITY_COUNTIES: ReadonlyMap<string, string> = new Map([
 ]);
 
 interface CensusTown {
+  /** The Census Bureau's code for it, which is its own in the state. */
+  code: string;
   counties: Set<number>;
+  /** Whether it has a government. */
+  isIncorporated: boolean;
   isTownship: boolean;
   name: string;
+}
+
+/** By state and then by normalized name, which several towns of a state can have. */
+type CensusTowns = Map<string, Map<string, CensusTown[]>>;
+
+/** The towns that a name in a state stands for: those with a government, or else all of them. */
+function townsMeant(towns: readonly CensusTown[]): CensusTown[] {
+  const incorporated = towns.filter((town) => town.isIncorporated);
+  return incorporated.length > 0 ? incorporated : [...towns];
 }
 
 /** The table's name for a county, which leaves out the word: `Autauga`, `Norfolk City`. */
@@ -538,7 +551,8 @@ const countyKey = (censusName: string): string =>
 
 /**
  * Every place the Census Bureau lists, incorporated or not, and the towns and townships of the states
- * where those are municipalities, with their counties by position in the county table.
+ * where those are municipalities, with their counties by position in the county table. Two of one name
+ * in a state stay two, unless only one of them has a government.
  */
 function buildTowns(
   places: string,
@@ -551,27 +565,28 @@ function buildTowns(
       new Map(names.map((name, index) => [compactName(name), index])),
     ]),
   );
-  /** The towns of one list, by state and then by normalized name. */
   const readList = (
     text: string,
-    nameColumn: string,
+    { code, name }: { code: string; name: string },
     isTown: (kind: string, state: string) => boolean,
-  ): Map<string, Map<string, CensusTown>> => {
+  ): CensusTowns => {
     const [header = '', ...lines] = text.trim().split(/\r?\n/);
     const at = findColumns(header.split('|'), 'Census codes', {
+      code,
       county: 'COUNTYNAME',
       kind: 'CLASSFP',
-      name: nameColumn,
+      name,
       state: 'STATE',
     });
-    const byState = new Map(
-      Array.from(counties.keys(), (state) => [state, new Map<string, CensusTown>()]),
+    const byState: CensusTowns = new Map(
+      Array.from(counties.keys(), (state) => [state, new Map()]),
     );
     for (const line of lines) {
       const cells = line.split('|');
       const state = cells[at.state] ?? '';
       const inState = byState.get(state);
-      if (!inState || !isTown(cells[at.kind] ?? '', state)) continue;
+      const kind = cells[at.kind] ?? '';
+      if (!inState || !isTown(kind, state)) continue;
       const county = cells[at.county] ?? '';
       const listed = CITY_COUNTIES.get(`${state}|${county}`) ?? county;
       const position = positions.get(state)?.get(countyKey(listed));
@@ -583,51 +598,71 @@ function buildTowns(
       const censusName = (cells[at.name] ?? '').replace(state === 'MA' ? / Town city$/ : '', '');
       for (const name of placeNames(censusName)) {
         const key = compactName(name);
-        const isTownship = / township$/.test(censusName);
-        const town = inState.get(key) ?? { counties: new Set<number>(), isTownship, name };
-        town.counties.add(position);
-        inState.set(key, town);
+        const ofName = inState.get(key) ?? [];
+        const known = ofName.find((town) => town.code === cells[at.code]);
+        if (known) known.counties.add(position);
+        else {
+          ofName.push({
+            code: cells[at.code] ?? '',
+            counties: new Set([position]),
+            isIncorporated: kind.startsWith('C'),
+            isTownship: / township$/.test(censusName),
+            name,
+          });
+        }
+        inState.set(key, ofName);
       }
     }
     return byState;
   };
-  const towns = readList(places, 'PLACENAME', () => true);
+  const towns = readList(places, { code: 'PLACEFP', name: 'PLACENAME' }, () => true);
+  for (const inState of towns.values()) {
+    for (const [key, ofName] of inState) inState.set(key, townsMeant(ofName));
+  }
   // T: a government. The rest are statistical areas, water, or places already read.
   const townships = readList(
     subdivisions,
-    'COUSUBNAME',
+    { code: 'COUSUBFP', name: 'COUSUBNAME' },
     (kind, state) => TOWNSHIP_STATES.has(state) && kind.startsWith('T'),
   );
   // A place comes before a township of its name. In another county, that one keeps the word.
   for (const [state, inState] of townships) {
-    for (const [key, town] of inState) {
-      const place = towns.get(state)?.get(key);
-      if (!place) towns.get(state)?.set(key, town);
-      else if (town.isTownship && !town.counties.isSubsetOf(place.counties)) {
-        const name = `${town.name} Township`;
-        towns.get(state)?.set(compactName(name), { ...town, name });
+    for (const [key, ofName] of inState) {
+      const placed = towns.get(state)?.get(key);
+      if (!placed) {
+        towns.get(state)?.set(key, ofName);
+        continue;
       }
+      const around = new Set(placed.flatMap((place) => [...place.counties]));
+      const named = ofName.filter((town) => town.isTownship);
+      if (named.every((town) => town.counties.isSubsetOf(around))) continue;
+      const whole = named.map((town) => ({ ...town, name: `${town.name} Township` }));
+      towns.get(state)?.set(compactName(whole[0]?.name ?? ''), whole);
     }
   }
 
+  const firstCounty = (line: string): number => Number.parseInt(line.split('|')[1] ?? '', 10);
   const lines = [...towns]
     .sort(([a], [b]) => byText(a, b))
     .flatMap(([state, inState]) => {
-      const byCounties = Map.groupBy(inState.values(), (town) =>
+      const byCounties = Map.groupBy([...inState.values()].flat(), (town) =>
         [...town.counties].sort((a, b) => a - b).join('+'),
       );
       return [...byCounties]
         .map(
           ([where, own]) =>
-            `${state}|${where}|${own
-              .map(({ name }) => name)
+            // Two of one name in the same counties can't be told apart here.
+            `${state}|${where}|${[
+              ...new Map(own.map(({ name }) => [compactName(name), name])).values(),
+            ]
               .sort(byText)
               .join(';')}`,
         )
-        .sort(byText);
+        .sort((a, b) => firstCounty(a) - firstCounty(b) || byText(a, b));
     });
-  const count = [...towns.values()].reduce((sum, inState) => sum + inState.size, 0);
-  console.log(`Towns: ${count} names in ${towns.size} states.`);
+  const named = [...towns.values()].flatMap((inState) => [...inState.values()]);
+  const shared = named.filter((ofName) => ofName.length > 1).length;
+  console.log(`Towns: ${named.length} names in ${towns.size} states, ${shared} of several towns.`);
   checkLiterals(lines);
   return `/**
  * @fileoverview The counties of every town in the Lower 48 and the District of Columbia, from the
@@ -638,7 +673,7 @@ function buildTowns(
 
 /**
  * \`state|county+county|name;name\`. A county is its position, from 0, among its state's rows in
- * \`counties.data.ts\`.
+ * \`counties.data.ts\`. A name can be in several lines of a state, for a town each.
  */
 const TOWNS = \`
 ${lines.join('\n')}

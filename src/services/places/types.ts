@@ -157,7 +157,7 @@ export interface UtilityRow {
   name: string;
 }
 
-/** A town of `towns.data.ts`, incorporated or not. */
+/** A town of `towns.data.ts`, incorporated or not. Several of a state can have one name. */
 export interface TownRow {
   counties: readonly CountyRow[];
   name: string;

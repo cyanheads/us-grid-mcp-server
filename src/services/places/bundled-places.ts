@@ -628,37 +628,73 @@ export function countyLabel(row: CountyRow): string {
   return `${county} ${state === 'LA' ? 'Parish' : 'County'}, ${state}`;
 }
 
-const townsByState = new Map<string, ReadonlyMap<string, TownRow>>();
+const townsByState = new Map<string, ReadonlyMap<string, readonly TownRow[]>>();
 
 /** The towns of a state by {@link compactName}. Built when a state is first asked for. */
-function townsIn(state: string): ReadonlyMap<string, TownRow> {
+function townsIn(state: string): ReadonlyMap<string, readonly TownRow[]> {
   let towns = townsByState.get(state);
   if (!towns) {
     const rows = countiesIn(state);
-    towns = new Map(
-      townLines(state).flatMap((line) => {
-        const [, positions = '', names = ''] = line.split('|');
-        const inTown = positions.split('+').flatMap((position) => rows[Number(position)] ?? []);
-        return names
-          .split(';')
-          .map((name) => [compactName(name), { counties: inTown, name, state }] as const);
-      }),
-    );
+    const read = townLines(state).flatMap((line): TownRow[] => {
+      const [, positions = '', names = ''] = line.split('|');
+      const inTown = positions.split('+').flatMap((position) => rows[Number(position)] ?? []);
+      return names.split(';').map((name) => ({ counties: inTown, name, state }));
+    });
+    towns = Map.groupBy(read, ({ name }) => compactName(name));
     townsByState.set(state, towns);
   }
   return towns;
 }
 
-/** Every town of this name, in one state or in all of them. */
+/** Every town of this name, in one state or in all of them. Those of one state differ by county. */
 export function townsNamed(name: string, state?: string): readonly TownRow[] {
   const key = compactName(name);
   const states = state === undefined ? [...STATE_NAMES.keys()] : [state];
   return states.flatMap((code) => townsIn(code).get(key) ?? []);
 }
 
-/** `Akron, OH`: text that gives this town again. */
+/** `Akron, OH`: text that gives this town again, and any other of its name in the state. */
 export const townLabel = ({ name, state }: Pick<TownRow, 'name' | 'state'>): string =>
   `${name}, ${state}`;
+
+/** `Wilmington, Will County, IL`: text that gives this one alone of several towns in a state. */
+export function townInCountyLabel(town: TownRow, towns: readonly TownRow[]): string {
+  const isOwn = (county: CountyRow) =>
+    !towns.some((other) => other !== town && other.counties.includes(county));
+  const county = town.counties.find(isOwn) ?? town.counties[0];
+  return county ? `${town.name}, ${countyLabel(county)}` : townLabel(town);
+}
+
+/** What a text with a town, its county, and its state names. */
+export interface TownInCounty {
+  /** The bundled city, when the town is that one. */
+  city?: CityRow | undefined;
+  county: CountyRow;
+  /** Missing when no town of the name is known there. */
+  town?: TownRow | undefined;
+}
+
+const TOWN_AND_COUNTY = /^([^,]*[^\s,][^,]*),([^,]+,[^,]+)$/su;
+
+/** Reads `Wilmington, Will County, IL`. */
+export function readTownInCounty(text: string): TownInCounty | undefined {
+  const [, before = '', after = ''] = TOWN_AND_COUNTY.exec(text.normalize('NFKC')) ?? [];
+  const inState = splitState(after);
+  if (!inState?.hasComma || readCountyName(inState.name) === undefined) return;
+  const [county] = countiesNamed(inState.name, inState.state);
+  if (!county) return;
+  const { state } = county;
+  const written = townsNamed(before, state);
+  const name = written.length > 0 ? before : (withoutExtras(before) ?? before);
+  const towns = written.length > 0 ? written : townsNamed(name, state);
+  const [town] = towns
+    .filter(({ counties }) => counties.includes(county))
+    .sort((a, b) => a.counties.length - b.counties.length);
+  // A listed city that is no town by itself, such as Brooklyn, can be there. One elsewhere can't.
+  const isCityHere = town !== undefined || towns.length === 0;
+  const city = isCityHere ? citiesNamed(name).find((row) => row.state === state) : undefined;
+  return { city, county, town };
+}
 
 /** Letters to add, drop, change, or swap with their neighbor to make one text of the other. */
 function typosBetween(a: string, b: string, most: number): number {
@@ -699,7 +735,7 @@ export function spelledLike(text: string): string[] {
     ({ city, state }) => ({ label: `${city}, ${state}`, typos: typosIn(city) }),
   );
   const others = split
-    ? Array.from(townsIn(split.state).values(), (town) => ({
+    ? [...townsIn(split.state).values()].flat().map((town) => ({
         label: townLabel(town),
         typos: typosIn(town.name),
       }))

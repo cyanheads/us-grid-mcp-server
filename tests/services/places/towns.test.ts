@@ -6,8 +6,15 @@
 
 import { describe, expect, it } from 'vitest';
 import type { LocationType, OperatorId, OperatorModule } from '@/services/grid/types.js';
-import { townsNamed } from '@/services/places/bundled-places.js';
+import {
+  readTownInCounty,
+  townInCountyLabel,
+  townsNamed,
+} from '@/services/places/bundled-places.js';
 import { CITIES } from '@/services/places/data/cities.data.js';
+import { countyRows } from '@/services/places/data/counties.data.js';
+import { townLines } from '@/services/places/data/towns.data.js';
+import { compactName } from '@/services/places/normalize.js';
 import { createPlaceResolver } from '@/services/places/resolver.js';
 import { restoreClockAfterEach, startCall } from '../../helpers/clock.js';
 import { brief, openPlaces } from '../../helpers/places.js';
@@ -67,13 +74,11 @@ describe('a town with its state', () => {
   });
 
   it('is not the township of its name in another county', async () => {
-    const guidance = async (text: string) => {
-      const answer = await ask(text);
-      return answer.kind === 'ambiguous' ? answer.guidance : brief(answer);
-    };
-    expect(await guidance('Clinton, MI')).toContain('Clinton, MI is in Lenawee County');
-    expect(await guidance('Clinton Township, MI')).toContain(
-      'Clinton Township, MI is in Lenawee, Macomb, and Oscoda Counties',
+    expect(await ask('Clinton, MI')).toMatchObject({
+      guidance: expect.stringContaining('Clinton, MI is in Lenawee County'),
+    });
+    expect(brief(await ask('Clinton Township, MI'))).toBe(
+      'one of Clinton Township, Lenawee County, MI, Clinton Township, Macomb County, MI, Clinton Township, Oscoda County, MI',
     );
   });
 
@@ -106,6 +111,150 @@ describe('a town with its state', () => {
 
   it('leaves a county its short name where no town has it', async () => {
     expect(await ask('Cook, IL')).toMatchObject({ matchedName: 'Cook County, IL' });
+  });
+});
+
+describe('two places of one name in a state', () => {
+  it.each([
+    // The other Burbank is a neighborhood of San Jose, and the other Mountain View is near Concord.
+    ['Burbank, CA', 'Los Angeles County'],
+    ['Mountain View, CA', 'Santa Clara County'],
+  ])('are the city, and not a place without a government: %s', async (text, county) => {
+    expect(await ask(text)).toMatchObject({
+      guidance: expect.stringContaining(`${text} is in ${county}, which`),
+    });
+  });
+
+  it('are not the area of the other one', async () => {
+    // A Kingston on MISO, in Adams County, has no government.
+    expect(await ask('Kingston, IL')).toMatchObject({
+      region: { key: 'PJM' },
+      matchedName: 'Kingston, IL (DeKalb County)',
+    });
+  });
+
+  it('are a choice by county where their areas differ', async () => {
+    expect(await ask('Wilmington, IL')).toEqual({
+      kind: 'ambiguous',
+      total: 2,
+      candidates: [
+        {
+          id: 'Wilmington, Greene County, IL',
+          name: 'Wilmington, IL (Greene County)',
+          type: 'region',
+          market: 'MISO',
+        },
+        {
+          id: 'Wilmington, Will County, IL',
+          name: 'Wilmington, IL (Will County)',
+          type: 'region',
+          market: 'PJM',
+        },
+      ],
+      guidance:
+        '2 towns in Illinois are called Wilmington. Call again with the id of one candidate in place of this text.',
+    });
+    expect(brief(await ask('Wilmington, IL', 'price'))).toBe(
+      'one of Wilmington, Greene County, IL, Wilmington, Will County, IL',
+    );
+  });
+
+  it('each keep the spelling of their own', async () => {
+    expect(brief(await ask('Ladue, Missouri'))).toBe(
+      'one of La Due, Henry County, MO, Ladue, St Louis County, MO',
+    );
+    // No other state has one, so the state goes without saying.
+    expect(brief(await ask('Ladue'))).toBe(
+      'one of La Due, Henry County, MO, Ladue, St Louis County, MO',
+    );
+  });
+
+  it('are one answer where it is the same for both', async () => {
+    expect(await ask('Coaldale, PA')).toMatchObject({
+      region: { key: 'PJM' },
+      matchedName: 'Coaldale, PA (Bedford or Schuylkill County)',
+    });
+    // Both in Florida, which has no market.
+    expect(await ask('University, FL', 'price')).toMatchObject({
+      kind: 'no_market',
+      matchedName: 'University, FL (Hillsborough or Orange County)',
+      region: { note: 'None of FPC, SEC, TEC, FMPP, and FPL has a market price.' },
+    });
+  });
+
+  it('are each found again by the text that a choice gives for them', () => {
+    const states = new Set(countyRows().map(({ state }) => state));
+    const shared = [...states].flatMap((state) => {
+      const names = townLines(state).flatMap((line) => line.split('|')[2]?.split(';') ?? []);
+      const distinct = new Map(names.map((name) => [compactName(name), name]));
+      return [...distinct.values()]
+        .map((name) => townsNamed(name, state))
+        .filter((towns) => towns.length > 1);
+    });
+    expect(shared.length).toBeGreaterThan(500);
+    const lost = shared.flatMap((towns) =>
+      towns
+        .map((town) => ({ label: townInCountyLabel(town, towns), town }))
+        .filter(({ label, town }) => readTownInCounty(label)?.town !== town)
+        .map(({ label }) => label),
+    );
+    expect(lost).toEqual([]);
+  });
+
+  it('are one candidate beside those of other states', async () => {
+    const answer = await ask('Coaldale');
+    expect(answer).toMatchObject({
+      guidance: expect.stringMatching(/^2 states have a town called Coaldale\./),
+    });
+    expect(brief(answer)).toBe('one of Coaldale, CO, Coaldale, PA');
+  });
+
+  it('are a match each in a search', async () => {
+    const { matches } = await openPlaces().search('Wilmington, IL');
+    expect(matches.map(({ id, matchedName }) => [id, matchedName])).toEqual([
+      ['MISO', 'Wilmington, IL (Greene County)'],
+      ['PJM', 'Wilmington, IL (Will County)'],
+    ]);
+  });
+});
+
+describe('a town with its county and state', () => {
+  it.each([
+    ['Wilmington, Will County, IL', 'PJM', 'Wilmington, IL (Will County)'],
+    ['Wilmington, Greene County, IL', 'MISO', 'Wilmington, IL (Greene County)'],
+    ['wilmington, will co., illinois', 'PJM', 'Wilmington, IL (Will County)'],
+    ['City of Wilmington, Will County, Illinois 60481, USA', 'PJM', 'Wilmington, IL (Will County)'],
+    ['Ladue, Saint Louis County, MO', 'MISO', 'Ladue, MO (St Louis County)'],
+    ['Houma, Terrebonne Parish, Louisiana', 'MISO', 'Houma, LA (Terrebonne Parish)'],
+    ['Clinton Township, Macomb County, MI', 'MISO', 'Clinton Township, MI (Macomb County)'],
+  ])('%s is in %s', async (text, key, matchedName) => {
+    expect(await ask(text)).toMatchObject({ kind: 'region', region: { key }, matchedName });
+  });
+
+  it('is the listed city, with a price of its own', async () => {
+    expect(brief(await ask('Brooklyn, Kings County, NY', 'price'))).toBe('NYISO:N.Y.C.');
+    expect(brief(await ask('Dallas, Dallas County, TX', 'price'))).toBe('ERCOT:LZ_NORTH');
+  });
+
+  it('is that county when no town there has the name', async () => {
+    // The Mesquite with a government is a suburb of Dallas.
+    expect(await ask('Mesquite, Starr County, TX')).toMatchObject({
+      region: { key: 'ERCO' },
+      matchedName: 'Starr County, TX',
+      matchedOn: 'county',
+    });
+    expect(await ask('Zzyzx Junction, DeKalb County, IL')).toMatchObject({
+      region: { key: 'PJM' },
+      matchedName: 'DeKalb County, IL',
+    });
+  });
+
+  it('is found in a search, with its county after it', async () => {
+    const { matches } = await openPlaces().search('Wilmington, Will County, IL');
+    expect(matches.map(({ id, matchedName }) => [id, matchedName])).toEqual([
+      ['PJM', 'Wilmington, IL (Will County)'],
+      ['PJM', 'Will County, IL'],
+    ]);
   });
 });
 

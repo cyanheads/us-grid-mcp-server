@@ -43,6 +43,7 @@ import {
   readCountyName,
   readPart,
   readState,
+  readTownInCounty,
   regionOf,
   regionsNamed,
   regionText,
@@ -52,6 +53,7 @@ import {
   stateName,
   stateSubRegion,
   subRegionsCoded,
+  townInCountyLabel,
   townLabel,
   townsNamed,
   utilitiesNamed,
@@ -91,6 +93,8 @@ const PICK_ONE = 'Call again with the id of one candidate in place of this text.
 const WORD_LIST = new Intl.ListFormat('en');
 const list = (items: Iterable<string>): string => WORD_LIST.format(items);
 
+const CHOICE_LIST = new Intl.ListFormat('en', { type: 'disjunction' });
+
 const sentences = (...parts: (string | undefined)[]): string =>
   parts.filter((part) => part !== undefined).join(' ');
 
@@ -127,18 +131,23 @@ function pointCandidate(point: LocationRecord): Candidate {
   return { id: pointText(point), market: point.market, name: point.name, type: point.type };
 }
 
-/** A town, for a caller who didn't give its state. */
-function townCandidate(town: TownRow): Candidate {
-  const markets = new Set(readCounties(town.counties).served.map(({ region }) => region.market));
+/** Some towns as one candidate, with their market when it is the same for all. */
+function townCandidate(towns: readonly TownRow[], id: string, name = id): Candidate {
+  const markets = new Set(readTowns(towns).served.map(({ region }) => region.market));
   const [market] = markets;
-  const label = townLabel(town);
   return {
-    id: label,
-    name: label,
+    id,
+    name,
     type: 'region',
     ...(markets.size === 1 && market !== undefined && { market }),
   };
 }
+
+/** One candidate for each state with a town of a name, for a caller who gave no state. */
+const townCandidates = (towns: readonly TownRow[]): Candidate[] =>
+  [...Map.groupBy(towns, ({ state }) => state).values()].flatMap((own) =>
+    own[0] ? [townCandidate(own, townLabel(own[0]))] : [],
+  );
 
 /** A county, for a caller who didn't say that it is one, or in which state. */
 function countyCandidate(row: CountyRow): Candidate {
@@ -303,13 +312,24 @@ function readCounties(rows: readonly CountyRow[]): { note?: string; served: Serv
   };
 }
 
+const readTowns = (towns: readonly TownRow[]): { note?: string; served: Served[] } =>
+  readCounties([...new Set(towns.flatMap(({ counties }) => counties))]);
+
+/** The names of counties, without the word where all of them have it. */
+function countyNames(counties: Iterable<CountyRow>): { hasWord: boolean; names: string[] } {
+  const labels = Array.from(counties, (row) => countyLabel(row).split(',')[0] ?? '');
+  const hasWord = !labels.every((label) => label.endsWith(' County'));
+  return {
+    hasWord,
+    names: hasWord ? labels : labels.map((label) => label.replace(/ County$/, '')),
+  };
+}
+
 /** The counties a town is in: `Summit County`, or `Collin, Dallas, and Rockwall Counties`. */
 function countiesOf({ counties }: TownRow): string {
-  const labels = counties.map((row) => countyLabel(row).split(',')[0] ?? '');
-  const isOneKind = labels.length > 1 && labels.every((label) => label.endsWith(' County'));
-  return isOneKind
-    ? `${list(labels.map((label) => label.replace(/ County$/, '')))} Counties`
-    : list(labels);
+  const { hasWord, names } = countyNames(counties);
+  if (hasWord) return list(names);
+  return `${list(names)} ${names.length > 1 ? 'Counties' : 'County'}`;
 }
 
 /** `Akron, OH (Summit County)`: the answer rests on the county, so it is named. */
@@ -743,13 +763,13 @@ export function createPlaceResolver({ operators }: PlaceResolverDeps): PlaceReso
         : new Set<string>();
     if (others.length === 0 && elsewhere.size === 0) return answerCity(first, want);
     const towns = [...elsewhere].flatMap((code) => townsNamed(first.city, code));
-    const states = [...listed, ...towns.map((town) => town.state)];
+    const states = new Set([...listed, ...towns.map((town) => town.state)]);
     const [main] = first.candidates;
     if (!main) return;
     return answerSeveral(
       [
         ...rows.flatMap((row) => row.candidates.map((candidate) => cityCandidate(candidate, want))),
-        ...towns.map(townCandidate),
+        ...townCandidates(towns),
       ],
       want,
       {
@@ -802,14 +822,51 @@ export function createPlaceResolver({ operators }: PlaceResolverDeps): PlaceReso
     });
   }
 
+  /** Several towns of one name in a state: one answer where it is the same for all of them. */
+  function answerSameNamed(towns: readonly TownRow[], want: Want): Resolution | undefined {
+    const [first] = towns;
+    if (!first) return;
+    const label = townLabel(first);
+    const all = readTowns(towns);
+    const isUnpricedArea = ({ region }: Served) => pointsIn(region).length === 0;
+    if (all.served.length === 1 || (want === 'price' && all.served.every(isUnpricedArea))) {
+      const { hasWord, names } = countyNames(new Set(towns.flatMap(({ counties }) => counties)));
+      const matchedName = `${label} (${CHOICE_LIST.format(names)}${hasWord ? '' : ' County'})`;
+      const matched: Matched = { matchedName, matchedOn: 'city' };
+      return answerServed(all, matched, want, { state: first.state, why: '' });
+    }
+    return ambiguous(
+      towns.map((town) =>
+        townCandidate(
+          [town],
+          townInCountyLabel(town, towns),
+          `${townLabel(town)} (${countiesOf(town)})`,
+        ),
+      ),
+      `${towns.length} towns in ${stateName(first.state)} are called ${first.name}. ${PICK_ONE}`,
+    );
+  }
+
   function byTown(name: string, want: Want, state?: string): Resolution | undefined {
-    const [first, ...others] = townsNamed(name, state);
+    const towns = townsNamed(name, state);
+    const [first, ...others] = towns;
     if (!first) return;
     if (others.length === 0) return answerTown(first, want);
+    const candidates = townCandidates(towns);
+    if (candidates.length === 1) return answerSameNamed(towns, want);
     return ambiguous(
-      [first, ...others].map(townCandidate),
-      `${others.length + 1} states have a town called ${first.name}. Add the state, such as "${townLabel(first)}", or call again with the id of one candidate.`,
+      candidates,
+      `${candidates.length} states have a town called ${first.name}. Add the state, such as "${townLabel(first)}", or call again with the id of one candidate.`,
     );
+  }
+
+  /** `Wilmington, Will County, IL`. A town that isn't known there has the authorities of the county. */
+  function byTownInCounty(text: string, want: Want): Resolution | undefined {
+    const place = readTownInCounty(text);
+    if (!place) return;
+    const { city, county, town } = place;
+    if (city) return answerCity(city, want);
+    return town ? answerTown(town, want) : answerCounty(county, want);
   }
 
   function byUtility(rows: readonly UtilityRow[], want: Want): Resolution | undefined {
@@ -854,7 +911,11 @@ export function createPlaceResolver({ operators }: PlaceResolverDeps): PlaceReso
 
   /** The first step that matches wins. */
   function resolveBundled(text: string, want: Want): Resolution | undefined {
-    const known = byNamedArea(text, want) ?? byAmbiguousName(text, want) ?? byState(text, want);
+    const known =
+      byNamedArea(text, want) ??
+      byAmbiguousName(text, want) ??
+      byState(text, want) ??
+      byTownInCounty(text, want);
     if (known) return known;
     const split = splitState(text);
     // `West, Texas` is a town, and `West Texas` a zone.
@@ -903,7 +964,7 @@ export function createPlaceResolver({ operators }: PlaceResolverDeps): PlaceReso
 
   const looseCandidates = ({ counties, inside, towns, utilities }: Loose): Candidate[] => [
     ...utilityCandidates(utilities),
-    ...towns.map(townCandidate),
+    ...townCandidates(towns),
     ...counties.map(countyCandidate),
     ...utilityCandidates(inside),
   ];
@@ -1239,7 +1300,8 @@ export function createPlaceResolver({ operators }: PlaceResolverDeps): PlaceReso
       const exact = isPrefixed ? placeWithId(text) : undefined;
       // `West Virginia` is a state, not `West` in Virginia.
       const split = readState(query) === undefined ? splitState(query) : undefined;
-      const inState = split && split.state !== 'outside' ? split : undefined;
+      const inCounty = readTownInCounty(query);
+      const inState = split && split.state !== 'outside' && !inCounty ? split : undefined;
       // `Victor, IA` isn't Victoria.
       const isOneName = !split?.hasComma;
       const {
@@ -1265,14 +1327,19 @@ export function createPlaceResolver({ operators }: PlaceResolverDeps): PlaceReso
         nameMatches(query),
         stateMatches(query),
         cityMatches([
+          ...(inCounty?.city ? [inCounty.city] : []),
           ...(inState ? citiesNamed(inState.name) : []).filter(
             ({ state }) => state === inState?.state,
           ),
           ...(isOneName ? citiesNamed(query) : []),
         ]),
         // `Sherman, TX` before Sherman County.
-        townMatches(inState ? townsNamed(inState.name, inState.state) : []),
+        townMatches([
+          ...(inCounty?.town ? [inCounty.town] : []),
+          ...(inState ? townsNamed(inState.name, inState.state) : []),
+        ]),
         countyMatches([
+          ...(inCounty ? [inCounty.county] : []),
           ...(inState ? countiesNamed(inState.name, inState.state) : []),
           ...(isOneName ? countiesNamed(query) : []),
         ]),
