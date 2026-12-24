@@ -13,6 +13,7 @@ import {
 import { logger } from '@cyanheads/mcp-ts-core/utils';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { CallScope } from '@/services/grid/types.js';
+import { checkLastBreak, splitRow } from '@/services/net/csv.js';
 import {
   failedRead,
   fetchFrom,
@@ -254,6 +255,40 @@ describe('a request that fails and may be sent again', () => {
     await finish();
     expect(await read).toBe('a,1\nb,2');
     expect(http.calls).toHaveLength(2);
+  });
+
+  it('is read again when the file breaks off before its end', async () => {
+    const { call, pacers } = setUp();
+    const logged = vi.spyOn(logger, 'error');
+    const http = fakeNetwork(csv('Name,LMP\nWEST,2'), csv('Name,LMP\nWEST,21.4\n'));
+    const read = fetchFrom(pacers.spp, call, REQUEST, async (reply) => {
+      const file = await reply.text();
+      checkLastBreak(file, REQUEST.report);
+      return file;
+    });
+    await finish();
+    expect(await read).toBe('Name,LMP\nWEST,21.4\n');
+    expect(http.calls).toHaveLength(2);
+    expect(logged).not.toHaveBeenCalled();
+  });
+
+  it('is given up when the file breaks off three times', async () => {
+    const { call, pacers } = setUp();
+    const http = fakeNetwork(csv('Name,LMP\nWEST'));
+    const failure = rejection(
+      fetchFrom(pacers.spp, call, REQUEST, async (reply) =>
+        splitRow((await reply.text()).split('\n')[1] ?? '', ['Name', 'LMP'], REQUEST.report),
+      ),
+    );
+    await vi.advanceTimersByTimeAsync(10_000);
+    const error = await failure;
+    expect(http.calls).toHaveLength(3);
+    expect(error).toMatchObject({
+      code: JsonRpcErrorCode.SerializationError,
+      data: { reason: 'cut_short', report: 'Zonal prices' },
+      message: expect.stringContaining('Zonal prices: the file breaks off before its end.'),
+    });
+    expect(failedRead(error, call)).toEqual({ reason: 'upstream_unavailable' });
   });
 
   it.each([

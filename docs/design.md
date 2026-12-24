@@ -882,10 +882,10 @@ A bad enum, an unknown key, or a wrong type is rejected by the framework before 
 | EIA API | 200 with no rows | empty `response.data` | `not_published_yet` |
 | PJM | a rejected key: 401 or 403 (not tested) | status | a `key_rejected` gap, so `price_not_covered`; logged once at `error` naming `PJM_API_KEY`, never the value |
 | Any | 429 | status | pacer cooldown, 60–600 s unless the reply names a wait; `upstream_unavailable` with `retry_after_seconds` |
-| Any | 5xx, timeout, reset | `withRetry` | after retries, `upstream_unavailable` |
+| Any | 5xx, timeout, reset, a body that breaks off | `withRetry` | after retries, `upstream_unavailable` |
 | Any | any other 4xx, or an HTML page where data was expected | status, `Content-Type` | `upstream_unavailable` with no retry, logged at `error` with the report name |
 | Any | header or shape not recognized | required columns missing | `upstream_unavailable`, logged at `error` with the report name |
-| Any | 200, but the file breaks off, so its last number may have lost digits | a row with fewer cells than the header (no source writes one: about 900 saved files checked); no line break at the end, where the source always writes one; no `T` line in an ISO-NE file; no `</table>` in an ERCOT page; no closing brace on MISO's 5-minute prices; fewer rows than PJM counts | the same. Nothing from the file is used |
+| Any | 200, but the file breaks off, so its last number may have lost digits | a row with fewer cells than the header (no source writes one: about 900 saved files checked); no line break at the end, where the source always writes one; no `T` line in an ISO-NE file; no `</table>` in an ERCOT page; no closing brace on MISO's 5-minute prices; fewer rows than PJM counts | the same, and nothing from the file is used. A short row or a missing line break is first read again, at most twice: SPP's hub trend is cut this way for about a second each time it is replaced |
 | Any | 200, but the file is for another day | its first label, or ISO-NE's `Date` column | the same |
 
 Keys never reach output, logs, or errors. The EIA key is a query parameter, so `SourceRef.url` is built from the path and never from the request URL. EIA's error replies repeat the request, key included, so `omitErrorBody` keeps their bodies out of errors and logs. PJM's key is a header, so its requests follow no redirect.

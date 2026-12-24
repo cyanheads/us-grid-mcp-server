@@ -364,7 +364,7 @@ describe('a statement that tries', () => {
 });
 
 describe('the time a query may take', () => {
-  /** Would take years. */
+  /** Never done within the time limit. */
   const ENDLESS =
     'SELECT count(*) FROM range(1000000000) a, range(1000000000) b WHERE a.range % 7 = b.range % 5';
 

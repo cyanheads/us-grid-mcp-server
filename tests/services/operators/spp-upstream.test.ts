@@ -189,6 +189,16 @@ describe.each(Object.entries(FEEDS))('%s', (_, spec) => {
     expect((await readWith(spec, spec.file.slice(0, cut))).rows).toEqual([]);
   });
 
+  it('is read again when the portal sent it while replacing it, without its last bytes', async () => {
+    const replies = [spec.file.slice(0, -3), spec.file];
+    const replaced: PortalFile = () =>
+      new Response(replies.shift(), { headers: { 'content-type': 'text/csv' } });
+    const { gaps, rows, tries } = await readWith(spec, replaced);
+    expect(gaps).toEqual([]);
+    expect(rows).toMatchObject([spec.row]);
+    expect(tries).toBe(2);
+  });
+
   it.each<[string, PortalFile]>([
     ['errors of the server', () => new Response(null, { status: 503 })],
     ['connections cut before a reply', dropped],

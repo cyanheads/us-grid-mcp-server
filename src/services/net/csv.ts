@@ -5,8 +5,10 @@
  */
 
 import { type McpError, serializationError } from '@cyanheads/mcp-ts-core/errors';
+import { unexpectedReply } from './fetch.js';
 
 const LINE_FEED = 0x0a;
+const LESS_THAN = 0x3c;
 
 /** Collects text into lines. Blank lines are left out, and so is a line's carriage return. */
 class LineSplitter {
@@ -56,12 +58,14 @@ export async function readLines(
 ): Promise<void> {
   const decoder = new TextDecoder();
   const splitter = new LineSplitter(onLine);
+  let first: number | undefined;
   let last: number | undefined;
   for await (const chunk of body) {
     splitter.push(decoder.decode(chunk, { stream: true }));
+    first ??= chunk[0];
     last = chunk.at(-1) ?? last;
   }
-  if (report !== undefined && last !== LINE_FEED) throw cutShort(report);
+  if (report !== undefined) checkEnds(first, last, report);
   splitter.push(decoder.decode());
   splitter.end();
 }
@@ -115,11 +119,21 @@ export function splitRow(line: string, header: readonly string[], report: string
  * Checks a file from a source that ends every line with a line break. Without the last one, the last
  * number may have lost digits.
  *
- * @throws {McpError} `SerializationError`, `reason: 'cut_short'`, when it is missing.
+ * @throws {McpError} `SerializationError`, when it is missing: `reason: 'cut_short'`, which
+ * `fetchFrom` reads again, or `'unexpected_reply'` for an empty reply or a page.
  */
 export function checkLastBreak(source: string | Uint8Array, report: string): void {
-  const last = typeof source === 'string' ? source.charCodeAt(source.length - 1) : source.at(-1);
-  if (last !== LINE_FEED) throw cutShort(report);
+  const codeAt = (at: number) =>
+    typeof source === 'string' ? source.at(at)?.charCodeAt(0) : source.at(at);
+  checkEnds(codeAt(0), codeAt(-1), report);
+}
+
+/** `checkLastBreak()`, for a file whose first and last bytes are all that is left of it. */
+function checkEnds(first: number | undefined, last: number | undefined, report: string): void {
+  if (last === LINE_FEED) return;
+  if (first === undefined) throw unexpectedReply(report, 'the reply is empty');
+  if (first === LESS_THAN) throw unexpectedReply(report, 'a page came in place of data');
+  throw cutShort(report);
 }
 
 function cutShort(report: string): McpError {

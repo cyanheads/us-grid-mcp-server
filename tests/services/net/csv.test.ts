@@ -166,8 +166,13 @@ describe('checkLastBreak', () => {
     expect(() => checkLastBreak(encoder.encode('a,b\n1,2\n'), 'Load')).not.toThrow();
   });
 
-  it.each(['a,b\n1,2', 'a,b\r\n1,2\r', ''])('refuses %j', (text) => {
-    const error = failure('cut_short', 'Load: the file breaks off before its end.');
+  it.each([
+    ['a,b\n1,2', 'cut_short', 'the file breaks off before its end'],
+    ['a,b\r\n1,2\r', 'cut_short', 'the file breaks off before its end'],
+    ['', 'unexpected_reply', 'the reply is empty'],
+    ['<!DOCTYPE html><html></html>', 'unexpected_reply', 'a page came in place of data'],
+  ])('refuses %j as %s', (text, reason, detail) => {
+    const error = failure(reason, `Load: ${detail}.`);
     expect(() => checkLastBreak(text, 'Load')).toThrow(error);
     expect(() => checkLastBreak(encoder.encode(text), 'Load')).toThrow(error);
   });

@@ -85,6 +85,14 @@ export function unexpectedReply(report: string, detail: string): McpError {
 }
 
 /**
+ * Whether a file broke off before its end, by `net/csv.ts`. A source that writes over a file does
+ * this for a moment (SPP's hub trend, for about a second every 5 minutes), so it is read again.
+ */
+function isCutShort(error: McpError): boolean {
+  return error.data?.reason === 'cut_short';
+}
+
+/**
  * Runs a parser on what was read, and logs what it doesn't recognize. `fetchFrom` does this for the
  * one reply it hands over; what several replies brought together is checked after it returns.
  */
@@ -97,7 +105,9 @@ export async function parseReply<T>(
     return await parse();
   } catch (error) {
     if (error instanceof McpError && error.code === JsonRpcErrorCode.SerializationError) {
-      logger.error(`Reply not recognized. ${error.message}`, withExtra(ctx, { report }));
+      const extra = withExtra(ctx, { report });
+      if (isCutShort(error)) logger.warning(`Reply not whole. ${error.message}`, extra);
+      else logger.error(`Reply not recognized. ${error.message}`, extra);
     }
     throw error;
   }
@@ -218,8 +228,9 @@ async function sendOnce<T>(
 
 /**
  * Sends one request to a source and returns what `read` makes of the reply. `read` runs inside the
- * pacer's slot and inside each attempt, so a body that breaks off midway is read again. It gets a
- * plain `Response`: take its text, its bytes, or its stream.
+ * pacer's slot and inside each attempt, so a body that breaks off midway is read again, and so is a
+ * file that `read` finds cut short. It gets a plain `Response`: take its text, its bytes, or its
+ * stream.
  *
  * @throws {McpError} `reason: 'source_failed'`, `'rate_limited'`, or `'unexpected_reply'` when the
  * source is at fault; `'out_of_time'` or a pacer's refusal when the call can't wait for it. Whatever
@@ -259,6 +270,8 @@ export async function fetchFrom<T>(
           { reason: 'rate_limited', report, retryAfter: Math.max(1, upstream.cooldownSec()) },
           { cause: error },
         );
+      } else if (isCutShort(error)) {
+        earlier = error;
       } else if (error.data?.status !== undefined || defaultIsTransient(error)) {
         earlier = sourceFailed(report, error);
       } else {
@@ -282,7 +295,7 @@ export async function fetchFrom<T>(
       isTransient: (error) =>
         error instanceof McpError &&
         error.code !== JsonRpcErrorCode.RateLimited &&
-        defaultIsTransient(error) &&
+        (isCutShort(error) || defaultIsTransient(error)) &&
         scope.remainingMs() > costMs,
     });
     if (earlier) scope.noteFailure?.(undefined);
