@@ -387,7 +387,7 @@ describe('hours that the operator fails on or lacks', () => {
       ...eiaRows('2026-12-10T08:00Z', '2026-12-11T07:00Z'),
     ]);
     expectWhole(series, spanOf(window));
-    expect(grid.asked().filter((asked) => asked.startsWith('www.eia.gov'))).toHaveLength(1);
+    expect(grid.asked().filter((asked) => asked.startsWith('www.eia.gov '))).toHaveLength(1);
   });
 
   it("stay the operator's gap, and only that, when EIA fails too", async () => {

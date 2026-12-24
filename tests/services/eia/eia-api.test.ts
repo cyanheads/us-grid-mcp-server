@@ -78,7 +78,7 @@ const demandOf = (series: Series<LoadRow>): string[] =>
 const askedApi = (eia: Eia): URL[] =>
   eia
     .asked()
-    .filter((line) => line.includes('api.eia.gov'))
+    .filter((line) => line.startsWith('GET https://api.eia.gov/'))
     .map((line) => new URL(line.slice('GET '.length)));
 
 const facetsOf = ({ searchParams }: URL): string[] =>

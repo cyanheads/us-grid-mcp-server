@@ -271,7 +271,7 @@ describe('files read by byte ranges', () => {
   it.each<[string, PortalFile]>([
     ['a page', () => new Response(PAGE, { headers: { 'content-type': 'text/html' } })],
     ['the whole file for a range', () => new Response(`${header}\n2021-06-01T05:00:00Z,1,2\n`)],
-    ['a page in the place of the file', PAGE.replace('>', '>\n')],
+    ['a page in the place of the file', PAGE.replaceAll('>', '>\n')],
     ['a header alone', `${header}\n`],
     ['a renamed time column', `Interval, Coal Market, Load\n2021-06-01T05:00:00Z,1,2\n`],
     ['another form of time', `${header}\n06/01/2021 05:00:00,1,2\n`],
