@@ -27,6 +27,7 @@ import {
   unpackFile,
   type ZipFile,
 } from '@/services/net/zip.js';
+import { sourceRef } from './reply.js';
 import {
   FIVE_MIN_MS,
   fileUrl,
@@ -35,7 +36,6 @@ import {
   HOUR_MS,
   MINUTE_MS,
   type SppDeps,
-  sourceOf,
   TTL_MS,
 } from './spp-portal.js';
 
@@ -345,7 +345,7 @@ export function createArchives({ budgets, pacers: { spp } }: SppDeps): Archives 
           await readLines(unpackFile(bytes, file), addLines());
         }
       });
-      return sourceOf(request);
+      return sourceRef('SPP', request);
     },
   };
 }

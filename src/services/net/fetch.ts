@@ -121,7 +121,8 @@ function sourceFailed(report: string, cause: McpError): McpError {
   );
 }
 
-function isHtml(reply: Response): boolean {
+/** Whether a reply is a page, whatever it was asked for. */
+export function isHtml(reply: Response): boolean {
   return reply.headers.get('content-type')?.toLowerCase().startsWith('text/html') ?? false;
 }
 

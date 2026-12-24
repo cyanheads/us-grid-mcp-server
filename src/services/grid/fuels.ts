@@ -97,10 +97,12 @@ const LABELS: Record<FuelLabelMeaning, Partial<Record<SourceId, readonly string[
 
 const MEANINGS = Object.keys(LABELS) as FuelLabelMeaning[];
 
+export function isFuel(meaning: FuelLabelMeaning): meaning is Fuel {
+  return meaning !== 'imports' && meaning !== 'counted_elsewhere';
+}
+
 /** Every fuel, in the order results list them. */
-export const FUELS: readonly Fuel[] = MEANINGS.filter(
-  (meaning) => meaning !== 'imports' && meaning !== 'counted_elsewhere',
-);
+export const FUELS: readonly Fuel[] = MEANINGS.filter(isFuel);
 
 /** Ignores case and runs of spaces: the files pad some column names. */
 const labelKey = (source: SourceId, label: string): string =>

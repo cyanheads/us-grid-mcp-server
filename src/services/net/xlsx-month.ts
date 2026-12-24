@@ -73,7 +73,7 @@ function readSharedStrings(xml: string): string[] {
 const CODE_A = 65;
 
 /** The position of the column in a cell reference: 0 for `A7`, 26 for `AA7`. */
-function columnOf(reference: string): number {
+export function columnOf(reference: string): number {
   let column = 0;
   for (let at = 0; at < reference.length; at++) {
     const letter = reference.charCodeAt(at) - CODE_A;

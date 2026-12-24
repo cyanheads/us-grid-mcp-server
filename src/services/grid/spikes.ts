@@ -5,7 +5,7 @@
  */
 
 import { holesIn } from './intervals.js';
-import { addGap, cut, endOf } from './series.js';
+import { addGap, cut, endOf, isStop } from './series.js';
 import type { Gap, Interval, PriceRow, Segment, Series, Span } from './types.js';
 
 /** Kept intervals closer together than this are one event. */
@@ -54,11 +54,13 @@ export interface ScanOptions {
   window: Span;
 }
 
-const isStop = ({ reason }: Gap): boolean => reason === 'time_budget' || reason === 'row_ceiling';
-
 /** How extreme a price is: the larger, the more so, whichever way the scan looks. */
 const extremity = (price: number, direction: Direction): number =>
   direction === 'high' ? price : -price;
+
+/** How extreme an interval's most extreme price is. */
+const levelOf = ({ prices: [{ row }] }: MarketInterval, direction: Direction): number =>
+  extremity(row.price, direction);
 
 const spanMs = ({ endMs, startMs }: Span): number => endMs - startMs;
 
@@ -80,10 +82,10 @@ function pricesByInterval(
       else byStart.set(row.startMs, [{ point, row }]);
     }
   }
-  const levelOf = ({ row }: PointPrice) => extremity(row.price, direction);
+  const level = ({ row }: PointPrice) => extremity(row.price, direction);
   return [...byStart]
     .sort(([a], [b]) => a - b)
-    .map(([, prices]) => prices.sort((a, b) => levelOf(b) - levelOf(a)));
+    .map(([, prices]) => prices.sort((a, b) => level(b) - level(a)));
 }
 
 /**
@@ -93,16 +95,16 @@ function pricesByInterval(
 function canPeak(intervals: readonly MarketInterval[], at: number, direction: Direction): boolean {
   const own = intervals[at];
   if (!own) return false;
-  const level = ({ prices: [{ row }] }: MarketInterval) => extremity(row.price, direction);
+  const level = levelOf(own, direction);
   for (let index = at - 1; ; index--) {
     const earlier = intervals[index];
     if (!earlier || own.startMs - endOf(earlier) >= JOIN_MS) break;
-    if (level(earlier) >= level(own)) return false;
+    if (levelOf(earlier, direction) >= level) return false;
   }
   for (let index = at + 1; ; index++) {
     const later = intervals[index];
     if (!later || later.startMs - endOf(own) >= JOIN_MS) break;
-    if (level(later) > level(own)) return false;
+    if (levelOf(later, direction) > level) return false;
   }
   return true;
 }
@@ -237,7 +239,7 @@ export function findSpikes(
   intervals: readonly MarketInterval[],
   { direction, threshold }: { direction: Direction; threshold?: number | undefined },
 ): Spikes {
-  const level = ({ prices: [{ row }] }: MarketInterval) => extremity(row.price, direction);
+  const level = (interval: MarketInterval) => levelOf(interval, direction);
   const line =
     threshold === undefined ? lineOf(intervals.map(level)) : extremity(threshold, direction);
   if (line === undefined) return { events: [], intervalsKept: 0 };

@@ -5,7 +5,6 @@
  */
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
-import { escapeMarkdownInline, markdown } from '@cyanheads/mcp-ts-core/utils';
 import { ALL_SOURCES_UNAVAILABLE, INVALID_WINDOW } from '@/mcp-server/tools/shared/errors.js';
 import {
   forecastNotPublishedGuidance,
@@ -21,7 +20,7 @@ import {
   resolveRegions,
   wholeAuthorities,
 } from '@/mcp-server/tools/shared/regions.js';
-import { renderFields } from '@/mcp-server/tools/shared/render.js';
+import { formatRegionResults } from '@/mcp-server/tools/shared/render.js';
 import {
   checkWindow,
   clampLimit,
@@ -566,13 +565,5 @@ export const getGenerationTool = tool('usgrid_get_generation', {
     };
   },
 
-  format: ({ results, ...rest }) => {
-    const text = markdown();
-    for (const result of results) {
-      text.h2(escapeMarkdownInline(result.region?.name ?? result.requested));
-      renderFields(text, result);
-    }
-    renderFields(text, rest);
-    return [{ type: 'text', text: text.build() }];
-  },
+  format: formatRegionResults,
 });

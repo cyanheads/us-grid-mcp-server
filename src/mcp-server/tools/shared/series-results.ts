@@ -91,7 +91,7 @@ export const pageFields = {
 };
 
 /** What a page was cut from: a series' rows at the interval asked for, and its gaps. */
-export interface Paged {
+interface Paged {
   gaps: readonly Gap[];
   total: number;
 }

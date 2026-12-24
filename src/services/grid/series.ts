@@ -48,6 +48,11 @@ export function endOf(row: Interval): number {
   return row.startMs + row.lengthSec * 1000;
 }
 
+/** Whether reading ended at a gap, for the whole of the window that follows. */
+export function isStop({ reason }: Pick<Gap, 'reason'>): boolean {
+  return reason === 'time_budget' || reason === 'row_ceiling';
+}
+
 /** Adds a gap, joined to the one before it when both say the same. */
 export function addGap(gaps: Gap[], { startMs, endMs }: Span, why: Why): void {
   if (endMs <= startMs) return;
@@ -140,7 +145,7 @@ export function toSeries<Row extends Interval>(
     const { source, why } = piece;
     const span = cut(piece, window);
     if (span.endMs <= span.startMs) continue;
-    if (why?.reason === 'time_budget' || why?.reason === 'row_ceiling') {
+    if (why && isStop(why)) {
       // Reading stopped here, whatever a later piece holds. The last row can reach past the stop, and
       // the next call would return it again if it started inside it.
       const last = rows.at(-1);

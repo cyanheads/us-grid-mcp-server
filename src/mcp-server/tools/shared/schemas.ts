@@ -23,6 +23,7 @@ import type {
   LocationRecord,
   Segment,
   Series,
+  SourceId,
   SourceRef,
   Span,
   Window,
@@ -65,6 +66,9 @@ export const sourceInput = z
   .describe(
     "auto reads the grid operator's own feed where there is one, else EIA. eia reads every region from EIA, which puts them on one basis.",
   );
+
+/** An output number that is absent where there is none. */
+export const optionalNumber = (description: string) => z.number().optional().describe(description);
 
 export const stageInput = z
   .boolean()
@@ -258,7 +262,7 @@ export const outcomeOutput = <const T extends readonly Outcome[]>(outcomes: T) =
       'What happened to this item. ok: everything published so far was read, with hours still to come in gaps. partial: a part is missing. Any other value names why there is no data, and guidance says what to do next.',
     );
 
-export type SeriesOutcome = Extract<
+type SeriesOutcome = Extract<
   Outcome,
   'ok' | 'partial' | 'no_data' | 'needs_eia_key' | 'upstream_unavailable'
 >;
@@ -291,7 +295,7 @@ export function nextStart(gaps: readonly Gap[]): string | undefined {
   return stop && utcIso(stop.startMs);
 }
 
-const locationType = z.enum(['hub', 'load_zone', 'western_load_point', 'interface', 'node']);
+export const locationType = z.enum(['hub', 'load_zone', 'western_load_point', 'interface', 'node']);
 
 export const candidateOutput = z
   .object({
@@ -406,6 +410,12 @@ export const rowFields = {
 
 type RowTimes = z.infer<z.ZodObject<typeof rowFields>>;
 
+/** When an interval starts, in UTC and on the local clock. */
+export const toStartTimes = (startMs: number, zone: string) => ({
+  interval_start: utcIso(startMs),
+  interval_start_local: localIso(startMs, zone),
+});
+
 /** `segment` is the row's index in `series.segments`; leave it out when the series has only one. */
 export function toRowTimes(
   { lengthSec, startMs }: Interval,
@@ -413,16 +423,18 @@ export function toRowTimes(
   segment?: number,
 ): RowTimes {
   return {
-    interval_start: utcIso(startMs),
-    interval_start_local: localIso(startMs, zone),
+    ...toStartTimes(startMs, zone),
     minutes: roundMinutes(lengthSec / 60),
     ...(segment !== undefined && { segment }),
   };
 }
 
+/** Everyone who publishes data this server reads. */
+export const SOURCE_IDS = [...OPERATOR_IDS, 'EIA'] as const satisfies readonly SourceId[];
+
 export const sourceOutput = z
   .object({
-    source: z.enum([...OPERATOR_IDS, 'EIA']).describe('Who published the data. Credit it.'),
+    source: z.enum(SOURCE_IDS).describe('Who published the data. Credit it.'),
     report: z.string().describe("The publisher's name for the report or file."),
     url: z.string().describe('Where the report was read, or its public page.'),
     supplies: z
@@ -601,25 +613,23 @@ export const datasetOutput = z
   })
   .describe('The table that stage stored.');
 
-const fuelMw = (description: string) => z.number().optional().describe(description);
-
 export const fuelMwOutput = z
   .object({
-    natural_gas: fuelMw('Natural gas, in MW.'),
-    coal: fuelMw('Coal, in MW.'),
-    nuclear: fuelMw('Nuclear, in MW.'),
-    wind: fuelMw('Wind, in MW.'),
-    solar: fuelMw('Solar, in MW.'),
-    hydro: fuelMw('Hydropower, in MW.'),
-    pumped_storage: fuelMw('Pumped storage, in MW. Negative while pumping.'),
-    battery: fuelMw('Batteries, in MW. Negative while charging.'),
-    other_storage: fuelMw('Other or unspecified storage, in MW. Negative while charging.'),
-    oil: fuelMw('Oil and petroleum products, in MW.'),
-    dual_fuel: fuelMw('Units that burn gas or oil, in MW.'),
-    geothermal: fuelMw('Geothermal, in MW.'),
-    biomass: fuelMw('Biomass and biogas, in MW.'),
-    other: fuelMw('Fuels the source groups as other, in MW.'),
-    unknown: fuelMw('Generation whose fuel the source does not state, in MW.'),
+    natural_gas: optionalNumber('Natural gas, in MW.'),
+    coal: optionalNumber('Coal, in MW.'),
+    nuclear: optionalNumber('Nuclear, in MW.'),
+    wind: optionalNumber('Wind, in MW.'),
+    solar: optionalNumber('Solar, in MW.'),
+    hydro: optionalNumber('Hydropower, in MW.'),
+    pumped_storage: optionalNumber('Pumped storage, in MW. Negative while pumping.'),
+    battery: optionalNumber('Batteries, in MW. Negative while charging.'),
+    other_storage: optionalNumber('Other or unspecified storage, in MW. Negative while charging.'),
+    oil: optionalNumber('Oil and petroleum products, in MW.'),
+    dual_fuel: optionalNumber('Units that burn gas or oil, in MW.'),
+    geothermal: optionalNumber('Geothermal, in MW.'),
+    biomass: optionalNumber('Biomass and biogas, in MW.'),
+    other: optionalNumber('Fuels the source groups as other, in MW.'),
+    unknown: optionalNumber('Generation whose fuel the source does not state, in MW.'),
   } satisfies Record<Fuel, z.ZodType>)
   .describe('Generation by fuel, in MW. A fuel the source does not report is absent.');
 

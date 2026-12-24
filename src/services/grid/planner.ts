@@ -7,7 +7,7 @@
 import { internalError } from '@cyanheads/mcp-ts-core/errors';
 import type { OperatorRegistry } from '@/services/operators/registry.js';
 import { addDays, dayBounds, localDate, localDates } from './clock.js';
-import { cut, endOf, hourOf } from './series.js';
+import { cut, endOf, hourOf, isStop } from './series.js';
 import type {
   CallScope,
   EiaService,
@@ -144,9 +144,6 @@ function joinLike<Row extends Interval>(segments: readonly Segment<Row>[]): Segm
   }
   return joined;
 }
-
-/** Reading ended here, for the whole of the window that follows. */
-const isStop = ({ reason }: Gap): boolean => reason === 'time_budget' || reason === 'row_ceiling';
 
 /**
  * Two parts of one window as a series. When reading stopped in the earlier part, the later one goes

@@ -168,6 +168,10 @@ function regionCandidate(region: RegionMatch, utilities: readonly string[] = [])
 const placeCandidate = (place: Place): Candidate =>
   place.kind === 'point' ? pointCandidate(place.point) : regionCandidate(place.region);
 
+/** The places that a bundled row's ids name. */
+const placesWithIds = (ids: readonly string[]): Place[] =>
+  ids.flatMap((id) => placeWithId(id) ?? []);
+
 /** The area a place is, or is in. */
 const regionOfPlace = (place: Place): RegionMatch =>
   place.kind === 'point' ? regionOfPoint(place.point) : place.region;
@@ -570,7 +574,7 @@ export function createPlaceResolver({ operators }: PlaceResolverDeps): PlaceReso
     town: string | undefined,
   ): Resolution | undefined {
     const matched: Matched = { matchedName: name, matchedOn: 'alias' };
-    const places = area[want].flatMap((id) => placeWithId(id) ?? []);
+    const places = placesWithIds(area[want]);
     const [first, ...others] = places;
     if (!first) return;
     if (others.length === 0) {
@@ -585,8 +589,7 @@ export function createPlaceResolver({ operators }: PlaceResolverDeps): PlaceReso
     return answerSeveral(places.map(placeCandidate), want, {
       matched,
       region: regionOfPlace(first),
-      unpriced: area.region
-        .flatMap((id) => placeWithId(id) ?? [])
+      unpriced: placesWithIds(area.region)
         .map(placeCandidate)
         .filter(isUnpriced)
         .map(({ id }) => id),
@@ -606,7 +609,7 @@ export function createPlaceResolver({ operators }: PlaceResolverDeps): PlaceReso
   function byAmbiguousName(text: string, want: Want): Resolution | undefined {
     const row = findAmbiguousName(text);
     if (!row) return;
-    const places = row[want].flatMap((id) => placeWithId(id) ?? []);
+    const places = placesWithIds(row[want]);
     const [first] = places;
     if (!first) return;
     return answerSeveral(places.map(placeCandidate), want, {
@@ -641,11 +644,9 @@ export function createPlaceResolver({ operators }: PlaceResolverDeps): PlaceReso
     const city = citiesNamed(matchedName)[0];
     const cityHint = city && `For the city, send "${city.city}, ${city.state}".`;
     const { note: hubNote, points } = ownHubFirst(regions.flatMap(pointsIn), code);
-    const unpriced = regions.map((region) => regionCandidate(region)).filter(isUnpriced);
+    const areas = regions.map((region) => regionCandidate(region));
     return answerSeveral(
-      want === 'region'
-        ? regions.map((region) => regionCandidate(region))
-        : [...points.map(pointCandidate), ...unpriced],
+      want === 'region' ? areas : [...points.map(pointCandidate), ...areas.filter(isUnpriced)],
       want,
       {
         matched,
@@ -1194,12 +1195,12 @@ export function createPlaceResolver({ operators }: PlaceResolverDeps): PlaceReso
   }
 
   function nameMatches(text: string): PlaceMatch[] {
-    const found = findNamedArea(text);
-    const row = found?.area ?? findAmbiguousName(text);
-    const matchedName = found?.name ?? findAmbiguousName(text)?.text ?? text;
-    const listed = [...new Set([...(row?.price ?? []), ...(row?.region ?? [])])]
-      .flatMap((id) => placeWithId(id) ?? [])
-      .map((place) => namedMatch({ matchedName, place }));
+    const area = findNamedArea(text);
+    const ambiguousName = area ? undefined : findAmbiguousName(text);
+    const row = area?.area ?? ambiguousName;
+    const matchedName = area?.name ?? ambiguousName?.text ?? text;
+    const ids = [...new Set([...(row?.price ?? []), ...(row?.region ?? [])])];
+    const listed = placesWithIds(ids).map((place) => namedMatch({ matchedName, place }));
     return [...listed, ...[...pointsNamed(text), ...regionsNamed(text)].map(namedMatch)];
   }
 

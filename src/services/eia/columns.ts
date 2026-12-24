@@ -4,9 +4,9 @@
  * @module services/eia/columns
  */
 
-import { fuelForLabel } from '@/services/grid/fuels.js';
+import { fuelForLabel, isFuel } from '@/services/grid/fuels.js';
 import type { Fuel } from '@/services/grid/types.js';
-import { findColumns } from '@/services/net/csv.js';
+import { findColumns, normalizeHeader } from '@/services/net/csv.js';
 
 /** `BALANCE` has whole authorities, `SUBREGION` has the demand of parts of some of them. */
 export type EiaFileKind = 'BALANCE' | 'SUBREGION';
@@ -50,7 +50,7 @@ const MISSPELLED: ReadonlyMap<string, string> = new Map([
 
 function fuelColumns(header: readonly string[]): Pick<FileColumns, 'fuels' | 'unrecognizedFuels'> {
   // The files put two spaces in `Pumped Storage  (Adjusted)`.
-  const names = header.map((text) => text.trim().split(/\s+/).join(' '));
+  const names = header.map(normalizeHeader);
   const positions = new Map(names.map((name, index) => [name, index]));
   const fuels: FuelColumn[] = [];
   const unrecognizedFuels: string[] = [];
@@ -59,12 +59,12 @@ function fuelColumns(header: readonly string[]): Pick<FileColumns, 'fuels' | 'un
     const written = name.slice(FUEL_PREFIX.length, -ADJUSTED_SUFFIX.length);
     const label = MISSPELLED.get(written) ?? written;
     const meaning = fuelForLabel('EIA', label);
-    const isFuel = meaning && meaning !== 'imports' && meaning !== 'counted_elsewhere';
-    if (!isFuel) unrecognizedFuels.push(label);
+    const known = meaning && isFuel(meaning) ? meaning : undefined;
+    if (!known) unrecognizedFuels.push(label);
     const reported = positions.get(FUEL_PREFIX + label);
     fuels.push({
       adjusted,
-      fuel: isFuel ? meaning : 'unknown',
+      fuel: known ?? 'unknown',
       ...(reported !== undefined && { reported }),
     });
   }

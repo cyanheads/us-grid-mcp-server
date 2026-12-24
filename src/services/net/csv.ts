@@ -132,7 +132,8 @@ function cutShort(report: string): McpError {
 /** A column's header text, or every text it has gone by. The first one present is used. */
 export type HeaderText = string | readonly string[];
 
-function normalizeHeader(text: string): string {
+/** Header text as columns are compared: trimmed, with each run of spaces as one. */
+export function normalizeHeader(text: string): string {
   return text.trim().split(/\s+/).join(' ');
 }
 

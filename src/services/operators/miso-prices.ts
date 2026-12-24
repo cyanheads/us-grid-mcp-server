@@ -10,7 +10,6 @@ import {
   type Block,
   currentInterval,
   cut,
-  endOf,
   newestOnly,
   readable,
   toBlockSeries,
@@ -26,7 +25,7 @@ import type {
   Span,
 } from '@/services/grid/types.js';
 import { findColumns, numberAt } from '@/services/net/csv.js';
-import { failedRead, fetchFrom, unexpectedReply } from '@/services/net/fetch.js';
+import { failedRead, fetchFrom, lastModifiedMs, unexpectedReply } from '@/services/net/fetch.js';
 import { readCached, readUnits, UnitCache, type UnitResult } from '@/services/net/unit-cache.js';
 import { bundledPoints } from '@/services/places/bundled-places.js';
 import {
@@ -39,15 +38,20 @@ import {
   HOUR_SEC,
   MINUTE_MS,
   type MisoDeps,
-  notATime,
   numberIn,
   parseJson,
   referenceMs,
-  sourceOf,
   ZONE,
 } from './miso-api.js';
 import { createReports, FIRST_PRICE_DATE, hourEnding, toPriceRow } from './miso-reports.js';
-import { type PriceDay, type PriceDays, priceBlock } from './price-days.js';
+import {
+  lastEndMs,
+  type PriceDay,
+  type PriceDays,
+  postedBeforeMs,
+  priceBlock,
+} from './price-days.js';
+import { notATime, sourceRef } from './reply.js';
 
 const FIVE_MIN_ROWS_A_DAY = DAY_MS / FIVE_MIN_MS;
 const ROLLING_COST_MS = 3_000;
@@ -174,8 +178,7 @@ async function readTuples(
 const EXPECTED_AT = {
   real_time: (ms: number): number => ms + 2 * FIVE_MIN_MS,
   /** The day before, in the early afternoon. */
-  day_ahead: (ms: number): number =>
-    dayBounds(addDays(localDate(ms, ZONE), -1), ZONE).startMs + 14 * HOUR_MS,
+  day_ahead: (ms: number): number => postedBeforeMs(ms, ZONE, 14 * 60),
 } as const;
 
 export function createPrices(deps: MisoDeps) {
@@ -208,7 +211,8 @@ export function createPrices(deps: MisoDeps) {
     };
     return readCached(call, newest, misoApi(link), unit, async (reply) => {
       const table = await parseJson(reply, ConsolidatedTable, unit.report);
-      return { rows: parseTable(table, unit.report), source: sourceOf(unit, reply) };
+      const rows = parseTable(table, unit.report);
+      return { rows, source: sourceRef('MISO', unit, lastModifiedMs(reply)) };
     });
   };
 
@@ -229,7 +233,8 @@ export function createPrices(deps: MisoDeps) {
         const row = rows.at(-1);
         if (row) real_time.set(node, row);
       }
-      return { rows: { real_time, day_ahead: new Map() }, source: sourceOf(unit, reply) };
+      const source = sourceRef('MISO', unit, lastModifiedMs(reply));
+      return { rows: { real_time, day_ahead: new Map() }, source };
     });
   };
 
@@ -255,15 +260,12 @@ export function createPrices(deps: MisoDeps) {
             () => readTuples(body, request.report, (node) => asked.has(node)),
             { signal: scope.signal, maxWaitMs: scope.remainingMs() },
           );
-          const ends = Array.from(rows.values(), (list) => list.at(-1)).map((row) =>
-            row ? endOf(row) : 0,
-          );
           return {
             asked,
-            endMs: Math.max(0, ...ends),
+            endMs: lastEndMs(rows),
             revision: 'not_stated',
             rows,
-            source: sourceOf(request, reply),
+            source: sourceRef('MISO', request, lastModifiedMs(reply)),
           };
         }),
     });

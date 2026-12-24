@@ -43,6 +43,7 @@ import {
   unexpectedReply,
 } from '@/services/net/fetch.js';
 import { UnitCache } from '@/services/net/unit-cache.js';
+import { sourceRef } from './reply.js';
 import {
   FIVE_MIN_MS,
   fileUrl,
@@ -51,7 +52,6 @@ import {
   MINUTE_MS,
   parseIsoTime,
   type SppDeps,
-  sourceOf,
   TTL_MS,
   ZONE,
 } from './spp-portal.js';
@@ -308,7 +308,7 @@ export function createMix({ budgets, pacers: { spp } }: SppDeps) {
           columns: readMixHeader(splitCells(header), report, call),
           firstLabelMs: rows.first,
           rowsAt,
-          source: sourceOf(request, publishedAtMs),
+          source: sourceRef('SPP', request, publishedAtMs),
           totalBytes,
         };
       },
@@ -459,7 +459,8 @@ export function createMix({ budgets, pacers: { spp } }: SppDeps) {
             const cells = splitRow(line, header, report);
             addMixLine(table, columns, { baa, labelMs: LABEL_MS.byEnd, report }, cells);
           });
-          return { dates: new Set(), source: sourceOf(request, lastModifiedMs(reply)), table };
+          const source = sourceRef('SPP', request, lastModifiedMs(reply));
+          return { dates: new Set(), source, table };
         }),
     });
   };

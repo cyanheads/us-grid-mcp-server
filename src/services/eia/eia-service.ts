@@ -6,6 +6,7 @@
 
 import { FUELS } from '@/services/grid/fuels.js';
 import { holesIn } from '@/services/grid/intervals.js';
+import { currentInterval, hourOf } from '@/services/grid/series.js';
 import type {
   Basis,
   CallScope,
@@ -129,10 +130,10 @@ const LOAD: DataKind<LoadRow> = {
 const GENERATION: DataKind<GenerationRow> = {
   firstHalf: { BALANCE: halfYearAt(Date.UTC(2018, 6)), SUBREGION: halfYearAt(Date.UTC(2018, 6)) },
   answers: () => true,
-  apiEndMs: (nowMs) => floorHour(nowMs) + HOUR_MS,
+  apiEndMs: (nowMs) => hourOf(nowMs) + HOUR_MS,
   hasValues: ({ mw }) => Object.keys(mw).length > 0,
   isMeasured: () => true,
-  keyEndMs: (nowMs) => floorHour(nowMs) + HOUR_MS,
+  keyEndMs: (nowMs) => hourOf(nowMs) + HOUR_MS,
   measuredEndMs: ({ generationEndMs }) => generationEndMs,
   readApi: (api, regions, span, call) => api.generation(regions, span, call),
   rowAt: (region, hour, startMs) => {
@@ -145,10 +146,6 @@ const GENERATION: DataKind<GenerationRow> = {
     return { startMs, lengthSec: 3600, mw, ...(estimatedFuels.length > 0 && { estimatedFuels }) };
   },
 };
-
-function floorHour(ms: number): number {
-  return Math.floor(ms / HOUR_MS) * HOUR_MS;
-}
 
 const isWhole = ({ subRegion }: RegionRef): boolean => subRegion === undefined;
 const isPart = ({ subRegion }: RegionRef): boolean => subRegion !== undefined;
@@ -372,7 +369,7 @@ function regionInFiles<Row extends Interval>(
     const measured: Row[] = [];
     const later: Row[] = [];
     const endMs = Math.min(region.endMs, span.endMs);
-    let startMs = Math.max(region.startMs, floorHour(span.startMs));
+    let startMs = Math.max(region.startMs, hourOf(span.startMs));
     for (; startMs < endMs; startMs += HOUR_MS) {
       const row = data.rowAt(region, (startMs - baseMs) / HOUR_MS, startMs);
       if (!data.hasValues(row)) continue;
@@ -396,7 +393,7 @@ export function createEiaService({ apiKey, budgets, pacers }: EiaDeps): EiaServi
     nowMs: number,
     call: CallScope,
   ): Promise<Map<string, Series<Row>> | undefined> => {
-    const endMs = floorHour(nowMs) + HOUR_MS;
+    const endMs = hourOf(nowMs) + HOUR_MS;
     const reach = { startMs: endMs - LATEST_REACH_MS, endMs };
     const read = await data.readApi(withKey, regions, reach, call);
     if (read.isRefused) return;
@@ -427,7 +424,7 @@ export function createEiaService({ apiKey, budgets, pacers }: EiaDeps): EiaServi
     const firstHalf = data.firstHalf[fileKind];
     const historyMs = halfYearStart(firstHalf) + EARLIEST_MIDNIGHT_MS;
     const startMs = Math.max(window.startMs, historyMs);
-    const ceilingMs = floorHour(startMs) + call.rowsPerSeries * HOUR_MS;
+    const ceilingMs = hourOf(startMs) + call.rowsPerSeries * HOUR_MS;
     const span = { startMs, endMs: Math.min(window.endMs, ceilingMs) };
     const read: FilesRead =
       span.startMs < span.endMs
@@ -436,7 +433,7 @@ export function createEiaService({ apiKey, budgets, pacers }: EiaDeps): EiaServi
     // A sub-region file has one demand column, with nothing adjusted in it.
     const basis = fileKind === 'BALANCE' ? 'eia_adjusted' : 'eia_as_reported';
     const apiSpan = {
-      startMs: Math.max(API_START_MS, floorHour(span.startMs)),
+      startMs: Math.max(API_START_MS, hourOf(span.startMs)),
       endMs: Math.min(Math.ceil(span.endMs / HOUR_MS) * HOUR_MS, data.apiEndMs(nowMs)),
     };
     const answers = regions.map((region) => {
@@ -553,7 +550,7 @@ export function createEiaService({ apiKey, budgets, pacers }: EiaDeps): EiaServi
     const latest = api && (await readLatest(api, data, regions, nowMs, call));
     if (latest) return latest;
     // The files have nothing near now. Reading them says how far they run.
-    const hour = { startMs: floorHour(nowMs), endMs: floorHour(nowMs) + HOUR_MS };
+    const hour = { startMs: hourOf(nowMs), endMs: hourOf(nowMs) + HOUR_MS };
     const range = await readRange(undefined, data, fileKind, regions, hour, nowMs, call);
     return new Map(Array.from(range, ([key, { gaps }]) => [key, { segments: [], gaps }]));
   };
@@ -569,9 +566,7 @@ export function createEiaService({ apiKey, budgets, pacers }: EiaDeps): EiaServi
     generation: async (regions, window, call) => {
       const whole = await serve(GENERATION, 'BALANCE', regions.filter(isWhole), window, call);
       // EIA publishes no fuel mix below an authority.
-      const hourMs = floorHour(Date.now());
-      const { startMs, endMs } =
-        window.kind === 'range' ? window : { startMs: hourMs, endMs: hourMs + HOUR_MS };
+      const { startMs, endMs } = window.kind === 'range' ? window : currentInterval(HOUR_MS);
       const none: Series<GenerationRow> = {
         segments: [],
         gaps: [{ startMs, endMs, reason: 'missing_upstream' }],

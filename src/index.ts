@@ -5,8 +5,7 @@
  */
 
 import { createApp } from '@cyanheads/mcp-ts-core';
-import { normalizeEnv } from '@cyanheads/mcp-ts-core/config';
-import { getServerConfig, isStagingEnabled } from '@/config/server-config.js';
+import { canvasProvider, getServerConfig, isStagingEnabled } from '@/config/server-config.js';
 import { allTools } from '@/mcp-server/tools/index.js';
 import { initCanvasBridge } from '@/services/canvas-bridge/canvas-bridge.js';
 import { disposeGridService, initGridService } from '@/services/grid/grid-service.js';
@@ -15,7 +14,7 @@ import { disposeGridService, initGridService } from '@/services/grid/grid-servic
  * DuckDB is a direct dependency, so staging is on unless `CANVAS_PROVIDER_TYPE=none`. Importing the
  * tools has already loaded `.env`, so a value set there wins over this default.
  */
-if (normalizeEnv({ provider: process.env.CANVAS_PROVIDER_TYPE }).provider === undefined) {
+if (canvasProvider() === undefined) {
   process.env.CANVAS_PROVIDER_TYPE = 'duckdb';
 }
 

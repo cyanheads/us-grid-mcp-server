@@ -76,10 +76,15 @@ export function isDataframeDropEnabled(): boolean {
   }).dataframeDropEnabled;
 }
 
+/** `CANVAS_PROVIDER_TYPE` as the framework reads it: `undefined` when unset or blank. */
+export function canvasProvider(): string | undefined {
+  return normalizeEnv({ provider: process.env.CANVAS_PROVIDER_TYPE }).provider;
+}
+
 /**
  * Whether `stage: true` can store tables: on unless `CANVAS_PROVIDER_TYPE` is `none`, since the entry
  * point sets it to `duckdb` when it's unset. Read at import, like the gate above.
  */
 export function isStagingEnabled(): boolean {
-  return normalizeEnv({ provider: process.env.CANVAS_PROVIDER_TYPE }).provider !== 'none';
+  return canvasProvider() !== 'none';
 }

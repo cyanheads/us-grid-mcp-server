@@ -6,10 +6,11 @@
 
 import { addDays, dayBounds, localDate } from '@/services/grid/clock.js';
 import { currentInterval, cut, newestOnly } from '@/services/grid/series.js';
-import type { OperatorModule, RegionRef, Series, Span } from '@/services/grid/types.js';
+import type { OperatorModule, RegionRef, Span } from '@/services/grid/types.js';
 import { FIVE_MIN_MS, FIVE_MIN_SEC, HOUR_MS, type MisoDeps, ZONE } from './miso-api.js';
 import { createGrid } from './miso-grid.js';
 import { createPrices } from './miso-prices.js';
+import { notCovered } from './operator-deps.js';
 
 /** The one region MISO has feeds for, by its EIA code. */
 const REGION = 'MISO';
@@ -20,10 +21,6 @@ export function createMiso(deps: MisoDeps): OperatorModule {
 
   const isSystem = ({ authority, subRegion }: RegionRef): boolean =>
     authority === REGION && subRegion === undefined;
-  const notCovered = ({ endMs, startMs }: Span): Series<never> => ({
-    segments: [],
-    gaps: [{ startMs, endMs, reason: 'missing_upstream' }],
-  });
   /** Where the newest sample is looked for. */
   const lately = (): Span => ({ startMs: Date.now() - 2 * HOUR_MS, endMs: Date.now() });
 

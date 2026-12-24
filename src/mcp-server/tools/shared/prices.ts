@@ -23,7 +23,8 @@ import type { Resolution } from '@/services/places/types.js';
 import { noMarketGuidance, priceNotCoveredGuidance } from './guidance.js';
 import {
   type Outcome,
-  type outcomeFields,
+  optionalNumber,
+  outcomeFields,
   priceOutcome,
   resolveWindow,
   roundPrice,
@@ -36,18 +37,21 @@ import { wordList } from './series-results.js';
 
 export const MARKET_TYPES = ['real_time', 'day_ahead'] as const satisfies readonly MarketType[];
 
-const component = (description: string) => z.number().optional().describe(description);
-
 /** Spread it into any object that holds one price. */
 export const priceFields = {
   price: z.number().describe('Price, in USD/MWh.'),
-  energy: component('Part of the price that is the same across the market, in USD/MWh.'),
-  congestion: component(
+  energy: optionalNumber('Part of the price that is the same across the market, in USD/MWh.'),
+  congestion: optionalNumber(
     'Part of the price from full transmission lines, in USD/MWh. It adds to the price.',
   ),
-  loss: component('Part of the price from power lost in the lines, in USD/MWh. It adds too.'),
-  ghg: component('Part of the price from greenhouse gas costs, in USD/MWh. CAISO only.'),
+  loss: optionalNumber('Part of the price from power lost in the lines, in USD/MWh. It adds too.'),
+  ghg: optionalNumber('Part of the price from greenhouse gas costs, in USD/MWh. CAISO only.'),
 };
+
+/** `outcomeFields` for a price result, which has no `available_through`. */
+const { available_through: _, ...priceOutcomeFields } = outcomeFields;
+
+export { priceOutcomeFields };
 
 export function toPriceFields({
   congestion,

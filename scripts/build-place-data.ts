@@ -32,8 +32,9 @@ import { setTimeout } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { createMockContext } from '@cyanheads/mcp-ts-core/testing';
+import { parseUsTime } from '@/services/eia/eia-files.js';
 import { createCallScope } from '@/services/grid/call-scope.js';
-import { utcIso, wallAt, wallTime } from '@/services/grid/clock.js';
+import { utcIso, wallAt } from '@/services/grid/clock.js';
 import type {
   LocationRecord,
   MarketType,
@@ -41,6 +42,7 @@ import type {
   OperatorModule,
 } from '@/services/grid/types.js';
 import { eachLine, findColumns, readLines, splitCells } from '@/services/net/csv.js';
+import { columnOf } from '@/services/net/xlsx-month.js';
 import { openZip } from '@/services/net/zip.js';
 import { OPERATOR_IDS } from '@/services/operators/operator-ids.js';
 import {
@@ -130,17 +132,6 @@ function* xmlTags(xml: string): Generator<XmlTag> {
       text: decodeXml(text),
     };
   }
-}
-
-/** 0 for `A7`, 26 for `AA7`. */
-function columnOf(cellRef: string): number {
-  let column = 0;
-  for (const letter of cellRef) {
-    const digit = letter.charCodeAt(0) - 64;
-    if (digit < 1) break;
-    column = column * 26 + digit;
-  }
-  return column - 1;
 }
 
 /** One sheet of an `.xlsx` file as text cells, a blank one for each that is missing. */
@@ -791,15 +782,6 @@ function hourlyFileUrl(): string {
   return `${EIA}/gridmonitor/sixMonthFiles/EIA930_BALANCE_${date.getUTCFullYear()}_${half}.csv`;
 }
 
-/** Epoch milliseconds the digits of `07/01/2026 1:00:00 AM` would have in UTC. */
-function readStamp(text: string): number {
-  const [, month, day, year, hour, minute, second, half] =
-    /^(\d+)\/(\d+)\/(\d+) (\d+):(\d+):(\d+) ([AP])M$/.exec(text) ?? [];
-  if (half === undefined) throw new Error(`"${text}" isn't a time EIA's hourly file has used.`);
-  const hour24 = (Number(hour) % 12) + (half === 'P' ? 12 : 0);
-  return wallTime(Number(year), Number(month), Number(day), hour24, Number(minute), Number(second));
-}
-
 async function checkClocks(): Promise<void> {
   const url = hourlyFileUrl();
   const { body } = await download(url);
@@ -809,7 +791,7 @@ async function checkClocks(): Promise<void> {
   const wrong = new Map<string, string>();
   const stamps = new Map<string, number>();
   const read = (text: string): number => {
-    const known = stamps.get(text) ?? readStamp(text);
+    const known = stamps.get(text) ?? parseUsTime(text, 'EIA930_BALANCE');
     stamps.set(text, known);
     return known;
   };

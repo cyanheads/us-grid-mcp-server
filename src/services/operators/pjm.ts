@@ -7,19 +7,11 @@
 import { z } from '@cyanheads/mcp-ts-core';
 import { serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
 import { logger, withExtra } from '@cyanheads/mcp-ts-core/utils';
-import {
-  addDays,
-  dayBounds,
-  localDate,
-  localDates,
-  wallOnDate,
-  wallToUtc,
-} from '@/services/grid/clock.js';
+import { addDays, dayBounds, localDate, localDates } from '@/services/grid/clock.js';
 import {
   type Block,
   currentInterval,
   cut,
-  endOf,
   newestOnly,
   readable,
   toBlockSeries,
@@ -38,7 +30,8 @@ import { fetchFrom, type ReadScope, unexpectedReply } from '@/services/net/fetch
 import type { Pacers } from '@/services/net/pacers.js';
 import { readUnits, UnitCache } from '@/services/net/unit-cache.js';
 import type { OperatorBudgets } from './operator-deps.js';
-import { type PriceDay, priceBlock } from './price-days.js';
+import { lastEndMs, type PriceDay, postedBeforeMs, priceBlock } from './price-days.js';
+import { sourceRef } from './reply.js';
 
 export interface PjmDeps {
   readonly apiKey: string;
@@ -197,14 +190,13 @@ function toPriceRows(
 const EXPECTED_AT = {
   real_time: (ms: number): number => ms + 2 * FIVE_MIN_MS,
   /** The day before, about 13:30 Eastern. */
-  day_ahead: (ms: number): number =>
-    wallToUtc(wallOnDate(addDays(localDate(ms, ZONE), -1), 13 * 60 + 30), ZONE),
+  day_ahead: (ms: number): number => postedBeforeMs(ms, ZONE, 13 * 60 + 30),
 } as const;
 
 /** One read, and the part of the window it is for. */
 interface PriceUnit {
   /** The first that has any rows is used. */
-  feeds: readonly Feed[];
+  feeds: readonly [Feed, ...Feed[]];
   span: Span;
 }
 
@@ -316,15 +308,12 @@ export function createPjm({ apiKey, budgets, pacers: { pjm } }: PjmDeps): Operat
           });
           if (items === REFUSED) return items;
           const rows = toPriceRows(items, feed, ids, report);
-          const ends = Array.from(rows.values(), (list) => list.at(-1)).map((row) =>
-            row ? endOf(row) : 0,
-          );
           return {
             asked: new Set(ids.values()),
-            endMs: Math.max(0, ...ends),
+            endMs: lastEndMs(rows),
             revision: 'not_stated',
             rows,
-            source: { source: 'PJM', report, url: `${API}${path}`, retrievedAtMs: Date.now() },
+            source: sourceRef('PJM', { report, url: `${API}${path}` }),
           };
         },
       });
@@ -396,7 +385,7 @@ export function createPjm({ apiKey, budgets, pacers: { pjm } }: PjmDeps): Operat
       points.map((point) => {
         const blocks = units.map(({ feeds, span }, index): Block<PriceRow> => {
           const within = cut(span, read);
-          const nominalSec = (feeds[0]?.lengthMs ?? HOUR_MS) / 1000;
+          const nominalSec = feeds[0].lengthMs / 1000;
           const result = results[index];
           if (!result?.ok) {
             return { ...priceBlock(result, point, within), lengthSec: nominalSec };

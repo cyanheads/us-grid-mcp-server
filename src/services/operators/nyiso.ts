@@ -11,8 +11,6 @@ import {
   localDates,
   type WallTime,
   walkLabels,
-  wallOnDate,
-  wallTime,
   wallToUtc,
 } from '@/services/grid/clock.js';
 import { fuelForLabel } from '@/services/grid/fuels.js';
@@ -66,7 +64,9 @@ import type { Pacers } from '@/services/net/pacers.js';
 import { type CachePolicy, readCached, readUnits, UnitCache } from '@/services/net/unit-cache.js';
 import { openZip } from '@/services/net/zip.js';
 import { bundledPoints } from '@/services/places/bundled-places.js';
-import type { OperatorBudgets } from './operator-deps.js';
+import { notCovered, type OperatorBudgets } from './operator-deps.js';
+import { postedBeforeMs } from './price-days.js';
+import { sourceRef, usWallTime } from './reply.js';
 
 export interface NyisoDeps {
   readonly budgets: OperatorBudgets;
@@ -213,20 +213,7 @@ type Instants = readonly (number | undefined)[];
 const US_TIME = /^(\d{2})\/(\d{2})\/(\d{4}) (\d{2}):(\d{2})(?::(\d{2}))?$/;
 
 /** `12/23/2026 00:05:00`, or without seconds, on Eastern clocks. */
-function parseTime(text: string, report: string): WallTime {
-  const [, month, day, year, hour, minute, second = '0'] = US_TIME.exec(text) ?? [];
-  if (minute === undefined) {
-    throw unexpectedReply(report, `"${text.slice(0, 40)}" is not a time`);
-  }
-  return wallTime(
-    Number(year),
-    Number(month),
-    Number(day),
-    Number(hour),
-    Number(minute),
-    Number(second),
-  );
-}
+const parseTime = (text: string, report: string): WallTime => usWallTime(US_TIME, text, report);
 
 /** Hours to add for UTC, by the text of a `Time Zone` column. */
 const HOURS_TO_UTC: ReadonlyMap<string, number> = new Map([
@@ -569,7 +556,9 @@ function createFiles({ budgets, pacers: { nyiso } }: NyisoDeps) {
     const bytes = (days: DayFiles): number =>
       Array.from(days.values()).reduce((sum, { table }) => sum + table.bytes, 1_000);
     return readCached(call, cache, nyiso, { ...unit, bytes, expect: [404] }, async (reply) =>
-      reply.ok ? toDays(await reply.bytes(), sourceOf(unit, reply)) : new Map(),
+      reply.ok
+        ? toDays(await reply.bytes(), sourceRef('NYISO', unit, lastModifiedMs(reply)))
+        : new Map(),
     );
   };
 
@@ -704,17 +693,6 @@ function sourceFailure(error: unknown, call: CallScope): FailedRead {
   return failed;
 }
 
-function sourceOf({ report, url }: SourceRequest, reply: Response): SourceRef {
-  const publishedAtMs = lastModifiedMs(reply);
-  return {
-    source: 'NYISO',
-    report,
-    url,
-    retrievedAtMs: Date.now(),
-    ...(publishedAtMs !== undefined && { publishedAtMs }),
-  };
-}
-
 /* ── Rows ───────────────────────────────────────────────────────────── */
 
 function pricesOf(table: Table, point: string): PriceRow[] {
@@ -774,14 +752,11 @@ function forecastOf(table: Table | undefined, zone: string | undefined) {
 const realTimeExpectedAtMs = (ms: number): number => ms + FIVE_MIN_MS;
 
 const dayAheadExpectedAtMs = (ms: number): number =>
-  wallToUtc(wallOnDate(addDays(localDate(ms, ZONE), -1), DAY_AHEAD_POSTED_MINUTE), ZONE);
+  postedBeforeMs(ms, ZONE, DAY_AHEAD_POSTED_MINUTE);
 
 /** When the first forecast file that reaches this far is posted. */
 const forecastExpectedAtMs = (ms: number): number =>
-  wallToUtc(
-    wallOnDate(addDays(localDate(ms, ZONE), -FORECAST_DAYS_AHEAD - 1), FORECAST_POSTED_MINUTE),
-    ZONE,
-  );
+  postedBeforeMs(ms, ZONE, FORECAST_POSTED_MINUTE, FORECAST_DAYS_AHEAD + 1);
 
 /** The end of the last day that NYISO's files no longer change for. */
 function closedMs(): number {
@@ -1032,12 +1007,6 @@ async function readLoad(
 const hasForecast = ({ dayAheadForecastMw, latestForecastMw }: LoadRow): boolean =>
   dayAheadForecastMw !== undefined || latestForecastMw !== undefined;
 
-/** What a region that NYISO doesn't publish gets in place of a series. */
-const notCovered = ({ endMs, startMs }: Span): Series<never> => ({
-  segments: [],
-  gaps: [{ startMs, endMs, reason: 'missing_upstream' }],
-});
-
 export function createNyiso(deps: NyisoDeps): OperatorModule {
   const files = createFiles(deps);
   const { nyiso } = deps.pacers;
@@ -1084,7 +1053,7 @@ export function createNyiso(deps: NyisoDeps): OperatorModule {
           return { startMs, lengthSec: (endMs - startMs) / SECOND_MS };
         }),
       );
-      return { source: sourceOf(unit, reply), table };
+      return { source: sourceRef('NYISO', unit, lastModifiedMs(reply)), table };
     });
   };
 
@@ -1139,7 +1108,7 @@ export function createNyiso(deps: NyisoDeps): OperatorModule {
       return {
         condition: newest.condition,
         asOfMs: wallToUtc(newest.label, ZONE),
-        source: sourceOf(unit, reply),
+        source: sourceRef('NYISO', unit, lastModifiedMs(reply)),
       };
     });
   };

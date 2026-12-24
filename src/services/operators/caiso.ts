@@ -70,6 +70,8 @@ import type { Pacers } from '@/services/net/pacers.js';
 import { readCached, readUnits, UnitCache, type UnitResult } from '@/services/net/unit-cache.js';
 import { openZip } from '@/services/net/zip.js';
 import type { OperatorBudgets } from './operator-deps.js';
+import { postedBeforeMs } from './price-days.js';
+import { notATime, sourceRef } from './reply.js';
 
 const ZONE = 'America/Los_Angeles';
 /** The one region CAISO has feeds for, by its EIA code. */
@@ -202,7 +204,7 @@ function readOasis(
 
 function utcTime(text: string, report: string): number {
   const ms = Date.parse(text);
-  if (Number.isNaN(ms)) throw unexpectedReply(report, `"${text.slice(0, 40)}" is not a time`);
+  if (Number.isNaN(ms)) throw notATime(text, report);
   return ms;
 }
 
@@ -366,7 +368,7 @@ interface PriceRequest {
 
 /** CAISO posts its day-ahead results by 13:00 on the day before. */
 function dayAheadExpectedAtMs(ms: number): number {
-  return wallToUtc(wallOnDate(addDays(localDate(ms, ZONE), -1), 13 * 60), ZONE);
+  return postedBeforeMs(ms, ZONE, 13 * 60);
 }
 
 /** An interval's price is out by the time the interval ends. */
@@ -837,13 +839,14 @@ export function createCaiso({ budgets, pacers }: CaisoDeps): OperatorModule {
           const rows = new Map(held?.isFresh ? held.value.rows : []);
           const missing = points.filter((point) => !rows.has(point));
           const span = { startMs: current.startMs - LATEST_REACH_MS, endMs: current.endMs };
+          const dates = localDates(span, ZONE);
           for (const group of groupsOf(missing, MAX_POINTS)) {
-            const collected = new PriceDays(localDates(span, ZONE), group, 'real_time');
+            const collected = new PriceDays(dates, group, 'real_time');
             const request = { ...span, query, report, costMs, points: group };
             await readOasis(pacers, scope, request, collected.add);
             const days = await parseReply(scope, report, () => collected.build());
             for (const point of group) {
-              const newest = localDates(span, ZONE)
+              const newest = dates
                 .flatMap((date, index) =>
                   priceRows(
                     days[index]?.points.get(point),
@@ -926,17 +929,7 @@ export function createCaiso({ budgets, pacers }: CaisoDeps): OperatorModule {
           // shows in measured values for hours that haven't come.
           const newest = rows.findLast(isMeasured);
           if (isToday && newest && newest.startMs > Date.now()) return { rows: [] };
-          const publishedAtMs = lastModifiedMs(reply);
-          return {
-            rows,
-            source: {
-              source: 'CAISO',
-              report,
-              url,
-              retrievedAtMs: Date.now(),
-              ...(publishedAtMs !== undefined && { publishedAtMs }),
-            },
-          };
+          return { rows, source: sourceRef('CAISO', { report, url }, lastModifiedMs(reply)) };
         },
       );
     };

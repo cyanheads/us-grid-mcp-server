@@ -8,6 +8,7 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { markdown } from '@cyanheads/mcp-ts-core/utils';
 import { GENERATION_ONLY_AUTHORITIES } from '@/mcp-server/tools/shared/guidance.js';
+import { MARKET_TYPES } from '@/mcp-server/tools/shared/prices.js';
 import { renderFields } from '@/mcp-server/tools/shared/render.js';
 import {
   clampLimit,
@@ -52,7 +53,7 @@ const matchOutput = z
       .optional()
       .describe('Grid operator it belongs to. Absent for an area outside the organized markets.'),
     market_types: z
-      .array(z.enum(['real_time', 'day_ahead']))
+      .array(z.enum(MARKET_TYPES))
       .describe('Markets that price it. Empty for a region.'),
     matched_on: regionOutput.shape.matched_on,
     matched_name: regionOutput.shape.matched_name,
@@ -93,6 +94,10 @@ function availableFor(
   ];
 }
 
+/** A region without how it was found, which its match already says. */
+const withoutHow = ({ matched_name: _, matched_on: __, ...region }: z.infer<typeof regionOutput>) =>
+  region;
+
 function toMatch(match: PlaceMatch, operators: OperatorRegistry): z.infer<typeof matchOutput> {
   const { id, market, marketTypes, matchedName, matchedOn, name, type, utilities } = match;
   const region = match.region && toRegion({ matchedName, matchedOn, region: match.region });
@@ -104,17 +109,7 @@ function toMatch(match: PlaceMatch, operators: OperatorRegistry): z.infer<typeof
     market_types: [...marketTypes],
     matched_on: matchedOn,
     matched_name: matchedName,
-    ...(region && {
-      region: {
-        id: region.id,
-        name: region.name,
-        authority: region.authority,
-        ...(region.sub_region !== undefined && { sub_region: region.sub_region }),
-        ...(region.sub_region_name !== undefined && { sub_region_name: region.sub_region_name }),
-        timezone: region.timezone,
-        ...(region.note !== undefined && { note: region.note }),
-      },
-    }),
+    ...(region && { region: withoutHow(region) }),
     ...(utilities !== undefined && { utilities: [...utilities] }),
     ...(matchedOn === 'county' && { data_year: COUNTY_DATA_YEAR }),
     available: availableFor(match, operators),

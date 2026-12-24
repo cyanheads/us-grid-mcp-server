@@ -23,7 +23,7 @@ export interface GridService extends Disposable {
   readonly planner: Planner;
 }
 
-export function createGridService(config: ServerConfig): GridService {
+function createGridService(config: ServerConfig): GridService {
   const pacers = createPacers();
   const operators = createOperatorRegistry(config, { budgets: createOperatorBudgets(), pacers });
   const eia = createEiaService({ apiKey: config.eiaApiKey, budgets: createEiaBudgets(), pacers });

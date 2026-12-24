@@ -6,9 +6,11 @@
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { logger, withExtra } from '@cyanheads/mcp-ts-core/utils';
+import { addDays, localDate, wallOnDate, wallToUtc } from '@/services/grid/clock.js';
 import { type Block, endOf, type Why } from '@/services/grid/series.js';
 import type {
   CallScope,
+  LocationRecord,
   OperatorId,
   PriceRow,
   Revision,
@@ -24,8 +26,12 @@ import {
   type UnitResult,
 } from '@/services/net/unit-cache.js';
 import { bundledPoints } from '@/services/places/bundled-places.js';
+import { sourceRef } from './reply.js';
 
 const HOUR_SEC = 3600;
+const DAY_MS = 86_400_000;
+/** How long a location list's missing file stays missing. */
+const RECHECK_MS = 300_000;
 
 /** The prices of some points over one day, from one file. */
 export interface PriceDay {
@@ -78,6 +84,24 @@ const ROW_BYTES = 120;
 const countRows = ({ rows }: PriceDay): number =>
   Array.from(rows.values()).reduce((sum, { length }) => sum + length, 0);
 
+/** The end of the last interval that any point has a price for, and 0 when none has one. */
+export function lastEndMs(rows: ReadonlyMap<string, readonly PriceRow[]>): number {
+  const ends = Array.from(rows.values(), (list) => list.at(-1)).map((row) =>
+    row ? endOf(row) : 0,
+  );
+  return Math.max(0, ...ends);
+}
+
+/** A time of day in `zone`, `daysBefore` days before the local date of `ms`: when a day is posted. */
+export function postedBeforeMs(
+  ms: number,
+  zone: string,
+  minuteOfDay: number,
+  daysBefore = 1,
+): number {
+  return wallToUtc(wallOnDate(addDays(localDate(ms, zone), -daysBefore), minuteOfDay), zone);
+}
+
 function toPriceDay(parse: PriceParser, { asked, revision, source }: FileFacts): PriceDay {
   const { publishedAtMs = source.publishedAtMs, rows: parsed } = parse(asked);
   // The names in `parsed` were cut out of the file, and such a string can keep the whole text in
@@ -87,12 +111,9 @@ function toPriceDay(parse: PriceParser, { asked, revision, source }: FileFacts):
     const list = parsed.get(point);
     if (list) rows.set(point, list);
   }
-  const ends = Array.from(rows.values(), (list) => list.at(-1)).map((row) =>
-    row ? endOf(row) : 0,
-  );
   return {
     asked,
-    endMs: Math.max(0, ...ends),
+    endMs: lastEndMs(rows),
     revision,
     rows,
     source: { ...source, ...(publishedAtMs !== undefined && { publishedAtMs }) },
@@ -129,13 +150,7 @@ function createFileReader<T extends { readonly asked: ReadonlySet<string> }>(
       const asked = new Set([...hubs, ...points, ...((held?.isFresh && held.value?.asked) || [])]);
       const publishedAtMs = lastModifiedMs(reply);
       const file = await reply.bytes();
-      const source = {
-        source: market,
-        report,
-        url,
-        retrievedAtMs: Date.now(),
-        ...(publishedAtMs !== undefined && { publishedAtMs }),
-      };
+      const source = sourceRef(market, { report, url }, publishedAtMs);
       return toValue(file, { asked, call, revision, source });
     });
   };
@@ -196,6 +211,45 @@ export function createPriceArchives(cache: UnitCache<PriceDays | undefined>, mar
       }
       return { asked: facts.asked, days };
     });
+}
+
+/**
+ * The locations in today's day-ahead file, or in yesterday's while today's isn't there. `undefined`
+ * when the operator has neither.
+ */
+export async function readDayLocations(
+  call: CallScope,
+  cache: UnitCache<readonly LocationRecord[] | undefined>,
+  upstream: Upstream,
+  {
+    fileFor,
+    market,
+    parse,
+    zone,
+  }: {
+    fileFor(date: string): SourceRequest;
+    market: OperatorId;
+    parse(file: Uint8Array, report: string): readonly LocationRecord[];
+    zone: string;
+  },
+): Promise<readonly LocationRecord[] | undefined> {
+  const today = localDate(Date.now(), zone);
+  for (const date of [today, addDays(today, -1)]) {
+    const request = fileFor(date);
+    const unit = {
+      ...request,
+      key: `${market}:locations:${date}`,
+      expect: [404],
+      ttlMs: (records: readonly LocationRecord[] | undefined) => (records ? DAY_MS : RECHECK_MS),
+      bytes: (records: readonly LocationRecord[] | undefined) =>
+        1_000 + (records?.length ?? 0) * 200,
+    };
+    const found = await readCached(call, cache, upstream, unit, async (reply) =>
+      reply.ok ? parse(await reply.bytes(), request.report) : undefined,
+    );
+    if (found) return found;
+  }
+  return;
 }
 
 /**

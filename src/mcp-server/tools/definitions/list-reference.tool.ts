@@ -13,7 +13,8 @@ import {
   ERCOT_NODE_HISTORY_DAYS,
   GENERATION_ONLY_AUTHORITIES,
 } from '@/mcp-server/tools/shared/guidance.js';
-import { marketInput } from '@/mcp-server/tools/shared/schemas.js';
+import { MARKET_TYPES } from '@/mcp-server/tools/shared/prices.js';
+import { locationType, marketInput, SOURCE_IDS } from '@/mcp-server/tools/shared/schemas.js';
 import { FUELS, nativeFuelLabels } from '@/services/grid/fuels.js';
 import { SPP_LOAD_DAYS } from '@/services/grid/planner.js';
 import type { Fuel, OperatorId, SourceId } from '@/services/grid/types.js';
@@ -27,8 +28,6 @@ import type { RegionRow } from '@/services/places/types.js';
 
 const TOPICS = ['regions', 'trading_points', 'fuels', 'history', 'terms', 'glossary'] as const;
 type Topic = (typeof TOPICS)[number];
-
-const SOURCE_IDS = [...OPERATOR_IDS, 'EIA'] as const satisfies readonly SourceId[];
 
 const HISTORY_DATA = [
   'real_time_price',
@@ -52,12 +51,9 @@ const entryOutput = z
       .enum(OPERATOR_IDS)
       .optional()
       .describe('regions and trading_points: grid operator it belongs to.'),
-    type: z
-      .enum(['hub', 'load_zone', 'western_load_point', 'interface', 'node'])
-      .optional()
-      .describe('trading_points: kind of point.'),
+    type: locationType.optional().describe('trading_points: kind of point.'),
     market_types: z
-      .array(z.enum(['real_time', 'day_ahead']))
+      .array(z.enum(MARKET_TYPES))
       .optional()
       .describe('trading_points: prices it has.'),
     region: z
@@ -247,7 +243,6 @@ interface HistoryRow {
   data: (typeof HISTORY_DATA)[number];
   delay: string;
   description: string;
-
   minutes: number;
   perCall: string;
   /** Set where one source has two rows for one kind of data. */

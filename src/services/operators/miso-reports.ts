@@ -15,7 +15,7 @@ import type {
 } from '@/services/grid/types.js';
 import { checkLastBreak, eachLine, findColumns, numberAt, splitCells } from '@/services/net/csv.js';
 import { type SourceRequest, unexpectedReply } from '@/services/net/fetch.js';
-import { readCached, UnitCache } from '@/services/net/unit-cache.js';
+import { UnitCache } from '@/services/net/unit-cache.js';
 import { openZip } from '@/services/net/zip.js';
 import {
   DAY_MS,
@@ -33,6 +33,7 @@ import {
   type PriceDay,
   type PriceDays,
   type PriceParser,
+  readDayLocations,
 } from './price-days.js';
 
 const FILES = 'https://docs.misoenergy.org/marketreports/';
@@ -347,24 +348,14 @@ export function createReports({ budgets, pacers: { misoFiles } }: MisoDeps) {
     },
 
     async locations(call: CallScope): Promise<readonly LocationRecord[]> {
-      const today = localDate(Date.now(), ZONE);
-      for (const date of [today, addDays(today, -1)]) {
-        const request = dailyFile('da_expost_lmp', date);
-        const unit = {
-          ...request,
-          key: `MISO:locations:${date}`,
-          expect: [404],
-          ttlMs: (records: readonly LocationRecord[] | undefined) =>
-            records ? DAY_MS : RECHECK_MS,
-          bytes: (records: readonly LocationRecord[] | undefined) =>
-            1_000 + (records?.length ?? 0) * 200,
-        };
-        const found = await readCached(call, locationLists, misoFiles, unit, async (reply) =>
-          reply.ok ? parseLocations(await reply.bytes(), request.report) : undefined,
-        );
-        if (found) return found;
-      }
-      throw unexpectedReply('MISO locations', 'two days have no day-ahead report');
+      const found = await readDayLocations(call, locationLists, misoFiles, {
+        market: 'MISO',
+        zone: ZONE,
+        fileFor: (date) => dailyFile('da_expost_lmp', date),
+        parse: parseLocations,
+      });
+      if (!found) throw unexpectedReply('MISO locations', 'two days have no day-ahead report');
+      return found;
     },
   };
 }

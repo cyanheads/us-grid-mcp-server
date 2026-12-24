@@ -5,10 +5,10 @@
  */
 
 import { type WallTime, wallAt, wallTime, wallToUtc } from '@/services/grid/clock.js';
-import type { SourceRef } from '@/services/grid/types.js';
-import { type ReadScope, type SourceRequest, unexpectedReply } from '@/services/net/fetch.js';
+import type { ReadScope } from '@/services/net/fetch.js';
 import type { Pacers } from '@/services/net/pacers.js';
 import type { OperatorBudgets } from './operator-deps.js';
+import { notATime, usWallTime } from './reply.js';
 
 export interface SppDeps {
   readonly budgets: OperatorBudgets;
@@ -56,38 +56,15 @@ export const stampOf = (wallMs: number): string =>
 export const dailyFilesStartMs = (nowMs: number): number =>
   wallToUtc(wallTime(new Date(wallAt(nowMs, ZONE)).getUTCFullYear() - 1, 1, 1), ZONE);
 
-export function sourceOf({ report, url }: SourceRequest, publishedAtMs?: number): SourceRef {
-  return {
-    source: 'SPP',
-    report,
-    url,
-    retrievedAtMs: Date.now(),
-    ...(publishedAtMs !== undefined && { publishedAtMs }),
-  };
-}
-
 const US_TIME = /^(\d{1,2})\/(\d{1,2})\/(\d{4}) (\d{1,2}):(\d{2})(?::(\d{2}))?$/;
 const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
-
-const notATime = (text: string, report: string) =>
-  unexpectedReply(report, `"${text.slice(0, 40)}" is not a time`);
 
 /**
  * `12/24/2026 05:00:00`, as its digits read. In a column of GMT that is the instant itself. A few
  * older files have been through a spreadsheet, and write `11/1/2015 7:30`.
  */
-export function parseUsTime(text: string, report: string): WallTime {
-  const [, month, day, year, hour, minute, second = '0'] = US_TIME.exec(text) ?? [];
-  if (minute === undefined) throw notATime(text, report);
-  return wallTime(
-    Number(year),
-    Number(month),
-    Number(day),
-    Number(hour),
-    Number(minute),
-    Number(second),
-  );
-}
+export const parseUsTime = (text: string, report: string): WallTime =>
+  usWallTime(US_TIME, text, report);
 
 /** `2026-12-24T04:55:00Z` */
 export function parseIsoTime(text: string, report: string): number {

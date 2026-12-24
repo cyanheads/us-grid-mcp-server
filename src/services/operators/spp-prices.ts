@@ -12,7 +12,7 @@ import {
   wallOnDate,
   wallToUtc,
 } from '@/services/grid/clock.js';
-import { cut, endOf, type Why } from '@/services/grid/series.js';
+import { currentInterval, cut, endOf, type Why } from '@/services/grid/series.js';
 import type {
   CallScope,
   LocationRecord,
@@ -45,6 +45,7 @@ import {
   unexpectedReply,
 } from '@/services/net/fetch.js';
 import { readUnits, UnitCache } from '@/services/net/unit-cache.js';
+import { sourceRef } from './reply.js';
 import { createArchives, PRICES } from './spp-archive.js';
 import {
   ceilTo,
@@ -60,7 +61,6 @@ import {
   parseUsTime,
   SECOND_MS,
   type SppDeps,
-  sourceOf,
   stampOf,
   TTL_MS,
   ZONE,
@@ -99,8 +99,19 @@ const PRICE_HEADERS = {
   loss: 'MLC',
 } as const;
 
-type PriceField = 'congestion' | 'energy' | 'loss' | 'price';
+const PRICE_FIELDS = ['price', 'energy', 'congestion', 'loss'] as const;
+type PriceField = (typeof PRICE_FIELDS)[number];
 type Prices = Readonly<Partial<Record<PriceField, number>>>;
+
+/** The fields that have a value. */
+function pricesFrom(read: (field: PriceField) => number | undefined): Prices {
+  const prices: Partial<Record<PriceField, number>> = {};
+  for (const field of PRICE_FIELDS) {
+    const value = read(field);
+    if (value !== undefined) prices[field] = value;
+  }
+  return prices;
+}
 
 /** SPP publishes prices to four decimals. */
 const PRICE_SCALE = 10_000;
@@ -126,19 +137,12 @@ function priceLines(
     const cells = splitRow(line, header, report);
     const location = cells[columns.location] ?? '';
     if (!isKept(location)) return;
-    const price = numberAt(cells, columns.price);
-    const energy = numberAt(cells, columns.energy);
-    const congestion = numberAt(cells, columns.congestion);
-    const loss = numberAt(cells, columns.loss);
+    const at = columns;
+    const prices = pricesFrom((field) => numberAt(cells, at[field]));
     const end = parseUsTime(cells[columns.gmtEnd ?? columns.localEnd] ?? '', report);
     // Local times are enough where they are used: those months have no hour that comes twice.
     const endMs = columns.gmtEnd === undefined ? wallToUtc(end, ZONE) : end;
-    onRow(location, endMs - lengthMs, {
-      ...(price !== undefined && { price }),
-      ...(energy !== undefined && { energy }),
-      ...(congestion !== undefined && { congestion }),
-      ...(loss !== undefined && { loss }),
-    });
+    onRow(location, endMs - lengthMs, prices);
   };
 }
 
@@ -169,19 +173,27 @@ const hasLocations = (block: PriceBlock, points: readonly string[]): boolean =>
 function pricesIn(block: PriceBlock, point: string): PriceRow[] {
   const table = block.locations.get(point);
   if (!table) return [];
-  return Array.from(table.slotsIn(table.span), ({ slot, startMs }) => {
-    const [energy, congestion, loss] = (['energy', 'congestion', 'loss'] as const).map((field) =>
-      table.at(field, slot),
-    );
-    const price = table.at('price', slot);
-    return toPriceRow(startMs, table.lengthMs, {
-      ...(price !== undefined && { price }),
-      ...(energy !== undefined && { energy }),
-      ...(congestion !== undefined && { congestion }),
-      ...(loss !== undefined && { loss }),
-    });
-  }).filter((row) => row !== undefined);
+  return Array.from(table.slotsIn(table.span), ({ slot, startMs }) =>
+    toPriceRow(
+      startMs,
+      table.lengthMs,
+      pricesFrom((field) => table.at(field, slot)),
+    ),
+  ).filter((row) => row !== undefined);
 }
+
+/** A day that was read, as the part of a series for one location. */
+const dayPart = (
+  block: PriceBlock | undefined,
+  point: string,
+  span: Span,
+  why: Why,
+): Part<PriceRow> => ({
+  rows: block ? pricesIn(block, point) : [],
+  sources: [...(block?.files.values() ?? [])],
+  span,
+  why,
+});
 
 /** A full real-time day is about 52 MB of text, read in ranges of this size. */
 const RANGE_BYTES = 2_000_000;
@@ -247,7 +259,7 @@ export function createPrices(deps: SppDeps) {
       if (!reply.body) throw unexpectedReply(request.report, 'the file is empty');
       // Each attempt starts with a header of its own, and writes over what the last one left.
       await readLines(reply.body, addLines(), request.report);
-      return sourceOf(request, lastModifiedMs(reply));
+      return sourceRef('SPP', request, lastModifiedMs(reply));
     });
 
   /** The same for a file of many megabytes, over several connections. */
@@ -296,7 +308,7 @@ export function createPrices(deps: SppDeps) {
       if (index === file.count - 1) checkLastBreak(reply.bytes, request.report);
       await parse(inner, index, reply.bytes);
     });
-    return file && sourceOf(request, file.reply.lastModifiedMs);
+    return file && sourceRef('SPP', request, file.reply.lastModifiedMs);
   };
 
   /** One local day of either market. `undefined` when the portal has no prices for it. */
@@ -319,14 +331,7 @@ export function createPrices(deps: SppDeps) {
       load: async (scope, held) => {
         const asked = new Set([...((held?.isFresh && held.value?.asked) || []), ...points]);
         const locations = new Map<string, PriceTable>();
-        const addLines = () =>
-          priceLines(
-            report,
-            lengthMs,
-            (location) => isHub(location) || asked.has(location),
-            (location, startMs, prices) =>
-              addPrices(locations, location, { lengthMs, report, span }, startMs, prices),
-          );
+        const addLines = () => tableLines(locations, asked, { lengthMs, report, span });
         const [year = '', month = ''] = date.split('-');
         const inner = { ...call, ...scope };
         const { archive, hasDayFiles } = await archives.readYear(inner, market, year);
@@ -377,19 +382,7 @@ export function createPrices(deps: SppDeps) {
         await forEachOf(scope, missing, spp.atOnce, async (fileMs, inner) => {
           const url = fileUrl('rtbm-lmp-by-location', intervalFilePath(fileMs));
           const source = await readWhole(inner, { costMs: COST_MS.file, report, url }, () =>
-            priceLines(
-              report,
-              FIVE_MIN_MS,
-              (location) => isHub(location) || asked.has(location),
-              (location, startMs, prices) =>
-                addPrices(
-                  locations,
-                  location,
-                  { lengthMs: FIVE_MIN_MS, report, span },
-                  startMs,
-                  prices,
-                ),
-            ),
+            tableLines(locations, asked, { lengthMs: FIVE_MIN_MS, report, span }),
           );
           if (source) files.set(fileMs, source);
         });
@@ -467,7 +460,7 @@ export function createPrices(deps: SppDeps) {
           });
           // Newest first in the file.
           for (const list of rows.values()) list.sort((a, b) => a.startMs - b.startMs);
-          return { rows, source: sourceOf(request, lastModifiedMs(reply)) };
+          return { rows, source: sourceRef('SPP', request, lastModifiedMs(reply)) };
         }),
     });
   };
@@ -493,14 +486,7 @@ export function createPrices(deps: SppDeps) {
         read: async () => {
           const block = await readDay(call, 'day_ahead', date, points);
           const why = !block && date > today ? NOT_YET : MISSING;
-          return (point) => [
-            {
-              rows: block ? pricesIn(block, point) : [],
-              sources: [...(block?.files.values() ?? [])],
-              span: day,
-              why,
-            },
-          ];
+          return (point) => [dayPart(block, point, day, why)];
         },
       };
     });
@@ -568,14 +554,7 @@ export function createPrices(deps: SppDeps) {
           const block = await readDay(call, 'real_time', date, points);
           // Years that are one archive have no files of single intervals beside it.
           if (!block && day.startMs >= dailyFilesStartMs(nowMs)) daysByHour.add(date);
-          return (point) => [
-            {
-              rows: block ? pricesIn(block, point) : [],
-              sources: [...(block?.files.values() ?? [])],
-              span: day,
-              why: MISSING,
-            },
-          ];
+          return (point) => [dayPart(block, point, day, MISSING)];
         },
       });
     }
@@ -685,11 +664,8 @@ export function createPrices(deps: SppDeps) {
       call: CallScope,
     ): Promise<ReadonlyMap<string, Series<PriceRow>>> => {
       if (window.kind === 'range') return readRange(points, type, window, call);
+      if (type === 'day_ahead') return readRange(points, type, currentInterval(HOUR_MS), call);
       const nowMs = Date.now();
-      if (type === 'day_ahead') {
-        const startMs = floorTo(nowMs, HOUR_MS);
-        return readRange(points, type, { startMs, endMs: startMs + HOUR_MS }, call);
-      }
       const [result] = await readUnits(call, [readNewest], 1, (read) => read(call));
       const startMs = floorTo(nowMs, FIVE_MIN_MS);
       const current = { startMs, endMs: startMs + FIVE_MIN_MS };
@@ -729,6 +705,20 @@ export function createPrices(deps: SppDeps) {
   };
 }
 
+/** Takes the lines of one price file, and keeps the hubs and the locations asked for in tables. */
+function tableLines(
+  locations: Map<string, PriceTable>,
+  asked: ReadonlySet<string>,
+  file: { lengthMs: number; report: string; span: Span },
+): (line: string) => void {
+  return priceLines(
+    file.report,
+    file.lengthMs,
+    (location) => isHub(location) || asked.has(location),
+    (location, startMs, prices) => addPrices(locations, location, file, startMs, prices),
+  );
+}
+
 /** Adds one row to a location's table. */
 function addPrices(
   locations: Map<string, PriceTable>,
@@ -744,7 +734,7 @@ function addPrices(
   }
   const slot = table.slotAt(startMs);
   if (slot === undefined) throw unexpectedReply(report, 'a row lies outside the time of its file');
-  for (const field of ['price', 'energy', 'congestion', 'loss'] as const) {
+  for (const field of PRICE_FIELDS) {
     const value = prices[field];
     if (value !== undefined) table.set(field, slot, value);
   }

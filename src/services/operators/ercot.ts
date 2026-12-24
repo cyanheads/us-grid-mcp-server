@@ -12,7 +12,6 @@ import {
   dayBounds,
   localDate,
   localDates,
-  wallOnDate,
   wallTime,
   wallToUtc,
 } from '@/services/grid/clock.js';
@@ -66,6 +65,8 @@ import { openMonthWorkbook } from '@/services/net/xlsx-month.js';
 import { openZip } from '@/services/net/zip.js';
 import { ERCOT_ZONE, ercotWall, readPricePage } from './ercot-page.js';
 import type { OperatorBudgets } from './operator-deps.js';
+import { postedBeforeMs } from './price-days.js';
+import { notATime, sourceRef } from './reply.js';
 
 const SITE = 'https://www.ercot.com/';
 /** The one region ERCOT has feeds for, by its EIA code. */
@@ -265,8 +266,7 @@ function realTimeExpectedAtMs(ms: number): number {
 
 /** ERCOT's page says to look after 14:00 on the day before. */
 function dayAheadExpectedAtMs(ms: number): number {
-  const dayBefore = addDays(localDate(ms, ERCOT_ZONE), -1);
-  return wallToUtc(wallOnDate(dayBefore, 14 * 60), ERCOT_ZONE);
+  return postedBeforeMs(ms, ERCOT_ZONE, 14 * 60);
 }
 
 const EXPECTED_AT = { real_time: realTimeExpectedAtMs, day_ahead: dayAheadExpectedAtMs } as const;
@@ -510,7 +510,7 @@ const DASHBOARD_TIME = /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})([+-]\d{2})(\d{2
 /** `2026-12-23 22:47:00-0600`. */
 function dashboardTime(text: string, report: string): number {
   const [, date, time, hours, minutes] = DASHBOARD_TIME.exec(text) ?? [];
-  if (date === undefined) throw unexpectedReply(report, `"${text.slice(0, 40)}" is not a time`);
+  if (date === undefined) throw notATime(text, report);
   return Date.parse(`${date}T${time}${hours}:${minutes}`);
 }
 
@@ -680,13 +680,8 @@ export function createErcot({ budgets, pacers }: ErcotDeps): OperatorModule {
     return (call) =>
       readCached(call, cache, upstream, unit, async (reply) => {
         const data = parseJson(await reply.text(), schema, report);
-        const source: SourceRef = {
-          source: 'ERCOT',
-          report,
-          url,
-          publishedAtMs: dashboardTime(data.lastUpdated, report),
-          retrievedAtMs: Date.now(),
-        };
+        const publishedAtMs = dashboardTime(data.lastUpdated, report);
+        const source = sourceRef('ERCOT', { report, url }, publishedAtMs);
         return parse(data, source, call);
       });
   };
@@ -889,13 +884,8 @@ export function createErcot({ budgets, pacers }: ErcotDeps): OperatorModule {
   const fileUrl = ({ id }: ReportFile) =>
     `${SITE}misdownload/servlets/mirDownload?doclookupId=${id}`;
 
-  const fileSource = (file: ReportFile, report: string): SourceRef => ({
-    source: 'ERCOT',
-    report,
-    url: fileUrl(file),
-    publishedAtMs: file.publishedAtMs,
-    retrievedAtMs: Date.now(),
-  });
+  const fileSource = (file: ReportFile, report: string): SourceRef =>
+    sourceRef('ERCOT', { report, url: fileUrl(file) }, file.publishedAtMs);
 
   /* ── Hubs and load zones ── */
 
@@ -928,14 +918,7 @@ export function createErcot({ budgets, pacers }: ErcotDeps): OperatorModule {
         if (!reply.ok) return {};
         const builder = new GridBuilder(day, lengthMs, report);
         readPricePage(await reply.text(), report, builder.add);
-        const publishedAtMs = lastModifiedMs(reply);
-        const grid = builder.build({
-          source: 'ERCOT',
-          report,
-          url,
-          retrievedAtMs: Date.now(),
-          ...(publishedAtMs !== undefined && { publishedAtMs }),
-        });
+        const grid = builder.build(sourceRef('ERCOT', { report, url }, lastModifiedMs(reply)));
         return grid.prices.size > 0 ? { grid } : {};
       },
     );

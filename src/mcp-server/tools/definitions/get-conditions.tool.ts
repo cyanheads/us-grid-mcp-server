@@ -5,7 +5,6 @@
  */
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
-import { escapeMarkdownInline, markdown } from '@cyanheads/mcp-ts-core/utils';
 import {
   ALL_SOURCES_UNAVAILABLE,
   describeFailures,
@@ -21,21 +20,22 @@ import {
   type SeriesQuestion,
   upstreamUnavailableGuidance,
 } from '@/mcp-server/tools/shared/guidance.js';
+import { MARKET_TYPES } from '@/mcp-server/tools/shared/prices.js';
 import {
   chargingNotices,
   foundFor,
-  type RegionSeries,
   readByRegion,
   regionsIn,
   resolveRegions,
   wholeAuthorities,
 } from '@/mcp-server/tools/shared/regions.js';
-import { renderFields } from '@/mcp-server/tools/shared/render.js';
+import { formatRegionResults } from '@/mcp-server/tools/shared/render.js';
 import {
   dataEnrichment,
   fuelMwOutput,
   itemsInput,
   type Outcome,
+  optionalNumber,
   outcomeFields,
   outcomeOutput,
   priceOutcome,
@@ -44,9 +44,11 @@ import {
   roundMw,
   roundPrice,
   roundShare,
+  SOURCE_IDS,
   sourceOutput,
   splitItems,
   toRegion,
+  toStartTimes,
 } from '@/mcp-server/tools/shared/schemas.js';
 import { outcomeDetails, pageFields } from '@/mcp-server/tools/shared/series-results.js';
 import { createCallScope, splitRows } from '@/services/grid/call-scope.js';
@@ -59,7 +61,7 @@ import {
   summarizeLoad,
   totalMw,
 } from '@/services/grid/intervals.js';
-import { currentInterval, endOf, missingGaps } from '@/services/grid/series.js';
+import { endOf, missingGaps } from '@/services/grid/series.js';
 import type {
   CallScope,
   Fuel,
@@ -73,6 +75,7 @@ import type {
   Series,
   SourceId,
   SourceRef,
+  Span,
   Window,
 } from '@/services/grid/types.js';
 import { type FailedRead, failedRead } from '@/services/net/fetch.js';
@@ -112,7 +115,7 @@ const blockFields = {
 };
 
 const publisherOutput = z
-  .enum([...OPERATOR_IDS, 'EIA'])
+  .enum(SOURCE_IDS)
   .optional()
   .describe('Who published it. sources has the report.');
 
@@ -121,15 +124,13 @@ const forecastKindOutput = z
   .optional()
   .describe("day_ahead was made the day before; latest is the operator's newest one.");
 
-const mw = (description: string) => z.number().optional().describe(description);
-
 const demandOutput = z
   .object({
     ...blockFields,
-    demand_mw: mw('Demand in the newest interval measured, in MW.'),
-    forecast_mw: mw('Demand forecast for that interval, in MW.'),
+    demand_mw: optionalNumber('Demand in the newest interval measured, in MW.'),
+    forecast_mw: optionalNumber('Demand forecast for that interval, in MW.'),
     forecast_kind: forecastKindOutput,
-    error_mw: mw('Demand minus forecast, in MW. Positive means demand is above it.'),
+    error_mw: optionalNumber('Demand minus forecast, in MW. Positive means demand is above it.'),
     as_of: z.string().optional().describe('Start of that interval, in UTC.'),
     source: publisherOutput,
   })
@@ -138,11 +139,11 @@ const demandOutput = z
 const peakOutput = z
   .object({
     ...blockFields,
-    forecast_peak_mw: mw('Highest demand forecast for today, in MW.'),
+    forecast_peak_mw: optionalNumber('Highest demand forecast for today, in MW.'),
     forecast_kind: forecastKindOutput,
     interval_start: z.string().optional().describe('Start of the forecast peak, in UTC.'),
     interval_start_local: z.string().optional().describe('The same on the local clock.'),
-    observed_peak_mw: mw('Highest demand measured so far today, in MW.'),
+    observed_peak_mw: optionalNumber('Highest demand measured so far today, in MW.'),
     observed_at: z.string().optional().describe('Start of that interval, in UTC.'),
     observed_at_local: z.string().optional().describe('The same on the local clock.'),
     source: publisherOutput,
@@ -164,8 +165,10 @@ const generationOutput = z
     ...blockFields,
     mw: fuelMwOutput.optional(),
     shares: sharesOutput.optional(),
-    total_mw: mw('Sum of every fuel, storage included, in MW.'),
-    imports_mw: mw('Net imports the operator lists beside generation, in MW. Not in total_mw.'),
+    total_mw: optionalNumber('Sum of every fuel, storage included, in MW.'),
+    imports_mw: optionalNumber(
+      'Net imports the operator lists beside generation, in MW. Not in total_mw.',
+    ),
     as_of: z.string().optional().describe('Start of the interval measured, in UTC.'),
     source: publisherOutput,
   })
@@ -254,8 +257,6 @@ function pricePoints(region: RegionMatch): readonly TradingPointRow[] {
   if (main.length > 0) return main;
   return points.filter(({ subRegion }) => subRegion !== undefined && NYISO_ZONES.has(subRegion));
 }
-
-const MARKET_TYPES = ['real_time', 'day_ahead'] as const satisfies readonly MarketType[];
 
 const priceKey = ({ id, market }: TradingPointRow, type: MarketType) => `${market}|${id}|${type}`;
 
@@ -385,10 +386,10 @@ function toDemand(region: RegionMatch, series: Series<LoadRow>): Result['demand'
 
 function toPeak(
   { key, timeZone }: RegionMatch,
-  { series, window }: RegionSeries<LoadRow>,
+  series: Series<LoadRow>,
+  day: Span,
   nowMs: number,
 ): Result['peak'] {
-  const day = window.kind === 'range' ? window : currentInterval(HOUR_MS);
   const { forecastPeak, peak } = summarizeLoad(series, day, nowMs) ?? {};
   const source = publisherOf(series);
   return {
@@ -396,8 +397,7 @@ function toPeak(
     ...(forecastPeak && {
       forecast_peak_mw: roundMw(forecastPeak.mw),
       forecast_kind: forecastPeak.basis,
-      interval_start: utcIso(forecastPeak.startMs),
-      interval_start_local: localIso(forecastPeak.startMs, timeZone),
+      ...toStartTimes(forecastPeak.startMs, timeZone),
     }),
     ...(peak && {
       observed_peak_mw: roundMw(peak.mw),
@@ -456,8 +456,7 @@ function toPrices(
           price: {
             [type]: {
               price: roundPrice(row.price),
-              interval_start: utcIso(row.startMs),
-              interval_start_local: localIso(row.startMs, region.timeZone),
+              ...toStartTimes(row.startMs, region.timeZone),
               minutes: roundMinutes(row.lengthSec / 60),
               source: point.market,
             },
@@ -577,18 +576,17 @@ export const getConditionsTool = tool('usgrid_get_conditions', {
     );
     const regions = regionsIn(items);
     const scope = splitRows(call, regions.length);
-    const today = ({ timeZone }: RegionMatch): Window => ({
-      kind: 'range',
-      ...dayBounds(localDate(nowMs, timeZone), timeZone),
-    });
+    const today = ({ timeZone }: RegionMatch) => dayBounds(localDate(nowMs, timeZone), timeZone);
     const [demand, days, generation, prices, statuses] = await Promise.all([
       readByRegion(
         regions,
         () => LATEST,
         (together, window) => planner.load(together, window, 'auto', scope),
       ),
-      readByRegion(regions, today, (together, window) =>
-        planner.load(together, window, 'auto', scope),
+      readByRegion(
+        regions,
+        (region) => ({ kind: 'range', ...today(region) }),
+        (together, window) => planner.load(together, window, 'auto', scope),
       ),
       readByRegion(
         regions,
@@ -604,13 +602,13 @@ export const getConditionsTool = tool('usgrid_get_conditions', {
       if (item.unresolved) return item.unresolved;
       const { match, requested } = item;
       const { region } = match;
-      const day = foundFor(days, region.key);
+      const dayLoad = foundFor(days, region.key).series;
       const load = foundFor(demand, region.key).series;
       const mix = foundFor(generation, region.key).series;
       const status = region.market && statuses.get(region.market);
       const blocks = {
         demand: toDemand(region, load),
-        peak: toPeak(region, day, nowMs),
+        peak: toPeak(region, dayLoad, today(region), nowMs),
         generation: toGeneration(region, mix),
         prices: toPrices(grid, region, prices),
         status: toStatus(region.market, status),
@@ -635,7 +633,7 @@ export const getConditionsTool = tool('usgrid_get_conditions', {
         ...blocks,
         sources: toReports([
           ['demand', refsOf(load)],
-          ['peak', refsOf(day.series)],
+          ['peak', refsOf(dayLoad)],
           ['generation', refsOf(mix)],
           ...pricePoints(region).flatMap((point) =>
             MARKET_TYPES.flatMap((type): [Block, SourceRef[]][] => {
@@ -660,13 +658,5 @@ export const getConditionsTool = tool('usgrid_get_conditions', {
     return { results, ...(deferred.length > 0 && { deferred }) };
   },
 
-  format: ({ results, ...rest }) => {
-    const text = markdown();
-    for (const result of results) {
-      text.h2(escapeMarkdownInline(result.region?.name ?? result.requested));
-      renderFields(text, result);
-    }
-    renderFields(text, rest);
-    return [{ type: 'text', text: text.build() }];
-  },
+  format: formatRegionResults,
 });

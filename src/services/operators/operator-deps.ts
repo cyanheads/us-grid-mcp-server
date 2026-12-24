@@ -3,9 +3,16 @@
  * @module services/operators/operator-deps
  */
 
+import type { Series, Span } from '@/services/grid/types.js';
 import { CacheBudget } from '@/services/net/unit-cache.js';
 
 const MB = 1_000_000;
+
+/** What a region that an operator doesn't publish gets in place of a series. */
+export const notCovered = ({ endMs, startMs }: Span): Series<never> => ({
+  segments: [],
+  gaps: [{ startMs, endMs, reason: 'missing_upstream' }],
+});
 
 /**
  * Memory limits shared by all markets, one for each kind of data. A module makes its own

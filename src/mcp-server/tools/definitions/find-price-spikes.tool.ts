@@ -5,7 +5,7 @@
  */
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
-import { escapeMarkdownInline, markdown } from '@cyanheads/mcp-ts-core/utils';
+import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
 import {
   ALL_SOURCES_UNAVAILABLE,
   describeFailures,
@@ -20,19 +20,19 @@ import {
   operatorOf,
   type PricedPlace,
   priceFields,
+  priceOutcomeFields,
   priceSeriesOutcome,
   priceWindows,
   toPriceFields,
   withoutPrice,
 } from '@/mcp-server/tools/shared/prices.js';
-import { renderFields } from '@/mcp-server/tools/shared/render.js';
+import { renderSections } from '@/mcp-server/tools/shared/render.js';
 import {
   checkWindow,
   clampLimit,
   fuelMwOutput,
   gapOutput,
   locationOutput,
-  outcomeFields,
   outcomeOutput,
   regionOutput,
   roundMinutes,
@@ -46,8 +46,10 @@ import {
   toLocation,
   toRegion,
   toSources,
+  toStartTimes,
   toWindow,
   windowInputs,
+  windowOutput,
 } from '@/mcp-server/tools/shared/schemas.js';
 import {
   atInterval,
@@ -59,7 +61,7 @@ import {
   wordList,
 } from '@/mcp-server/tools/shared/series-results.js';
 import { createCallScope, splitRows } from '@/services/grid/call-scope.js';
-import { addDays, localDate, localIso, utcIso } from '@/services/grid/clock.js';
+import { addDays, localDate } from '@/services/grid/clock.js';
 import { getGridService } from '@/services/grid/grid-service.js';
 import { forecastError, holesIn, hourlyGeneration, hourlyLoad } from '@/services/grid/intervals.js';
 import { cut, endOf, hourOf, inside, toSegments } from '@/services/grid/series.js';
@@ -88,6 +90,7 @@ import type {
   SourceRef,
   Span,
 } from '@/services/grid/types.js';
+import { OPERATOR_IDS } from '@/services/operators/operator-ids.js';
 import {
   bundledPoints,
   findPoint,
@@ -202,8 +205,6 @@ const eventOutput = z
   })
   .describe('Intervals at the threshold with less than an hour between them.');
 
-const { available_through: _, ...priceOutcomeFields } = outcomeFields;
-
 const marketOutput = z
   .object({
     requested: z
@@ -236,10 +237,7 @@ const marketOutput = z
       'no_market',
       'upstream_unavailable',
     ]),
-    market: z
-      .enum(['CAISO', 'ERCOT', 'MISO', 'NYISO', 'ISO-NE', 'SPP', 'PJM'])
-      .optional()
-      .describe('Grid operator whose prices were scanned.'),
+    market: z.enum(OPERATOR_IDS).optional().describe('Grid operator whose prices were scanned.'),
     market_type: z.enum(MARKET_TYPES).optional().describe('The market these prices are from.'),
     unit: z.literal('USD/MWh').optional().describe('Unit of every price here.'),
     region: regionOutput.optional(),
@@ -260,8 +258,7 @@ const marketOutput = z
     ).optional(),
     scanned: z
       .object({
-        start: z.string().describe('Start of the window, in UTC.'),
-        end: z.string().describe('End of the window, in UTC, exclusive.'),
+        ...windowOutput.shape,
         minutes_covered: z.number().describe('Minutes in which some location has a price.'),
         minutes_expected: z.number().describe('Minutes in the window.'),
         locations: z
@@ -473,8 +470,7 @@ function toConditions(
   const mix = atInterval(fuels, 'hourly', hourlyGeneration).segments[0]?.rows[0];
   const error = row && forecastError(row);
   return {
-    interval_start: utcIso(hour.startMs),
-    interval_start_local: localIso(hour.startMs, timeZone),
+    ...toStartTimes(hour.startMs, timeZone),
     outcome: hourOutcome(demand, fuels),
     ...(row?.demandMw !== undefined && { demand_mw: roundMw(row.demandMw) }),
     ...(row?.dayAheadForecastMw !== undefined && {
@@ -582,8 +578,7 @@ function pageResult(
   const toPeak = ({ prices: [{ point, row }], startMs }: MarketInterval) => ({
     location_id: idOf(point),
     location_name: points.get(point)?.name ?? point,
-    interval_start: utcIso(startMs),
-    interval_start_local: localIso(startMs, timeZone),
+    ...toStartTimes(startMs, timeZone),
     ...toPriceFields(row),
   });
   const toPrice = ({ point, row }: PointPrice) => ({
@@ -903,15 +898,11 @@ export const findPriceSpikesTool = tool('usgrid_find_price_spikes', {
     };
   },
 
-  format: ({ markets, ...rest }) => {
-    const text = markdown();
-    for (const market of markets) {
-      text.h2(
-        escapeMarkdownInline(market.market ?? market.requested.map(({ text }) => text).join(', ')),
-      );
-      renderFields(text, market);
-    }
-    renderFields(text, rest);
-    return [{ type: 'text', text: text.build() }];
-  },
+  format: ({ markets, ...rest }) =>
+    renderSections(
+      markets,
+      ({ market, requested }) =>
+        escapeMarkdownInline(market ?? requested.map(({ text }) => text).join(', ')),
+      rest,
+    ),
 });

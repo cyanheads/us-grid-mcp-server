@@ -46,9 +46,9 @@ function readTable(html: string, report: string): string[][] {
 const LABEL = /^(\d{1,2})(\d{2})?(\*)?$/;
 
 /**
- * Calls `onPrice` for every price on a page. Returns false for a page without a table because the
- * day-ahead market hasn't run. ERCOT also serves that page for past days, among them the day the
- * clocks go back.
+ * Calls `onPrice` for every price on a page. A page without a table because the day-ahead market
+ * hasn't run has none. ERCOT also serves that page for past days, among them the day the clocks go
+ * back.
  *
  * A real-time row is labeled with the end of its quarter hour, and `*` marks the second time a label
  * comes round in autumn. A day-ahead row is labeled with its hour, counted from 1.
@@ -59,12 +59,12 @@ export function readPricePage(
   html: string,
   report: string,
   onPrice: (point: string, startMs: number, price: number) => void,
-): boolean {
+): void {
   const rows = readTable(html, report);
   const headerAt = rows.findIndex(([first]) => first === 'Oper Day');
   const header = rows[headerAt];
   if (!header) {
-    if (html.includes('class="dataUnavailable"')) return false;
+    if (html.includes('class="dataUnavailable"')) return;
     throw unexpectedReply(report, 'the page has no price table');
   }
   const points = [...header.entries()].filter(([, name]) => /^(?:HB|LZ)_/.test(name));
@@ -87,5 +87,4 @@ export function readPricePage(
       if (price !== undefined) onPrice(point, startMs, price);
     }
   }
-  return true;
 }

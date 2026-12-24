@@ -61,6 +61,8 @@ const toNode = (record: LocationRecord): IndexedNode => ({
   words: wordsOf(record),
 });
 
+const bundledNodes = (market: OperatorId): IndexedNode[] => bundledPoints(market).map(toNode);
+
 /** Trading names that a list has another word for: the California-Oregon Border. */
 const LISTED_AS: ReadonlyMap<string, string> = new Map([['cob', 'cobh']]);
 
@@ -81,8 +83,8 @@ export function createNodeIndex(operators: OperatorRegistry): NodeIndex {
   function indexOf(market: OperatorId, list: readonly LocationRecord[]): readonly IndexedNode[] {
     let nodes = indexed.get(list);
     if (!nodes) {
-      const bundled = bundledPoints(market).map(toNode);
-      const distinct = new Map([...list.map(toNode), ...bundled].map((node) => [node.id, node]));
+      const all = [...list.map(toNode), ...bundledNodes(market)];
+      const distinct = new Map(all.map((node) => [node.id, node]));
       nodes = [...distinct.values()];
       indexed.set(list, nodes);
     }
@@ -91,12 +93,12 @@ export function createNodeIndex(operators: OperatorRegistry): NodeIndex {
 
   async function read(market: OperatorId, call: CallScope) {
     const operator = operators.get(market);
-    if (!operator) return { isChecked: true, nodes: bundledPoints(market).map(toNode) };
+    if (!operator) return { isChecked: true, nodes: bundledNodes(market) };
     try {
       return { isChecked: true, nodes: indexOf(market, await operator.locations(call)) };
     } catch (error) {
       failedRead(error, call);
-      return { isChecked: false, nodes: bundledPoints(market).map(toNode) };
+      return { isChecked: false, nodes: bundledNodes(market) };
     }
   }
 

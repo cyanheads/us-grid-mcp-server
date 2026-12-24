@@ -32,9 +32,16 @@ import type {
 import { eachLine, findColumns, numberAt, splitCells } from '@/services/net/csv.js';
 import { type SourceRequest, unexpectedReply } from '@/services/net/fetch.js';
 import type { Pacers } from '@/services/net/pacers.js';
-import { readCached, readUnits, UnitCache } from '@/services/net/unit-cache.js';
+import { readUnits, UnitCache } from '@/services/net/unit-cache.js';
 import type { OperatorBudgets } from './operator-deps.js';
-import { createPriceDays, type ParsedPrices, type PriceDay, priceBlock } from './price-days.js';
+import {
+  createPriceDays,
+  type ParsedPrices,
+  type PriceDay,
+  postedBeforeMs,
+  priceBlock,
+  readDayLocations,
+} from './price-days.js';
 
 export interface IsoneDeps {
   readonly budgets: OperatorBudgets;
@@ -174,8 +181,7 @@ const EXPECTED_AT = {
   /** The preliminary file gains an hour about 7 minutes after it ends. */
   real_time: (ms: number): number => ms + HOUR_MS + 10 * MINUTE_MS,
   /** Posted about 13:10 Eastern on the day before. */
-  day_ahead: (ms: number): number =>
-    wallToUtc(wallOnDate(addDays(localDate(ms, ZONE), -1), 13 * 60 + 15), ZONE),
+  day_ahead: (ms: number): number => postedBeforeMs(ms, ZONE, 13 * 60 + 15),
 } as const;
 
 const stampOf = (date: string): string => date.replaceAll('-', '');
@@ -270,26 +276,14 @@ export function createIsone({ budgets, pacers: { isone } }: IsoneDeps): Operator
     coverage: () => undefined,
 
     async locations(call) {
-      const today = localDate(Date.now(), ZONE);
-      for (const date of [today, addDays(today, -1)]) {
-        const request = dayAheadFile(date);
-        const found = await readCached(
-          call,
-          locationLists,
-          isone,
-          {
-            ...request,
-            key: `ISO-NE:locations:${date}`,
-            expect: [404],
-            ttlMs: (records) => (records ? DAY_MS : RECHECK_MS),
-            bytes: (records) => 1_000 + (records?.length ?? 0) * 200,
-          },
-          async (reply) =>
-            reply.ok ? parseLocations(await reply.bytes(), request.report) : undefined,
-        );
-        if (found) return found;
-      }
-      throw unexpectedReply('ISO-NE locations', 'two days have no day-ahead file');
+      const found = await readDayLocations(call, locationLists, isone, {
+        market: 'ISO-NE',
+        zone: ZONE,
+        fileFor: dayAheadFile,
+        parse: parseLocations,
+      });
+      if (!found) throw unexpectedReply('ISO-NE locations', 'two days have no day-ahead file');
+      return found;
     },
 
     async prices(points, type, window, call) {

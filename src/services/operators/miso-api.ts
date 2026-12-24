@@ -6,11 +6,11 @@
 
 import type { z } from '@cyanheads/mcp-ts-core';
 import { wallTime, wallToUtc } from '@/services/grid/clock.js';
-import type { SourceRef } from '@/services/grid/types.js';
 import { numberAt } from '@/services/net/csv.js';
-import { lastModifiedMs, type SourceRequest, unexpectedReply } from '@/services/net/fetch.js';
+import { unexpectedReply } from '@/services/net/fetch.js';
 import type { Pacers } from '@/services/net/pacers.js';
 import type { OperatorBudgets } from './operator-deps.js';
+import { notATime } from './reply.js';
 
 export interface MisoDeps {
   readonly budgets: OperatorBudgets;
@@ -31,17 +31,6 @@ export const HOUR_SEC = HOUR_MS / 1000;
 /** How long a daily file or a short reply of the API usually takes. */
 export const FILE_COST_MS = 1_000;
 
-export function sourceOf({ report, url }: SourceRequest, reply: Response): SourceRef {
-  const publishedAtMs = lastModifiedMs(reply);
-  return {
-    source: 'MISO',
-    report,
-    url,
-    retrievedAtMs: Date.now(),
-    ...(publishedAtMs !== undefined && { publishedAtMs }),
-  };
-}
-
 export async function parseJson<T>(
   reply: Response,
   schema: z.ZodType<T>,
@@ -61,9 +50,6 @@ export async function parseJson<T>(
 
 /** The number in a string. `undefined` when it is blank. */
 export const numberIn = (text: string): number | undefined => numberAt([text], 0);
-
-export const notATime = (text: string, report: string) =>
-  unexpectedReply(report, `"${text.slice(0, 40)}" is not a time`);
 
 const MONTHS: ReadonlyMap<string, number> = new Map(
   ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'].map(

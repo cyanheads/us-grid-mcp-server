@@ -33,6 +33,7 @@ import {
 } from '@/services/net/csv.js';
 import { fetchFrom, lastModifiedMs, type SourceRequest } from '@/services/net/fetch.js';
 import { readUnits, UnitCache, type UnitResult } from '@/services/net/unit-cache.js';
+import { sourceRef } from './reply.js';
 import {
   type Area,
   createMix,
@@ -52,7 +53,6 @@ import {
   parseUsTime,
   SECOND_MS,
   type SppDeps,
-  sourceOf,
   stampOf,
   TTL_MS,
   ZONE,
@@ -165,7 +165,7 @@ function createForecasts({ budgets, pacers: { spp } }: SppDeps) {
             areas.set(baa, hours);
             hours.set(parseUsTime(cells[columns.gmtEnd] ?? '', report) - HOUR_MS, values);
           });
-          return { areas, source: sourceOf(request, lastModifiedMs(reply)) };
+          return { areas, source: sourceRef('SPP', request, lastModifiedMs(reply)) };
         }),
     });
   };
@@ -195,7 +195,21 @@ function createForecasts({ budgets, pacers: { spp } }: SppDeps) {
       return [{ date, span: dayBounds(date, ZONE), read: () => readForecast(call, kind, fileMs) }];
     });
 
-  return { dayAhead, readNewest };
+  /** The newest file, when the span reaches into the 24 hours it looks back, or past them. */
+  const newestUnit = (
+    call: CallScope,
+    kind: ForecastKind,
+    { endMs, startMs }: Span,
+    nowMs: number,
+  ): Unit<ForecastFile | undefined> | undefined =>
+    endMs > nowMs - DAY_MS
+      ? {
+          span: { startMs: Math.max(startMs, nowMs - DAY_MS), endMs },
+          read: () => readNewest(call, kind, nowMs),
+        }
+      : undefined;
+
+  return { dayAhead, newestUnit };
 }
 
 function readForecastHeader(
@@ -360,13 +374,7 @@ export async function readLoad(
   const plan = grid.planMix(call, area, span, nowMs);
   const { live, recent, recentMs, units } = plan;
   const dayAhead = grid.dayAhead(call, 'load', span, nowMs);
-  const newest: Unit<ForecastFile | undefined> | undefined =
-    span.endMs > nowMs - DAY_MS
-      ? {
-          span: { startMs: Math.max(span.startMs, nowMs - DAY_MS), endMs: span.endMs },
-          read: () => grid.readNewest(call, 'load', nowMs),
-        }
-      : undefined;
+  const newest = grid.newestUnit(call, 'load', span, nowMs);
   const readings = await readTogether(
     call,
     [...units, recent, live, newest, ...dayAhead].filter((unit) => unit !== undefined),
@@ -412,13 +420,12 @@ export async function readLoad(
     });
     return { rows: withForecasts.filter(hasLoad), sources: [...sources], span: partSpan, why };
   };
-  const demandFrom = (block: MixBlock | undefined): SourceRef | undefined =>
-    block && { ...block.source, supplies: 'demand' };
+  const asDemand = (source: SourceRef | undefined): SourceRef | undefined =>
+    source && { ...source, supplies: 'demand' };
 
-  const history = mixHistory(plan, readings, demandIn).map((part) => {
-    const [source] = part.sources;
-    return toPart(part.rows, source && { ...source, supplies: 'demand' }, part.span, part.why);
-  });
+  const history = mixHistory(plan, readings, demandIn).map((part) =>
+    toPart(part.rows, asDemand(part.sources[0]), part.span, part.why),
+  );
 
   const startMs = Math.max(span.startMs, recentMs);
   const tail = mixTail(plan, readings, startMs, demandIn);
@@ -453,7 +460,7 @@ export async function readLoad(
     ...history,
     toPart(
       recentRows.filter((row) => row.startMs < hourlyMs),
-      demandFrom(recentBlock),
+      asDemand(recentBlock?.source),
       { startMs, endMs: hourlyMs },
       MISSING,
     ),
@@ -469,7 +476,7 @@ export async function readLoad(
     ),
     toPart(
       liveRows.filter((row) => row.startMs >= hourlyEndMs),
-      demandFrom(liveBlock),
+      asDemand(liveBlock?.source),
       { startMs: hourlyEndMs, endMs: aheadMs },
       MISSING,
     ),
@@ -525,13 +532,7 @@ export async function readRenewables(
   const { after, before, span } = readableSpan(window, dailyFilesStartMs(nowMs), HOUR_MS / 2, call);
   if (isEmpty(span)) return toSeries('forecast', [before, after], window);
   const dayAhead = grid.dayAhead(call, 'renewables', span, nowMs);
-  const newest: Unit<ForecastFile | undefined> | undefined =
-    span.endMs > nowMs - DAY_MS
-      ? {
-          span: { startMs: Math.max(span.startMs, nowMs - DAY_MS), endMs: span.endMs },
-          read: () => grid.readNewest(call, 'renewables', nowMs),
-        }
-      : undefined;
+  const newest = grid.newestUnit(call, 'renewables', span, nowMs);
   const units = [newest, ...dayAhead].filter((unit) => unit !== undefined);
   const readings = await readTogether(call, units, atOnce);
   const newestFile = readValue(readings.resultOf(newest));

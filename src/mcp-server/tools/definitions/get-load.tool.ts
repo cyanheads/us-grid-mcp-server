@@ -4,7 +4,6 @@
  */
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
-import { escapeMarkdownInline, markdown } from '@cyanheads/mcp-ts-core/utils';
 import { ALL_SOURCES_UNAVAILABLE, INVALID_WINDOW } from '@/mcp-server/tools/shared/errors.js';
 import {
   allFailed,
@@ -16,7 +15,7 @@ import {
   regionsIn,
   resolveRegions,
 } from '@/mcp-server/tools/shared/regions.js';
-import { renderFields } from '@/mcp-server/tools/shared/render.js';
+import { formatRegionResults } from '@/mcp-server/tools/shared/render.js';
 import {
   checkWindow,
   clampLimit,
@@ -24,6 +23,7 @@ import {
   gapOutput,
   intervalInput,
   itemsInput,
+  optionalNumber,
   outcomeFields,
   outcomeOutput,
   ROW_LIMIT_CAP,
@@ -43,6 +43,7 @@ import {
   toRegion,
   toRowTimes,
   toSources,
+  toStartTimes,
   toWindow,
   windowInputs,
   windowOutput,
@@ -57,7 +58,7 @@ import {
 } from '@/mcp-server/tools/shared/series-results.js';
 import { getCanvasBridge } from '@/services/canvas-bridge/canvas-bridge.js';
 import { createCallScope, splitRows } from '@/services/grid/call-scope.js';
-import { dayBounds, localDate, localIso, utcIso } from '@/services/grid/clock.js';
+import { dayBounds, localDate } from '@/services/grid/clock.js';
 import { getGridService } from '@/services/grid/grid-service.js';
 import {
   forecastError,
@@ -75,25 +76,23 @@ import type { RegionMatch } from '@/services/places/types.js';
 const POOR_FORECAST_SHARE = 0.15;
 const HOUR_MS = 3_600_000;
 
-const mw = (description: string) => z.number().optional().describe(description);
-
 const rowOutput = z
   .object({
     ...rowFields,
-    demand_mw: mw('Demand, in MW. Absent for hours that have only a forecast.'),
-    day_ahead_forecast_mw: mw('Demand forecast made the day before, in MW.'),
-    latest_forecast_mw: mw("The operator's newest demand forecast, in MW."),
-    error_mw: mw(
+    demand_mw: optionalNumber('Demand, in MW. Absent for hours that have only a forecast.'),
+    day_ahead_forecast_mw: optionalNumber('Demand forecast made the day before, in MW.'),
+    latest_forecast_mw: optionalNumber("The operator's newest demand forecast, in MW."),
+    error_mw: optionalNumber(
       'Demand minus the day-ahead forecast, in MW, or minus the latest forecast where there is no day-ahead one. Positive means demand came in above the forecast. Absent on an estimated row.',
     ),
-    net_interchange_mw: mw(
+    net_interchange_mw: optionalNumber(
       'Generation minus demand, in MW. Positive is a net export. Only EIA has it.',
     ),
     estimated: z
       .boolean()
       .optional()
       .describe('True when EIA filled in the demand or replaced an implausible value.'),
-    reported_demand_mw: mw(
+    reported_demand_mw: optionalNumber(
       'On an estimated row, the demand the authority itself reported, in MW, when it reported any.',
     ),
   })
@@ -106,9 +105,9 @@ const summaryOutput = z
         mw: z.number().describe('Highest demand, in MW.'),
         interval_start: z.string().describe('Start of that interval, in UTC.'),
         interval_start_local: z.string().describe('The same on the local clock.'),
-        day_ahead_forecast_mw: mw('Day-ahead forecast for that interval, in MW.'),
-        error_mw: mw('Demand minus forecast for that interval, in MW.'),
-        net_interchange_mw: mw('Net interchange in that interval, in MW.'),
+        day_ahead_forecast_mw: optionalNumber('Day-ahead forecast for that interval, in MW.'),
+        error_mw: optionalNumber('Demand minus forecast for that interval, in MW.'),
+        net_interchange_mw: optionalNumber('Net interchange in that interval, in MW.'),
         estimated: z.boolean().optional().describe('True when EIA filled in this demand.'),
       })
       .optional()
@@ -124,9 +123,11 @@ const summaryOutput = z
       })
       .optional()
       .describe('The interval with the highest forecast, past or ahead.'),
-    mean_demand_mw: mw('Mean demand, in MW.'),
-    mean_error_mw: mw('Mean of demand minus forecast, in MW. Its sign shows a lean.'),
-    mean_absolute_error_mw: mw('Mean size of the forecast error, in MW, whatever its sign.'),
+    mean_demand_mw: optionalNumber('Mean demand, in MW.'),
+    mean_error_mw: optionalNumber('Mean of demand minus forecast, in MW. Its sign shows a lean.'),
+    mean_absolute_error_mw: optionalNumber(
+      'Mean size of the forecast error, in MW, whatever its sign.',
+    ),
     error_rows: z
       .number()
       .int()
@@ -203,16 +204,12 @@ function windowFinder(
 
 function toSummary(summary: LoadSummary, timeZone: string): z.infer<typeof summaryOutput> {
   const { errorBasis, forecastPeak, peak } = summary;
-  const at = (startMs: number) => ({
-    interval_start: utcIso(startMs),
-    interval_start_local: localIso(startMs, timeZone),
-  });
   const { meanAbsoluteErrorMw, meanDemandMw, meanErrorMw } = summary;
   return {
     ...(peak && {
       peak: {
         mw: roundMw(peak.mw),
-        ...at(peak.startMs),
+        ...toStartTimes(peak.startMs, timeZone),
         ...(peak.dayAheadForecastMw !== undefined && {
           day_ahead_forecast_mw: roundMw(peak.dayAheadForecastMw),
         }),
@@ -226,7 +223,7 @@ function toSummary(summary: LoadSummary, timeZone: string): z.infer<typeof summa
     ...(forecastPeak && {
       forecast_peak: {
         mw: roundMw(forecastPeak.mw),
-        ...at(forecastPeak.startMs),
+        ...toStartTimes(forecastPeak.startMs, timeZone),
         forecast_kind: forecastPeak.basis,
       },
     }),
@@ -465,13 +462,5 @@ export const getLoadTool = tool('usgrid_get_load', {
     };
   },
 
-  format: ({ results, ...rest }) => {
-    const text = markdown();
-    for (const result of results) {
-      text.h2(escapeMarkdownInline(result.region?.name ?? result.requested));
-      renderFields(text, result);
-    }
-    renderFields(text, rest);
-    return [{ type: 'text', text: text.build() }];
-  },
+  format: formatRegionResults,
 });

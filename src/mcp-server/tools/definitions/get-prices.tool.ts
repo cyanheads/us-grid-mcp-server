@@ -5,7 +5,7 @@
  */
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
-import { escapeMarkdownInline, markdown } from '@cyanheads/mcp-ts-core/utils';
+import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
 import {
   ALL_SOURCES_UNAVAILABLE,
   describeFailures,
@@ -21,12 +21,13 @@ import {
   operatorOf,
   type PricedPlace,
   priceFields,
+  priceOutcomeFields,
   priceSeriesOutcome,
   priceWindows,
   toPriceFields,
   withoutPrice,
 } from '@/mcp-server/tools/shared/prices.js';
-import { renderFields } from '@/mcp-server/tools/shared/render.js';
+import { renderSections } from '@/mcp-server/tools/shared/render.js';
 import {
   checkWindow,
   clampLimit,
@@ -35,7 +36,7 @@ import {
   intervalInput,
   itemsInput,
   locationOutput,
-  outcomeFields,
+  optionalNumber,
   outcomeOutput,
   ROW_LIMIT_CAP,
   regionOutput,
@@ -52,6 +53,7 @@ import {
   toRegion,
   toRowTimes,
   toSources,
+  toStartTimes,
   toWindow,
   windowInputs,
   windowOutput,
@@ -67,7 +69,6 @@ import {
 } from '@/mcp-server/tools/shared/series-results.js';
 import { getCanvasBridge } from '@/services/canvas-bridge/canvas-bridge.js';
 import { createCallScope, splitRows } from '@/services/grid/call-scope.js';
-import { localIso, utcIso } from '@/services/grid/clock.js';
 import { getGridService } from '@/services/grid/grid-service.js';
 import { hourlyPrices, type PriceSummary, summarizePrices } from '@/services/grid/intervals.js';
 import type {
@@ -95,8 +96,7 @@ const extremeOutput = (description: string) =>
     })
     .describe(description);
 
-const meanOf = (component: string) =>
-  z.number().optional().describe(`Mean ${component} component, in USD/MWh.`);
+const meanOf = (component: string) => optionalNumber(`Mean ${component} component, in USD/MWh.`);
 
 const summaryOutput = z
   .object({
@@ -116,8 +116,6 @@ const summaryOutput = z
   .describe(
     "Summary of every row read, at the source's own interval, whatever interval or page the rows have. Absent when the window is one interval, since its row says it all.",
   );
-
-const { available_through: _, ...priceOutcomeFields } = outcomeFields;
 
 const resultOutput = z
   .object({
@@ -286,8 +284,7 @@ function toSummary(summary: PriceSummary, timeZone: string): z.infer<typeof summ
   const { meanCongestion, meanEnergy, meanGhg, meanLoss } = summary;
   const toExtreme = (row: PriceRow) => ({
     ...toPriceFields(row),
-    interval_start: utcIso(row.startMs),
-    interval_start_local: localIso(row.startMs, timeZone),
+    ...toStartTimes(row.startMs, timeZone),
     minutes: roundMinutes(row.lengthSec / 60),
   });
   return {
@@ -427,14 +424,13 @@ export const getPricesTool = tool('usgrid_get_prices', {
     };
   },
 
-  format: ({ results, ...rest }) => {
-    const text = markdown();
-    for (const result of results) {
-      const name = escapeMarkdownInline(result.location?.name ?? result.requested);
-      text.h2(result.market_type ? `${name}, ${result.market_type}` : name);
-      renderFields(text, result);
-    }
-    renderFields(text, rest);
-    return [{ type: 'text', text: text.build() }];
-  },
+  format: ({ results, ...rest }) =>
+    renderSections(
+      results,
+      ({ location, market_type, requested }) => {
+        const name = escapeMarkdownInline(location?.name ?? requested);
+        return market_type ? `${name}, ${market_type}` : name;
+      },
+      rest,
+    ),
 });

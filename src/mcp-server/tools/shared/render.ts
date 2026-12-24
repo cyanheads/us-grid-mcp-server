@@ -4,7 +4,12 @@
  * @module mcp-server/tools/shared/render
  */
 
-import { escapeMarkdownInline, isRecord, type MarkdownBuilder } from '@cyanheads/mcp-ts-core/utils';
+import {
+  escapeMarkdownInline,
+  isRecord,
+  type MarkdownBuilder,
+  markdown,
+} from '@cyanheads/mcp-ts-core/utils';
 
 type Fields = Readonly<Record<string, unknown>>;
 
@@ -67,15 +72,50 @@ export function renderFields(text: MarkdownBuilder, fields: Fields): void {
       text.paragraph(`**${name}:** none`);
       continue;
     }
-    const rows = value.filter(isRecord).map((row) => flatten(row));
+    const records = value.filter(isRecord);
+    const rows = records.map((record) => flatten(record));
     if (rows.every((row) => row.every(([, cell]) => isPlain(cell)))) {
       text.paragraph(`**${name}** (${rows.length})`);
       renderTable(text, rows);
       continue;
     }
-    for (const [index, row] of value.filter(isRecord).entries()) {
-      text.paragraph(`**${name} ${index + 1} of ${rows.length}**`);
-      renderFields(text, row);
+    for (const [index, record] of records.entries()) {
+      text.paragraph(`**${name} ${index + 1} of ${records.length}**`);
+      renderFields(text, record);
     }
   }
 }
+
+/**
+ * The `content` of a result made of items: each under its heading, then the fields beside the items.
+ * `headingOf` returns Markdown, so it escapes what it quotes.
+ */
+export function renderSections<Item extends Fields>(
+  items: readonly Item[],
+  headingOf: (item: Item) => string,
+  rest: Fields,
+): { type: 'text'; text: string }[] {
+  const text = markdown();
+  for (const item of items) {
+    text.h2(headingOf(item));
+    renderFields(text, item);
+  }
+  renderFields(text, rest);
+  return [{ type: 'text', text: text.build() }];
+}
+
+/** `format` of a tool with one result for each region, headed by the region's name. */
+export const formatRegionResults = <
+  Item extends Fields & { region?: { name: string } | undefined; requested: string },
+>({
+  results,
+  ...rest
+}: {
+  [field: string]: unknown;
+  results: readonly Item[];
+}) =>
+  renderSections(
+    results,
+    ({ region, requested }) => escapeMarkdownInline(region?.name ?? requested),
+    rest,
+  );

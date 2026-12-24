@@ -14,10 +14,10 @@ import { describeFailures, type FailureReport } from './errors.js';
 import { type Outcome, type outcomeFields, seriesOutcome, toCandidates } from './schemas.js';
 import { retryAfter, sourcesOf, wordList } from './series-results.js';
 
-export type MatchedRegion = Matched & { region: RegionMatch; utilities?: readonly string[] };
+type MatchedRegion = Matched & { region: RegionMatch; utilities?: readonly string[] };
 
 /** Text that names no single region, as the result it becomes. */
-export type UnresolvedResult = z.infer<z.ZodObject<typeof outcomeFields>> & {
+type UnresolvedResult = z.infer<z.ZodObject<typeof outcomeFields>> & {
   outcome: Extract<Outcome, 'ambiguous' | 'not_found'>;
   requested: string;
 };
@@ -139,7 +139,7 @@ export interface RegionRead<Row extends Interval> extends RegionSeries<Row> {
   unresolved?: undefined;
 }
 
-export type ReadItem<Row extends Interval> =
+type ReadItem<Row extends Interval> =
   RegionRead<Row> | { requested: string; unresolved: UnresolvedResult };
 
 /** `readByRegion()` for every region the items name. */

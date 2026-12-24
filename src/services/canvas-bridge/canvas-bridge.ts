@@ -69,7 +69,7 @@ const SOURCE_COLUMNS = ['source', 'basis', 'revision'].map(text);
 const fuelColumn = (fuel: Fuel) => `${fuel}_mw` as const;
 
 /** Declared, not inferred: a column that is empty in the first rows would otherwise become text. */
-export const TABLE_COLUMNS: Readonly<Record<TableKind, readonly TableColumn[]>> = {
+const TABLE_COLUMNS: Readonly<Record<TableKind, readonly TableColumn[]>> = {
   prices: [
     ...['market', 'location_id', 'location_name', 'market_type'].map(text),
     ...TIME_COLUMNS,
@@ -303,8 +303,13 @@ function withoutFinalSemicolon(sql: string): string {
   return sql.slice(0, end);
 }
 
-/** A semicolon, or what can hold one that ends nothing: a string, a quoted name, a comment. */
-const SEMICOLON_OR_TEXT = /'(?:[^']|'')*'|"(?:[^"]|"")*"|--.*|\/\*[\s\S]*?\*\/|;/g;
+const COMMENT = /--.*|\/\*[\s\S]*?\*\//;
+/** A string, a quoted name, or a comment: a mark inside one means nothing to the statement. */
+const QUOTED = new RegExp(`'(?:[^']|'')*'|"(?:[^"]|"")*"|${COMMENT.source}`);
+/** Every `mark`, and every stretch that could hold one that doesn't count. */
+const outsideQuotes = (mark: RegExp): RegExp => new RegExp(`${QUOTED.source}|${mark.source}`, 'g');
+
+const SEMICOLON_OR_TEXT = outsideQuotes(/;/);
 
 /** Where the last semicolon that ends a statement is. */
 const finalSemicolon = (sql: string): number | undefined =>
@@ -321,7 +326,7 @@ const SHAPE_REASONS: ReadonlySet<unknown> = new Set([
 const reasonOf = (error: unknown): unknown =>
   error instanceof McpError ? error.data?.reason : undefined;
 
-const BRACKET_OR_TEXT = /'(?:[^']|'')*'|"(?:[^"]|"")*"|--.*|\/\*[\s\S]*?\*\/|[()]/g;
+const BRACKET_OR_TEXT = outsideQuotes(/[()]/);
 
 /**
  * Whether a bracket closes that the statement never opened. It would close the wrapper's, and make
@@ -345,7 +350,8 @@ const STATEMENT_WORDS: ReadonlySet<string> = new Set(
 /** The ones that start a read. */
 const READ_WORDS: ReadonlySet<string> = new Set(['FROM', 'SELECT', 'TABLE', 'VALUES', 'WITH']);
 
-const TEXT_OR_PARAMETER = /'(?:[^']|'')*'|"(?:[^"]|"")*"|--.*|\/\*[\s\S]*?\*\/|\?|\$\w+/g;
+const TEXT_OR_PARAMETER = outsideQuotes(/\?|\$\w+/);
+const COMMENTS = new RegExp(COMMENT.source, 'g');
 
 /**
  * The gate says "not a SELECT" of all it can't parse. This says what is wrong where that isn't it.
@@ -353,7 +359,7 @@ const TEXT_OR_PARAMETER = /'(?:[^']|'')*'|"(?:[^"]|"")*"|--.*|\/\*[\s\S]*?\*\/|\
  */
 function notSelectError(sql: string, options: ErrorOptions): McpError | undefined {
   const tokens = Array.from(sql.matchAll(TEXT_OR_PARAMETER), ([token]) => token);
-  const code = sql.replace(/--.*|\/\*[\s\S]*?\*\//g, ' ').trim();
+  const code = sql.replace(COMMENTS, ' ').trim();
   const invalid = (message: string, reason: string, hint: string, literals: string[] = []) =>
     validationError(message, { reason, recovery: { hint } }, { ...options, literals });
   if (/^[;\s]*$/.test(code)) {

@@ -25,7 +25,7 @@ import type {
   SourceRef,
   Span,
 } from '@/services/grid/types.js';
-import { unexpectedReply } from '@/services/net/fetch.js';
+import { lastModifiedMs, unexpectedReply } from '@/services/net/fetch.js';
 import { readCached, readUnits, UnitCache } from '@/services/net/unit-cache.js';
 import {
   API,
@@ -37,13 +37,12 @@ import {
   HOUR_SEC,
   MINUTE_MS,
   type MisoDeps,
-  notATime,
   numberIn,
   parseJson,
   referenceMs,
-  sourceOf,
   ZONE,
 } from './miso-api.js';
+import { notATime, sourceRef } from './reply.js';
 
 /**
  * How far into its interval 5-minute demand is labeled: 0 is the start, `FIVE_MIN_MS` the end.
@@ -183,7 +182,7 @@ export function createGrid({ budgets, pacers: { misoApi } }: MisoDeps) {
     };
     return readCached(call, loads, misoApi(link), unit, async (reply) => {
       const day = parseLoad(await parseJson(reply, TotalLoad, unit.report), unit.report);
-      return { ...day, source: sourceOf(unit, reply) };
+      return { ...day, source: sourceRef('MISO', unit, lastModifiedMs(reply)) };
     });
   };
 
@@ -205,7 +204,7 @@ export function createGrid({ budgets, pacers: { misoApi } }: MisoDeps) {
       if (!isToday && !rows.some((row) => row.startMs >= startMs)) {
         throw unexpectedReply(unit.report, 'the reply is for another day');
       }
-      return { rows, source: sourceOf(unit, reply) };
+      return { rows, source: sourceRef('MISO', unit, lastModifiedMs(reply)) };
     });
   };
 

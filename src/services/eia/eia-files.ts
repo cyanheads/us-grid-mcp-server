@@ -11,6 +11,7 @@ import type { CallScope, Fuel, SourceRef } from '@/services/grid/types.js';
 import { numberAt, readLines, splitCells, splitRow } from '@/services/net/csv.js';
 import {
   fetchFrom,
+  isHtml,
   lastModifiedMs,
   type ReadScope,
   type SourceRequest,
@@ -115,8 +116,12 @@ export function isFuelEstimated(region: RegionHours, fuel: Fuel, hour: number): 
 
 const US_TIME = /^(\d{1,2})\/(\d{1,2})\/(\d{4}) (\d{1,2}):(\d{2}):(\d{2}) ([AP])M$/;
 
-/** `07/01/2026 6:00:00 AM`, as the epoch milliseconds the same digits have in UTC. */
-function parseUsTime(text: string, report: string): number {
+/**
+ * `07/01/2026 6:00:00 AM`, as the epoch milliseconds the same digits have in UTC.
+ *
+ * @throws {McpError} `reason: 'unexpected_reply'` for text of another form.
+ */
+export function parseUsTime(text: string, report: string): number {
   const [, month, day, year, hour, minute, second, half] = US_TIME.exec(text) ?? [];
   if (half === undefined) throw unexpectedReply(report, `"${text.slice(0, 40)}" is not a time`);
   return Date.UTC(
@@ -322,7 +327,7 @@ export function createEiaFiles({ budgets, pacers }: EiaFilesDeps): EiaFiles {
     fetchFrom(pacers.eiaFiles, scope, request, async (reply) => {
       const { report, url } = request;
       // EIA answers 200 with a page for a file that doesn't exist.
-      if (isPage(reply)) return;
+      if (isHtml(reply)) return;
       const { body } = reply;
       if (!body) throw unexpectedReply(report, 'the file is empty');
       const { unknown, ...parsed } = await pacers.heavyParse.run(
@@ -391,8 +396,4 @@ export function createEiaFiles({ budgets, pacers }: EiaFilesDeps): EiaFiles {
       });
     },
   };
-}
-
-function isPage(reply: Response): boolean {
-  return reply.headers.get('content-type')?.toLowerCase().startsWith('text/html') ?? false;
 }

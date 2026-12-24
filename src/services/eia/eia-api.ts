@@ -6,7 +6,7 @@
 
 import { z } from '@cyanheads/mcp-ts-core';
 import { logger, withExtra } from '@cyanheads/mcp-ts-core/utils';
-import { fuelForLabel } from '@/services/grid/fuels.js';
+import { fuelForLabel, isFuel } from '@/services/grid/fuels.js';
 import type {
   CallScope,
   Fuel,
@@ -78,9 +78,9 @@ const replySchema = <Cell extends z.ZodType>(cell: Cell) =>
 
 /** One of the API's tables, and how its cells become the values of an hour. */
 interface Route<Cell extends z.infer<typeof cellSchema>> {
-  cell: z.ZodType<Cell>;
   facets(regions: readonly RegionRef[]): [name: string, value: string][];
   path: string;
+  reply: ReturnType<typeof replySchema<z.ZodType<Cell>>>;
   /** At least as many rows as the API can have for one hour of these regions. */
   rowsPerHour(regions: readonly RegionRef[]): number;
 }
@@ -90,7 +90,7 @@ const respondents = (regions: readonly RegionRef[]): [string, string][] =>
 
 const REGION_ROUTE: Route<z.infer<typeof regionSchema>> = {
   path: 'region-data',
-  cell: regionSchema,
+  reply: replySchema(regionSchema),
   facets: (regions) => [...respondents(regions), ['type', 'D'], ['type', 'DF'], ['type', 'TI']],
   rowsPerHour: (regions) => 3 * regions.length,
 };
@@ -103,7 +103,7 @@ const partsOf = (regions: readonly RegionRef[]) =>
 /** The two facets cross, so the reply can hold a part of another parent with the same code. */
 const SUB_REGION_ROUTE: Route<z.infer<typeof subRegionSchema>> = {
   path: 'region-sub-ba-data',
-  cell: subRegionSchema,
+  reply: replySchema(subRegionSchema),
   facets: (regions) => [
     ...Array.from(parentsOf(regions), (parent): [string, string] => ['parent', parent]),
     ...Array.from(partsOf(regions), (part): [string, string] => ['subba', part]),
@@ -113,7 +113,7 @@ const SUB_REGION_ROUTE: Route<z.infer<typeof subRegionSchema>> = {
 
 const FUEL_ROUTE: Route<z.infer<typeof fuelSchema>> = {
   path: 'fuel-type-data',
-  cell: fuelSchema,
+  reply: replySchema(fuelSchema),
   facets: respondents,
   // The files have 16 fuels. The rest is room for new ones.
   rowsPerHour: (regions) => 24 * regions.length,
@@ -135,7 +135,7 @@ function fuelNamed(name: string): Fuel | undefined {
   const known = API_FUEL_NAMES.get(name.trim().toLowerCase());
   if (known) return known;
   const meaning = fuelForLabel('EIA', name);
-  return meaning === 'imports' || meaning === 'counted_elsewhere' ? undefined : meaning;
+  return meaning && isFuel(meaning) ? meaning : undefined;
 }
 
 /** The API's hour label for an hour that ends at `ms`. */
@@ -146,7 +146,7 @@ export function createEiaApi(apiKey: string, upstream: Upstream): EiaApi {
 
   /** `undefined` when EIA refuses the key. */
   const readPage = async <Cell extends z.infer<typeof cellSchema>>(
-    { cell, facets, path }: Route<Cell>,
+    { facets, path, reply: schema }: Route<Cell>,
     regions: readonly RegionRef[],
     span: Span,
     call: CallScope,
@@ -187,7 +187,7 @@ export function createEiaApi(apiKey: string, upstream: Upstream): EiaApi {
         if (error instanceof SyntaxError) throw unexpectedReply(report, 'the reply is not JSON');
         throw error;
       });
-      const parsed = replySchema(cell).safeParse(body);
+      const parsed = schema.safeParse(body);
       if (!parsed.success) throw unexpectedReply(report, 'the reply has another shape');
       const { data, total } = parsed.data.response;
       if (total > data.length) {

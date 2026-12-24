@@ -10,7 +10,7 @@ import type { CallScope } from './types.js';
 export const CALL_BUDGET_MS = 45_000;
 
 /** Native rows one call may return over all its series, about 12 MB. */
-export const ROW_CEILING = 120_000;
+const ROW_CEILING = 120_000;
 
 /**
  * Starts the clock, so call it first in a handler. The whole row ceiling belongs to one series
