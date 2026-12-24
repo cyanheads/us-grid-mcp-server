@@ -40,6 +40,7 @@ import {
   startsIn,
   wholeDay,
 } from '../../helpers/nyiso.js';
+import { status } from '../../helpers/upstream.js';
 
 restoreClockAfterEach();
 
@@ -178,6 +179,23 @@ describe('demand', () => {
         ...datesFrom('2026-11-01', 18).map((date) => `${compact(date)}pal.csv`),
       ].toSorted(),
     );
+  });
+
+  it('has every day of a month but the one that fails', async () => {
+    const market = openNyiso(NOON, {
+      '20261201pal_csv.zip': archiveOf(['2026-12-15', '2026-12-16', '2026-12-18'], 'pal', loadDay),
+      '20261217pal.csv': status(503),
+      '20261219pal.csv': sent(loadDay('2026-12-19')),
+      '20261201isolf_csv.zip': archiveOf(datesFrom('2026-12-15', 4), 'isolf', forecastDay),
+    });
+    const window = range('2026-12-15T05:00Z', '2026-12-19T05:00Z');
+    const series = await readLoad(market, window, NEW_YORK_CITY);
+    // The 17th's file has the end of the 16th, and the 18th's the end of the 17th.
+    expect(gapsOf(series)).toEqual(['upstream_unavailable 2026-12-17T04:55Z..2026-12-18T04:55Z']);
+    expect(startsOf(rowsOf(series))).toEqual([
+      ...steps('2026-12-15T05:00Z', '2026-12-17T04:55Z', 5),
+      ...steps('2026-12-18T04:55Z', '2026-12-19T05:00Z', 5),
+    ]);
   });
 });
 

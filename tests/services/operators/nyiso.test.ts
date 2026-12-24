@@ -31,6 +31,7 @@ import {
   startsIn,
   wholeDay,
 } from '../../helpers/nyiso.js';
+import { status } from '../../helpers/upstream.js';
 
 restoreClockAfterEach();
 
@@ -182,6 +183,25 @@ describe('the file a window is read from', () => {
     ]);
     expect(gapsOf(series)).toEqual([]);
     expect(startsOf(rowsOf(series))).toEqual(steps(...window, 5));
+  });
+
+  it("keeps an archive's part of a day whose own file fails", async () => {
+    const part = realTimeFile(endsIn('2026-12-17T05:00Z', '2026-12-17T20:00Z', 5));
+    const market = openNyiso(NOON, {
+      '20261201realtime_zone_csv.zip': sentArchive([
+        archived('20261216realtime_zone.csv', realTimeDay('2026-12-16'), '2026-12-16 23:57:06'),
+        archived('20261217realtime_zone.csv', part, '2026-12-17 14:57:06'),
+        archived('20261218realtime_zone.csv', realTimeDay('2026-12-18'), '2026-12-18 23:57:06'),
+        archived('20261219realtime_zone.csv', realTimeDay('2026-12-19'), '2026-12-19 23:57:06'),
+      ]),
+      '20261217realtime_zone.csv': status(503),
+    });
+    const series = await readPrices(market, range('2026-12-16T05:00Z', '2026-12-20T05:00Z'));
+    expect(gapsOf(series)).toEqual(['upstream_unavailable 2026-12-17T20:00Z..2026-12-18T05:00Z']);
+    expect(startsOf(rowsOf(series))).toEqual([
+      ...steps('2026-12-16T05:00Z', '2026-12-17T20:00Z', 5),
+      ...steps('2026-12-18T05:00Z', '2026-12-20T05:00Z', 5),
+    ]);
   });
 
   it('is the day-ahead file of the date, tomorrow included', async () => {

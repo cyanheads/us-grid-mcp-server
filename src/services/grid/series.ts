@@ -107,7 +107,7 @@ export function currentInterval(lengthMs: number): Span {
   return { startMs, endMs: startMs + lengthMs };
 }
 
-/** Part of a window and what was read for it. With neither rows nor a reason, it is a hole. */
+/** Part of a window and what was read for it. `why` is for its holes, else the horizon explains them. */
 export interface Piece<Row> extends Span {
   rows?: readonly Row[];
   source?: SourceRef;
@@ -148,12 +148,9 @@ export function toSeries<Row extends Interval>(
       addGap(gaps, { startMs, endMs: window.endMs }, why);
       break;
     }
-    if (why) {
-      addGap(gaps, span, why);
-      continue;
-    }
     const found = inside(piece.rows ?? [], span);
-    explain(gaps, found, span, horizon);
+    if (why) for (const hole of holesIn(found, span)) addGap(gaps, hole, why);
+    else explain(gaps, found, span, horizon);
     if (found.length === 0) continue;
     rows.push(...found);
     if (!source) continue;

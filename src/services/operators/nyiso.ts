@@ -460,6 +460,12 @@ interface DayFile {
 type PriceTable = Pick<DayFile, 'source' | 'table'>;
 type DayFiles = ReadonlyMap<string, DayFile>;
 
+/** Days of one report by date. A day the source failed on leaves the others as they are. */
+interface DaysRead {
+  failed: Map<string, FailedRead>;
+  files: Map<string, DayFile>;
+}
+
 /** One of NYISO's reports: a file a day, and an archive a month. */
 interface FileSet {
   cache: UnitCache<DayFiles>;
@@ -635,41 +641,68 @@ function createFiles({ budgets, pacers: { nyiso } }: NyisoDeps) {
     call: CallScope,
     set: FileSet,
     dates: readonly string[],
-  ): Promise<[string, DayFile | undefined][]> => {
+  ): Promise<DaysRead> => {
     const [first] = dates;
-    if (first === undefined) return [];
-    if (dates.length >= ARCHIVE_DAYS) {
-      const archive = await readArchive(call, set, monthOf(first));
-      return Promise.all(
-        dates.map(async (date): Promise<[string, DayFile | undefined]> => {
-          const copy = archive.get(date);
-          if (copy && !copy.isEarly) return [date, copy];
-          return [date, (await readSingle(call, set, date)) ?? copy];
-        }),
-      );
-    }
-    return Promise.all(
-      dates.map(async (date): Promise<[string, DayFile | undefined]> => {
-        const single = await readSingle(call, set, date);
-        if (single || !isClosed(date)) return [date, single];
-        return [date, (await readArchive(call, set, monthOf(date))).get(date)];
+    const archive =
+      first !== undefined && dates.length >= ARCHIVE_DAYS
+        ? await readArchive(call, set, monthOf(first))
+        : undefined;
+    const read: DaysRead = { failed: new Map(), files: new Map() };
+    const readDay = async (date: string): Promise<DayFile | undefined> => {
+      const single = await readSingle(call, set, date);
+      if (single || archive || !isClosed(date)) return single;
+      return (await readArchive(call, set, monthOf(date))).get(date);
+    };
+    await Promise.all(
+      dates.map(async (date) => {
+        const copy = archive?.get(date);
+        if (copy) read.files.set(date, copy);
+        if (copy && !copy.isEarly) return;
+        try {
+          const file = await readDay(date);
+          if (file) read.files.set(date, file);
+        } catch (error) {
+          read.failed.set(date, sourceFailure(error, call));
+        }
       }),
     );
+    return read;
   };
 
+  /** @throws The caller's cancellation, and the end of the call's time. */
   const readDates = async (
     call: CallScope,
     set: FileSet,
     dates: readonly string[],
-  ): Promise<DayFiles> => {
-    const groups = await Promise.all(groupDates(dates).map((group) => readGroup(call, set, group)));
-    return new Map(groups.flat().flatMap(([date, file]) => (file ? [[date, file] as const] : [])));
+  ): Promise<DaysRead> => {
+    const groups = await Promise.all(
+      groupDates(dates).map((group) =>
+        readGroup(call, set, group).catch((error: unknown): DaysRead => {
+          const failed = sourceFailure(error, call);
+          return { failed: new Map(group.map((date) => [date, failed])), files: new Map() };
+        }),
+      ),
+    );
+    return {
+      failed: new Map(groups.flatMap(({ failed }) => [...failed])),
+      files: new Map(groups.flatMap(({ files }) => [...files])),
+    };
   };
 
   return { readDates, sets };
 }
 
 type Files = ReturnType<typeof createFiles>;
+
+/**
+ * Why the source has nothing for a day. Running out of time is thrown again: it ends the whole read,
+ * so that its gap reaches the end of the window.
+ */
+function sourceFailure(error: unknown, call: CallScope): FailedRead {
+  const failed = failedRead(error, call);
+  if (failed.reason === 'time_budget') throw error;
+  return failed;
+}
 
 function sourceOf({ report, url }: SourceRequest, reply: Response): SourceRef {
   const publishedAtMs = lastModifiedMs(reply);
@@ -780,9 +813,11 @@ async function readDaysOf(
     return dates.map((date): Day => {
       const day = { span: cut(dayBounds(date, ZONE), span) };
       if (!result?.ok) return { ...day, ...(result && { why: result.failed }) };
-      const file = result.value.get(date);
+      const { failed, files } = result.value;
+      const file = files.get(date);
       settledMs = Math.max(settledMs, file?.settledMs ?? 0);
-      return { ...day, file };
+      const why = failed.get(date);
+      return { ...day, file, ...(why && { why }) };
     });
   });
   return { days, settledMs };
@@ -854,8 +889,8 @@ async function readGeneration(
 
 /** What was read for some dates of load. Either part can fail alone. */
 interface LoadReads {
-  demand: { failed?: FailedRead; files: DayFiles };
-  forecast: { failed?: FailedRead; files: DayFiles };
+  demand: DaysRead;
+  forecast: DaysRead;
 }
 
 /** One date of load: demand every 5 minutes, then the hours to come, both with their forecasts. */
@@ -867,10 +902,13 @@ function loadBlocks(
 ): { ahead: Block<LoadRow>; measured: Block<LoadRow> } {
   const today = localDate(nowMs, ZONE);
   const day = dayBounds(date, ZONE);
+  const nextDate = addDays(date, 1);
   const dayAhead = forecast.files.get(date);
   // Up to today nothing newer covers the day, so its own file is the latest forecast too.
-  const latest =
-    date <= today ? dayAhead : (forecast.files.get(addDays(today, 1)) ?? forecast.files.get(today));
+  const latestDates = date <= today ? [date] : [addDays(today, 1), today];
+  const [latest] = latestDates.flatMap((name) => forecast.files.get(name) ?? []);
+  const [noForecast] = latestDates.flatMap((name) => forecast.failed.get(name) ?? []);
+  const noDemand = demand.failed.get(date) ?? demand.failed.get(nextDate);
   const forecastSources = latest ? [{ ...latest.source, supplies: 'forecast' }] : [];
   const dayAheadAt = forecastOf(dayAhead?.table, zone);
   const latestAt = forecastOf(latest?.table, zone);
@@ -887,7 +925,7 @@ function loadBlocks(
   const rows: LoadRow[] = [];
   const sources: SourceRef[] = [];
   // The day's last interval is the first row of the next day's file.
-  for (const file of [demand.files.get(date), demand.files.get(addDays(date, 1))]) {
+  for (const file of [demand.files.get(date), demand.files.get(nextDate)]) {
     const found = file
       ? demandOf(file.table, zone).filter(
           ({ startMs }) => startMs >= day.startMs && startMs < day.endMs,
@@ -908,14 +946,14 @@ function loadBlocks(
       lengthSec: FIVE_MIN_SEC,
       rows,
       sources: [...sources, ...forecastSources],
-      ...(demand.failed && { why: demand.failed }),
+      ...(noDemand && { why: noDemand }),
     },
     ahead: {
       ...toCome,
       lengthSec: HOUR_SEC,
       rows: hoursIn(toCome).map(withForecasts).filter(hasForecast),
       sources: forecastSources,
-      ...(forecast.failed && { why: forecast.failed }),
+      ...(noForecast && { why: noForecast }),
     },
   };
 }
@@ -934,25 +972,12 @@ async function readLoad(
   const { endMs } = dayBounds(addDays(tomorrow, FORECAST_DAYS_AHEAD), ZONE);
   const { read, rest } = readable(window, { startMs: historyMs, endMs }, FIVE_MIN_MS, call);
 
-  const attempt = async (
-    set: FileSet,
-    dates: ReadonlySet<string>,
-    lastDate: string,
-  ): Promise<LoadReads['demand']> => {
-    try {
-      return {
-        files: await readDates(
-          call,
-          set,
-          [...dates].filter((date) => date <= lastDate),
-        ),
-      };
-    } catch (error) {
-      const failed = failedRead(error, call);
-      if (failed.reason === 'time_budget') throw error;
-      return { failed, files: new Map() };
-    }
-  };
+  const readUpTo = (lastDate: string, set: FileSet, wanted: readonly string[]) =>
+    readDates(
+      call,
+      set,
+      [...new Set(wanted)].filter((date) => date <= lastDate),
+    );
 
   const dates = localDates(read, ZONE);
   const ahead = dates.filter((date) => date > today);
@@ -962,8 +987,8 @@ async function readLoad(
     const nextDates = group.map((date) => addDays(date, 1));
     const forecastDates = group.flatMap((date) => (date > today ? [today, tomorrow] : [date]));
     const [demand, forecast] = await Promise.all([
-      attempt(sets.load, new Set([...group, ...nextDates]), today),
-      attempt(sets.forecast, new Set(forecastDates), tomorrow),
+      readUpTo(today, sets.load, [...group, ...nextDates]),
+      readUpTo(tomorrow, sets.forecast, forecastDates),
     ]);
     return { demand, forecast };
   });
