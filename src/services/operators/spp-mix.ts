@@ -14,7 +14,7 @@ import {
   wallTime,
   wallToUtc,
 } from '@/services/grid/clock.js';
-import { fuelForLabel } from '@/services/grid/fuels.js';
+import { fuelForLabel, isFuel } from '@/services/grid/fuels.js';
 import { cut } from '@/services/grid/series.js';
 import type {
   CallScope,
@@ -124,7 +124,7 @@ function readMixHeader(cells: readonly string[], report: string, call: CallScope
       name,
     );
     const meaning = fuelForLabel('SPP', fuelName);
-    const fuel = meaning === 'imports' || meaning === 'counted_elsewhere' ? undefined : meaning;
+    const fuel = meaning && isFuel(meaning) ? meaning : undefined;
     if (!fuel) unrecognized.push(name);
     return [{ column, fuel: fuel ?? ('unknown' as const) }];
   });

@@ -49,7 +49,10 @@ import { notATime, sourceRef } from './reply.js';
  * Read as ends, the labels agree with MISO's hourly actual load.
  */
 const LOAD_LABEL_OFFSET_MS = FIVE_MIN_MS;
-/** The same for the fuel mix. The mix labeled T moves with the demand labeled T + 5 minutes. */
+/**
+ * The same for the fuel mix. The mix labeled T moves with the demand labeled T + 5 minutes, and read
+ * as starts, the labels are closer to MISO's hourly fuel report than as ends.
+ */
 const FUEL_LABEL_OFFSET_MS = 0;
 
 const TotalLoad = z.object({

@@ -7,7 +7,7 @@
 import { internalError } from '@cyanheads/mcp-ts-core/errors';
 import type { OperatorRegistry } from '@/services/operators/registry.js';
 import { addDays, dayBounds, localDate, localDates } from './clock.js';
-import { cut, endOf, hourOf, isStop } from './series.js';
+import { cut, endOf, hourOf, isStop, mergeSources } from './series.js';
 import type {
   CallScope,
   EiaService,
@@ -132,13 +132,10 @@ function joinLike<Row extends Interval>(segments: readonly Segment<Row>[]): Segm
       joined.push(segment);
       continue;
     }
-    const byReport = new Map(
-      [...last.sources, ...segment.sources].map((ref) => [`${ref.url} ${ref.supplies ?? ''}`, ref]),
-    );
     joined[joined.length - 1] = {
       ...last,
       rows: [...last.rows, ...segment.rows],
-      sources: [...byReport.values()],
+      sources: mergeSources(last.sources, segment.sources),
       span: { startMs: last.span.startMs, endMs: segment.span.endMs },
     };
   }

@@ -26,6 +26,7 @@ import {
   toPriceFields,
   withoutPrice,
 } from '@/mcp-server/tools/shared/prices.js';
+import { foundFor } from '@/mcp-server/tools/shared/regions.js';
 import { renderSections } from '@/mcp-server/tools/shared/render.js';
 import {
   checkWindow,
@@ -507,8 +508,8 @@ async function readContext(
     planner.load([region], window, 'auto', call),
     planner.generation([region], window, 'auto', call),
   ]);
-  const load = loads.get(region.key) ?? { gaps: [], segments: [] };
-  const generation = mixes.get(region.key) ?? { gaps: [], segments: [] };
+  const load = foundFor(loads, region.key);
+  const generation = foundFor(mixes, region.key);
   const guide = (asked: 'demand' | 'generation', series: Series<Interval>) =>
     // Every gap from the planner names its source, so this one is never quoted.
     seriesGuidance({ asked, gapsIn: 'none', id: region.key, series, source: 'EIA' });

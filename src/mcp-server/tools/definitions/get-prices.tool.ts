@@ -27,6 +27,7 @@ import {
   toPriceFields,
   withoutPrice,
 } from '@/mcp-server/tools/shared/prices.js';
+import { foundFor } from '@/mcp-server/tools/shared/regions.js';
 import { renderSections } from '@/mcp-server/tools/shared/render.js';
 import {
   checkWindow,
@@ -214,7 +215,7 @@ async function readPrices(
       const ids = places.map(({ point }) => point.id);
       const found = await operator.prices(ids, type, window, scope);
       return places.map((place): [string, PriceRead] => {
-        const { gaps, segments } = found.get(place.point.id) ?? { gaps: [], segments: [] };
+        const { gaps, segments } = foundFor(found, place.point.id);
         const series = { segments, gaps: gaps.map((gap) => ({ ...gap, source: operator.id })) };
         const isOpen = type === 'day_ahead' && input.end === undefined;
         return [readKey(place, type), windowOf(series, window, isOpen)];

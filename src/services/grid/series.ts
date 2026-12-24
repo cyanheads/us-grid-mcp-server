@@ -214,7 +214,10 @@ export interface Block<Row> extends Omit<Piece<Row>, 'source'> {
 }
 
 /** Adds sources to a list, each report once and as old as its oldest read. */
-function mergeSources(known: readonly SourceRef[], added: readonly SourceRef[]): SourceRef[] {
+export function mergeSources(
+  known: readonly SourceRef[],
+  added: readonly SourceRef[],
+): SourceRef[] {
   const merged = new Map<string, SourceRef>();
   for (const source of [...known, ...added]) {
     const key = `${source.url} ${source.supplies ?? ''}`;
