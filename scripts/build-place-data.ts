@@ -26,6 +26,7 @@
 
 import { readFileSync, writeFileSync } from 'node:fs';
 import process from 'node:process';
+import { setTimeout } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { createMockContext } from '@cyanheads/mcp-ts-core/testing';
@@ -786,8 +787,40 @@ async function checkPrices(): Promise<void> {
     { disabledMarkets: new Set(), pjmApiKey: process.env.PJM_API_KEY },
     { budgets: createOperatorBudgets(), pacers },
   );
-  const endMs = Math.floor(Date.now() / DAY_MS) * DAY_MS;
+  // A week back, every operator has posted its final files.
+  const endMs = Math.floor(Date.now() / DAY_MS) * DAY_MS - 7 * DAY_MS;
   const window = { kind: 'range', startMs: endMs - 60 * MINUTE_MS, endMs } as const;
+
+  /** The points without a price, each with the reason. Goes on where a call runs out of time. */
+  const withoutPrice = async (
+    operator: OperatorModule,
+    ids: readonly string[],
+    type: MarketType,
+  ) => {
+    const missing = new Map<string, string>();
+    for (let left = ids; left.length > 0; ) {
+      const call = createCallScope(createMockContext());
+      const found = await operator.prices(left, type, window, call);
+      const unread: string[] = [];
+      let waitSec = 0;
+      for (const id of left) {
+        const { gaps = [], segments = [] } = found.get(id) ?? {};
+        if (segments.some((segment) => segment.rows.length > 0)) continue;
+        const cut = gaps.find(({ reason }) => reason === 'time_budget');
+        if (cut) unread.push(id);
+        else missing.set(id, gaps.map(({ reason }) => reason).join(', '));
+        waitSec = Math.max(waitSec, cut?.retryAfterSec ?? 0);
+      }
+      if (unread.length === left.length && waitSec === 0) {
+        for (const id of unread) missing.set(id, 'time_budget');
+        break;
+      }
+      if (waitSec > 0) await setTimeout(waitSec * 1000);
+      left = unread;
+    }
+    return missing;
+  };
+
   const byMarket = Map.groupBy<OperatorId, LocationRecord>(TRADING_POINTS, (point) => point.market);
   for (const [market, points] of byMarket) {
     const operator = operators.get(market);
@@ -796,12 +829,9 @@ async function checkPrices(): Promise<void> {
       continue;
     }
     for (const type of ['real_time', 'day_ahead'] satisfies MarketType[]) {
-      for (const point of points.filter((candidate) => candidate.marketTypes.includes(type))) {
-        const call = createCallScope(createMockContext());
-        const series = (await operator.prices([point.id], type, window, call)).get(point.id);
-        if (!series?.segments.some((segment) => segment.rows.length > 0)) {
-          problems.push(`trading-points.data.ts ${market}:${point.id}: no ${type} price`);
-        }
+      const ids = points.flatMap(({ id, marketTypes }) => (marketTypes.includes(type) ? [id] : []));
+      for (const [id, why] of await withoutPrice(operator, ids, type)) {
+        problems.push(`trading-points.data.ts ${market}:${id}: no ${type} price (${why})`);
       }
     }
     console.log(`Prices: ${market} checked.`);

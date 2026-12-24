@@ -8,7 +8,7 @@ import { config } from '@cyanheads/mcp-ts-core/config';
 import { logger, withExtra } from '@cyanheads/mcp-ts-core/utils';
 import { FUELS } from '@/services/grid/fuels.js';
 import type { CallScope, Fuel, SourceRef } from '@/services/grid/types.js';
-import { numberAt, readLines, splitCells } from '@/services/net/csv.js';
+import { numberAt, readLines, splitCells, splitRow } from '@/services/net/csv.js';
 import {
   fetchFrom,
   lastModifiedMs,
@@ -238,15 +238,17 @@ async function parseFile(
   // The last local day ends up to 8 hours later in UTC.
   const hours = (halfYearStart(half + 1) - baseMs) / HOUR_MS + 8;
   const builders = new Map<string, RegionBuilder>();
+  let header: string[] | undefined;
   let columns: FileColumns | undefined;
   await readLines(body, (line) => {
-    if (!columns) {
-      columns = readFileHeader(splitCells(line), kind, report);
+    if (!header || !columns) {
+      header = splitCells(line);
+      columns = readFileHeader(header, kind, report);
       return;
     }
     // The authority comes first in both files. Most rows of an older file end here.
     if (keep && columns.authority === 0 && !keep.has(line.slice(0, line.indexOf(',')))) return;
-    const cells = splitCells(line);
+    const cells = splitRow(line, header, report);
     const authority = cells[columns.authority] ?? '';
     if (keep && !keep.has(authority)) return;
     const hour = (parseUsTime(cells[columns.utcEnd] ?? '', report) - baseMs) / HOUR_MS - 1;
