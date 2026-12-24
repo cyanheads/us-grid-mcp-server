@@ -297,7 +297,7 @@ describe('the status', () => {
       asOfMs: utc('2026-12-20T05:00Z'),
       source: {
         source: 'NYISO',
-        url: `http://mis.nyiso.com/public/csv/RealTimeEvents/${TODAY}`,
+        url: `https://mis.nyiso.com/public/csv/RealTimeEvents/${TODAY}`,
         publishedAtMs: utc('2026-12-20T05:00:08Z'),
       },
     });

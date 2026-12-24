@@ -55,7 +55,7 @@ describe('the file a window is read from', () => {
       ),
     });
     const { gaps, segments } = await readPrices(market, LATEST);
-    const url = 'http://mis.nyiso.com/public/realtime/realtime_zone_lbmp.csv';
+    const url = 'https://mis.nyiso.com/public/realtime/realtime_zone_lbmp.csv';
     expect(market.asked().map(String)).toEqual([url]);
     expect(gaps).toEqual([]);
     // Labeled 12/24/2026 00:00:00: 15.25, with losses of -1.06 and congestion of -2.15.
@@ -93,7 +93,7 @@ describe('the file a window is read from', () => {
     });
     const series = await readPrices(market, range(start, NOON));
     expect(market.asked().map(String)).toEqual([
-      'http://mis.nyiso.com/public/csv/realtime/20261220realtime_zone.csv',
+      'https://mis.nyiso.com/public/csv/realtime/20261220realtime_zone.csv',
     ]);
     expect(gapsOf(series)).toEqual([]);
     expect(startsOf(rowsOf(series))).toEqual(steps(start, NOON, 5));
@@ -129,8 +129,8 @@ describe('the file a window is read from', () => {
     });
     const series = await readPrices(market, wholeDay('2026-06-15'));
     expect(market.asked().map(String)).toEqual([
-      'http://mis.nyiso.com/public/csv/realtime/20260615realtime_zone.csv',
-      'http://mis.nyiso.com/public/csv/realtime/20260601realtime_zone_csv.zip',
+      'https://mis.nyiso.com/public/csv/realtime/20260615realtime_zone.csv',
+      'https://mis.nyiso.com/public/csv/realtime/20260601realtime_zone_csv.zip',
     ]);
     expect(gapsOf(series)).toEqual([]);
     expect(startsOf(rowsOf(series))).toEqual(steps('2026-06-15T04:00Z', '2026-06-16T04:00Z', 5));
@@ -211,7 +211,7 @@ describe('the file a window is read from', () => {
     });
     const latest = await readPrices(market, LATEST, { type: 'day_ahead' });
     expect(market.asked().map(String)).toEqual([
-      'http://mis.nyiso.com/public/csv/damlbmp/20261220damlbmp_zone.csv',
+      'https://mis.nyiso.com/public/csv/damlbmp/20261220damlbmp_zone.csv',
     ]);
     expect(rowsOf(latest)).toMatchObject([
       { startMs: utc(NOON), lengthSec: 3600, price: stamp(utc(NOON)) },

@@ -77,7 +77,7 @@ describe('demand', () => {
     expect(row?.demandMw).toBeCloseTo(16_134.6105, 4);
     expect(series.segments).toMatchObject([{ basis: 'telemetry', nativeLengthSec: 300 }]);
     expect(market.asked().map(String)).toContain(
-      'http://mis.nyiso.com/public/csv/pal/20261223pal.csv',
+      'https://mis.nyiso.com/public/csv/pal/20261223pal.csv',
     );
   });
 
@@ -231,7 +231,7 @@ describe('forecasts', () => {
         expect(new Set(inHour.map((row) => row.latestForecastMw))).toEqual(new Set([mw]));
       }
       expect(market.asked().map(String)).toContain(
-        `http://mis.nyiso.com/public/csv/isolf/${compact(date)}isolf.csv`,
+        `https://mis.nyiso.com/public/csv/isolf/${compact(date)}isolf.csv`,
       );
     },
   );
@@ -372,7 +372,7 @@ describe('generation', () => {
     expect(gapsOf(series)).toEqual(['missing_upstream 2026-12-23T05:10Z..2026-12-24T04:50Z']);
     expect(series.segments).toMatchObject([{ basis: 'telemetry' }]);
     expect(market.asked().map(String)).toEqual([
-      'http://mis.nyiso.com/public/csv/rtfuelmix/20261223rtfuelmix.csv',
+      'https://mis.nyiso.com/public/csv/rtfuelmix/20261223rtfuelmix.csv',
     ]);
   });
 

@@ -74,7 +74,7 @@ export interface NyisoDeps {
 }
 
 const ZONE = 'America/New_York';
-const SITE = 'http://mis.nyiso.com/public/';
+const SITE = 'https://mis.nyiso.com/public/';
 /** The whole system, by its EIA code. */
 const AUTHORITY = 'NYIS';
 
