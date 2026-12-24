@@ -55,6 +55,25 @@ describe('a server without settings', BOOT, () => {
 
     expect(await server.close()).toMatchObject({ code: 0, strayLines: [] });
   });
+
+  it('serves its skill whole, from any folder, and the skill names tools that are there', async () => {
+    const server = startServer();
+    await server.initialize();
+    const uri = 'skill://us-grid-guide/SKILL.md';
+    const { resources } = await server.request('resources/list');
+    expect(resources).toEqual([expect.objectContaining({ uri })]);
+
+    const skill = readFileSync(
+      new URL('../../skills/us-grid-guide/SKILL.md', import.meta.url),
+      'utf8',
+    );
+    const { contents } = await server.request('resources/read', { uri });
+    expect(contents).toEqual([expect.objectContaining({ text: skill, uri })]);
+    // `usgrid_*` in its description stands for all of them.
+    const named = new Set(skill.match(/usgrid_\w+/g));
+    expect(named.size).toBeGreaterThan(2);
+    expect(TOOLS).toEqual(expect.arrayContaining([...named]));
+  });
 });
 
 describe('USGRID_DATAFRAME_DROP_ENABLED', BOOT, () => {

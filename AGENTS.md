@@ -13,7 +13,7 @@
 
 ## This server
 
-US wholesale electricity prices, demand, forecasts, and generation by fuel, from seven grid operators and the EIA. Tools only: no resources, prompts, or published skill. `docs/design.md` holds the contract.
+US wholesale electricity prices, demand, forecasts, and generation by fuel, from seven grid operators and the EIA. Tools and one published skill, `skills/us-grid-guide/`, served as a resource; no prompts. `docs/design.md` holds the contract.
 
 - **One module per operator** (`src/services/operators/`), each behind the `OperatorModule` interface in `src/services/grid/types.ts`. `registry.ts` leaves out operators named in `USGRID_DISABLED_MARKETS`, and PJM without a key. Nothing outside `operators/` and `eia/` sees an upstream field name.
 - **EIA's files before its API.** The half-year files need no key. `EIA_API_KEY` only adds the hours after they end.
@@ -45,6 +45,7 @@ Abridged from `src/mcp-server/tools/definitions/dataframe-drop.tool.ts`:
 ```ts
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
 import { getCanvasBridge } from '@/services/canvas-bridge/canvas-bridge.js';
 
 const definition = tool('usgrid_dataframe_drop', {
@@ -75,7 +76,7 @@ const definition = tool('usgrid_dataframe_drop', {
 
   // format() populates content[] — the markdown twin of structuredContent.
   // Different clients read different surfaces; both must carry the same data.
-  format: ({ dropped, name }) => [{ type: 'text', text: `**${name}:** ${dropped ? 'dropped' : 'not dropped'}` }],
+  format: ({ dropped, name }) => [{ type: 'text', text: `**${escapeMarkdownInline(name)}:** ${dropped ? 'dropped' : 'not dropped'}` }],
 });
 ```
 
@@ -91,7 +92,7 @@ For env booleans use `z.stringbool()`, never `z.coerce.boolean()` — `Boolean("
 
 ### Entry point
 
-`src/index.ts` sets `CANVAS_PROVIDER_TYPE` to `duckdb` when unset and `TZ` to UTC, then calls `createApp()` with `sessionMode: 'stateless'`, `instructions`, and `usageReporting`. `setup()` builds the grid service and canvas bridge; `teardown()` disposes the pacers.
+`src/index.ts` sets `CANVAS_PROVIDER_TYPE` to `duckdb` when unset and `TZ` to UTC, then calls `createApp()` with `sessionMode: 'stateless'`, `instructions`, `skills: 'skills'`, and `usageReporting`. `setup()` builds the grid service and canvas bridge; `teardown()` disposes the pacers.
 
 ---
 
@@ -133,10 +134,11 @@ src/
   services/
     canvas-bridge/          # Staged tables and the limits on caller SQL
     eia/                    # EIA half-year files and API v2
-    grid/                   # Shared types, clocks, intervals, fuels, source planner, spikes
+    grid/                   # Shared types, clocks, intervals, daily prices, fuels, source planner, spikes
     net/                    # Fetch, pacers, cache, zip, CSV, and workbook readers
     operators/              # One module per grid operator, and the registry
     places/                 # Name resolution, node index, bundled tables in data/
+skills/                     # The published skill, for agents that use the server
 scripts/
   build-place-data.ts       # Writes and checks the place tables
 tests/                      # Mirrors src/, with fixtures, helpers, and smoke tests
@@ -164,7 +166,7 @@ Two skill trees can live at the project root, written for different readers:
 | Tree | For | Written by |
 |:-----|:----|:-----------|
 | `framework-skills/` | The agent developing this server — framework skills (`metadata.audience: external`) plus any development-time skills of the server's own | `init` and the `maintenance` sync (framework skills); you (your own) |
-| `skills/` | The agents that install the server and call its tools | You, deliberately, with the `add-skill` skill. This server ships none |
+| `skills/` | The agents that install the server and call its tools | You, deliberately, with the `add-skill` skill. This server ships `us-grid-guide` |
 
 Development skills are modular instructions. Read them directly when a task matches — e.g., `framework-skills/add-tool/SKILL.md` when adding a tool. `bun run list-skills` prints the full registry. Their directory is deliberately not `skills/`: Claude Code and Codex auto-load a plugin's root `skills/`, so a server that ships `.claude-plugin/` or `.codex-plugin/` would hand them to every agent that installs it.
 
@@ -242,6 +244,7 @@ When you complete a skill's checklist, check the boxes and add a completion time
 | `bun run changelog:build` | Regenerate `CHANGELOG.md` from `changelog/*.md` |
 | `bun run changelog:check` | Verify `CHANGELOG.md` is in sync (used by devcheck) |
 | `bun run bundle` | Build, pack, and clean a `.mcpb` for one-click Claude Desktop install |
+| `bun run release:github` | Create the GitHub Release from an annotated tag, with the `.mcpb` bundle attached |
 | `bun run scripts/build-place-data.ts --check` | Compare the bundled place tables with their sources (network) |
 
 **CI is one file.** `.github/workflows/codeql.yml` is the only GitHub Actions workflow: CodeQL is GitHub-owned end to end, and the file runs only while the repo's CodeQL *default setup* is turned off. Verification — `devcheck`, tests, the release gates — runs locally; don't add a workflow that re-runs it.
