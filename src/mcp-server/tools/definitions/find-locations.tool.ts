@@ -60,7 +60,9 @@ const matchOutput = z
     region: regionOutput
       .omit({ matched_name: true, matched_on: true, utilities: true })
       .optional()
-      .describe('The grid region it is in.'),
+      .describe(
+        'The grid region it is in. Absent for a CAISO or SPP node, since their lists also cover neighboring regions and do not say which.',
+      ),
     utilities: regionOutput.shape.utilities,
     data_year: z
       .number()

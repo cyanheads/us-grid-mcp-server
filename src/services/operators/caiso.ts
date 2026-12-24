@@ -286,6 +286,8 @@ const PRICE_COLUMNS = { start: 'INTERVALSTARTTIME_GMT', node: 'NODE', component:
 /** Collects the rows of a price reply, one per component and in no fixed order, into days. */
 class PriceDays {
   #columns: Record<keyof typeof PRICE_COLUMNS | 'value', number> | undefined;
+  #hasOtherDays = false;
+  #hasPrices = false;
   readonly #days: { points: Map<string, PointDay>; span: Span }[];
   readonly #lengthMs: number;
   readonly #report: string;
@@ -321,6 +323,7 @@ class PriceDays {
     if (!place || !point) return;
     point[component] ??= new Float64Array(place.slots).fill(Number.NaN);
     point[component][place.slot] = value;
+    this.#hasPrices = true;
   };
 
   #placeOf(time: string) {
@@ -328,8 +331,11 @@ class PriceDays {
     if (!place) {
       const ms = utcTime(time, this.#report);
       const day = this.#days.find(({ span }) => ms >= span.startMs && ms < span.endMs);
-      // The interval after the last one asked for.
-      if (!day) return;
+      if (!day) {
+        // A reply can end with the interval after the last one asked for.
+        if (!this.#days.some(({ span }) => ms === span.endMs)) this.#hasOtherDays = true;
+        return;
+      }
       const slots = (day.span.endMs - day.span.startMs) / this.#lengthMs;
       const slot = (ms - day.span.startMs) / this.#lengthMs;
       if (!Number.isInteger(slot)) {
@@ -341,7 +347,11 @@ class PriceDays {
     return place;
   }
 
+  /** @throws {McpError} `reason: 'unexpected_reply'` when every price was for some other day. */
   build(): PriceDay[] {
+    if (this.#hasOtherDays && !this.#hasPrices) {
+      throw unexpectedReply(this.#report, 'the prices are for another day');
+    }
     const retrievedAtMs = Date.now();
     return this.#days.map(({ points }) => ({ points, retrievedAtMs }));
   }
@@ -441,18 +451,27 @@ class ForecastHours {
   }
 }
 
-const LOCATIONS: OasisReport = {
-  query: 'queryname=ATL_APNODE&version=1&APnode_type=ALL',
-  report: 'Aggregated pricing nodes (ATL_APNODE)',
-};
+const NODE_COLUMNS = { name: 'DESCRIPTION', from: 'EFF_START_DT_GMT', to: 'EFF_END_DT_GMT' };
 
-const LOCATION_COLUMNS = {
-  id: 'APNODE_ID',
-  type: 'APNODE_TYPE',
-  name: 'DESCRIPTION',
-  from: 'EFF_START_DT_GMT',
-  to: 'EFF_END_DT_GMT',
-};
+/** Hubs, zones, and other groups of nodes are in one report, the 22,000 single nodes in another. */
+const LOCATION_REPORTS = [
+  {
+    query: 'queryname=ATL_APNODE&version=1&APnode_type=ALL',
+    report: 'Aggregated pricing nodes (ATL_APNODE)',
+    columns: { ...NODE_COLUMNS, id: 'APNODE_ID', type: 'APNODE_TYPE' },
+  },
+  {
+    query: 'queryname=ATL_PNODE&version=1&Pnode_type=ALL',
+    report: 'Pricing nodes (ATL_PNODE)',
+    columns: { ...NODE_COLUMNS, id: 'PNODE_ID', type: 'PNODE_TYPE' },
+  },
+] as const satisfies readonly (OasisReport & { columns: Record<string, string> })[];
+
+interface ListedNode {
+  id: string;
+  name: string;
+  type: string;
+}
 
 const WESTERN_POINT = 'ELAP_';
 /** Day-ahead reserve points exist only for the utilities in CAISO's day-ahead market. */
@@ -1038,32 +1057,42 @@ export function createCaiso({ budgets, pacers }: CaisoDeps): OperatorModule {
 
   const locationLists = new UnitCache<readonly LocationRecord[]>(budgets.locations);
 
+  /** The points of one report that are in effect now. */
+  async function listNodes(
+    { columns, ...asked }: (typeof LOCATION_REPORTS)[number],
+    call: ReadScope,
+  ): Promise<ListedNode[]> {
+    const { report } = asked;
+    const nowMs = Date.now();
+    const request = { ...asked, ...dayBounds(localDate(nowMs, ZONE), ZONE), costMs: 2_000 };
+    let found: Record<keyof typeof columns, number> | undefined;
+    const nodes: ListedNode[] = [];
+    await readOasis(pacers, call, request, (cells) => {
+      if (!found) {
+        found = findColumns(cells, report, columns);
+        return;
+      }
+      const [id = '', name = '', type = ''] = [found.id, found.name, found.type].map((column) =>
+        cells[column]?.trim(),
+      );
+      const isInEffect =
+        utcTime(cells[found.from] ?? '', report) <= nowMs &&
+        utcTime(cells[found.to] ?? '', report) >= nowMs;
+      if (id && isInEffect) nodes.push({ id, name: name || id, type });
+    });
+    if (nodes.length === 0) throw unexpectedReply(report, 'it lists no locations');
+    return nodes;
+  }
+
   const readLocations = (call: CallScope): Promise<readonly LocationRecord[]> =>
     locationLists.read(call, {
       key: 'CAISO:locations',
-      costMs: 2_000,
+      costMs: 2_000 * LOCATION_REPORTS.length,
       ttlMs: DAY_MS,
       bytes: (records) => records.length * 250,
       load: async (scope) => {
-        const { report } = LOCATIONS;
-        const nowMs = Date.now();
-        const request = { ...LOCATIONS, ...dayBounds(localDate(nowMs, ZONE), ZONE), costMs: 2_000 };
-        let columns: Record<keyof typeof LOCATION_COLUMNS, number> | undefined;
-        const nodes: { id: string; name: string; type: string }[] = [];
-        await readOasis(pacers, scope, request, (cells) => {
-          if (!columns) {
-            columns = findColumns(cells, report, LOCATION_COLUMNS);
-            return;
-          }
-          const [id = '', name = '', type = ''] = [columns.id, columns.name, columns.type].map(
-            (column) => cells[column]?.trim(),
-          );
-          const isInEffect =
-            utcTime(cells[columns.from] ?? '', report) <= nowMs &&
-            utcTime(cells[columns.to] ?? '', report) >= nowMs;
-          if (id && isInEffect) nodes.push({ id, name: name || id, type });
-        });
-        if (nodes.length === 0) throw unexpectedReply(report, 'it lists no locations');
+        const lists = await Promise.all(LOCATION_REPORTS.map((asked) => listNodes(asked, scope)));
+        const nodes = lists.flat();
         const ids = new Set(nodes.map(({ id }) => id));
         return nodes.map(({ id, name, type }): LocationRecord => {
           const isRealTimeOnly =

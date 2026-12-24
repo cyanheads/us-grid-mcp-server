@@ -26,7 +26,7 @@ export function createOperatorBudgets(): OperatorBudgets {
   return {
     latest: new CacheBudget(8 * MB),
     loadAndGeneration: new CacheBudget(16 * MB),
-    locations: new CacheBudget(8 * MB),
+    locations: new CacheBudget(16 * MB),
     priceDays: new CacheBudget(64 * MB),
   };
 }

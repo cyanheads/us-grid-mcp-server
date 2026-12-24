@@ -514,6 +514,15 @@ function dashboardTime(text: string, report: string): number {
   return Date.parse(`${date}T${time}${hours}:${minutes}`);
 }
 
+/**
+ * A renamed value field passes the schema, because the values themselves can be blank.
+ * @throws {McpError} `reason: 'unexpected_reply'` when a reply has rows and none of them has a value.
+ */
+function requireValues(report: string, rowCount: number, valueCount: number): void {
+  if (rowCount > 0 && valueCount === 0)
+    throw unexpectedReply(report, 'none of its rows has a value');
+}
+
 /** `hbHouston` is `HB_HOUSTON`. */
 const POINT_KEY = /^(hb|lz)([A-Z]\w*)$/;
 
@@ -530,13 +539,16 @@ function dashboardGrid(
     dayBounds(localDate(interval - lengthMs, ERCOT_ZONE), ERCOT_ZONE);
   const span = { startMs: dayOf(first).startMs, endMs: dayOf(last).endMs };
   const grid = new GridBuilder(span, lengthMs, source.report);
+  let valueCount = 0;
   for (const row of rows) {
     for (const [key, value] of Object.entries(row)) {
       const [, kind, name] = POINT_KEY.exec(key) ?? [];
       if (name === undefined || typeof value !== 'number') continue;
       grid.add(`${kind}_${name}`.toUpperCase(), row.interval - lengthMs, value);
+      valueCount += 1;
     }
   }
+  requireValues(source.report, rows.length, valueCount);
   return grid.build(source);
 }
 
@@ -703,6 +715,10 @@ export function createErcot({ budgets, pacers }: ErcotDeps): OperatorModule {
     SystemDemand,
     ({ currentDay, nextDay, previousDay }, source): HourlyLoad => {
       const hours = [previousDay, currentDay, nextDay].flatMap((day) => day?.data ?? []);
+      // Only a day that is over has demand in every hour.
+      const past = previousDay?.data ?? [];
+      const measured = past.filter(({ systemLoad }) => systemLoad != null);
+      requireValues(source.report, past.length, measured.length);
       return {
         source,
         hours: new Map(
@@ -731,6 +747,8 @@ export function createErcot({ budgets, pacers }: ErcotDeps): OperatorModule {
     ({ data, forecast }, source): DayLoad => {
       const [first] = data;
       if (!first) throw unexpectedReply(source.report, 'it lists no intervals');
+      const valued = data.filter(({ demand }) => demand != null);
+      requireValues(source.report, data.length, valued.length);
       const day = dayBounds(localDate(first.epoch, ERCOT_ZONE), ERCOT_ZONE);
       const values = (demandMw: LoadRow['demandMw'] | null, latestForecastMw: typeof demandMw) =>
         loadValues({ demandMw, latestForecastMw, dayAheadForecastMw: undefined });
@@ -774,10 +792,11 @@ export function createErcot({ budgets, pacers }: ErcotDeps): OperatorModule {
         }
         return { startMs: dashboardTime(time, report), lengthSec: SAMPLE_SEC, mw: byFuel };
       };
-      const rows = Object.values(data)
-        .flatMap((day) => Object.entries(day).map(toRow))
+      const read = Object.values(data).flatMap((day) => Object.entries(day).map(toRow));
+      const rows = read
         .filter((row) => Object.keys(row.mw).length > 0)
         .sort((a, b) => a.startMs - b.startMs);
+      requireValues(report, read.length, rows.length);
       if (unknown.size > 0) {
         logger.warning(
           `${report}: fuels not recognized, counted as unknown: ${[...unknown].join(', ')}.`,
@@ -797,8 +816,8 @@ export function createErcot({ budgets, pacers }: ErcotDeps): OperatorModule {
     },
     WindSolar,
     ({ currentDay, nextDay }, source): SourcedRows<RenewableForecastRow> => {
-      const rows = [currentDay, nextDay]
-        .flatMap((day) => Object.values(day?.data ?? {}))
+      const hours = [currentDay, nextDay].flatMap((day) => Object.values(day?.data ?? {}));
+      const rows = hours
         .sort((a, b) => a.epoch - b.epoch)
         .flatMap((hour) => {
           const kinds = [
@@ -819,6 +838,7 @@ export function createErcot({ budgets, pacers }: ErcotDeps): OperatorModule {
             ];
           });
         });
+      requireValues(source.report, hours.length, rows.length);
       return { rows, source };
     },
   );

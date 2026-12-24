@@ -67,7 +67,7 @@ type Want = 'price' | 'region';
 
 const MAX_CANDIDATES = 50;
 const MIN_LENGTH = 2;
-const PICK_ONE = 'Call again with one of the candidate ids.';
+const PICK_ONE = 'Call again with the id of one candidate in place of this text.';
 
 const WORD_LIST = new Intl.ListFormat('en');
 const list = (items: Iterable<string>): string => WORD_LIST.format(items);
@@ -109,6 +109,16 @@ const placeCandidate = (place: Place): Candidate =>
 function regionOfPoint(point: LocationRecord): RegionMatch {
   const bundled = findPoint(point.id, point.market);
   return bundled ? regionOf(bundled.authority, bundled.subRegion) : marketRegion(point.market);
+}
+
+/** These lists also have nodes in other authorities' areas, and don't say which. */
+const LISTS_ACROSS_AREAS: ReadonlySet<OperatorId> = new Set(['CAISO', 'SPP']);
+
+/** The area to show beside a search match, when it is known. */
+function knownRegionOf(point: LocationRecord): RegionMatch | undefined {
+  const isUnsure =
+    LISTS_ACROSS_AREAS.has(point.market) && findPoint(point.id, point.market) === undefined;
+  return isUnsure ? undefined : regionOfPoint(point);
 }
 
 function ambiguous(candidates: readonly Candidate[], guidance: string): Resolution {
@@ -654,12 +664,13 @@ export function createPlaceResolver({ operators }: PlaceResolverDeps): PlaceReso
     const { id, market, name } = isPoint
       ? pointCandidate(place.point)
       : regionCandidate(place.region);
+    const region = isPoint ? knownRegionOf(place.point) : place.region;
     return {
       id,
       name,
       marketTypes: isPoint ? place.point.marketTypes : [],
-      region: isPoint ? regionOfPoint(place.point) : place.region,
       ...matched,
+      ...(region && { region }),
       ...(market !== undefined && { market }),
       ...(isPoint && { type: place.point.type }),
       ...(utilities.length > 0 && { utilities }),
