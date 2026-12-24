@@ -349,19 +349,33 @@ describe('a block that its source is late with', () => {
     expect(generation?.outcome).toBe('no_data');
   });
 
-  it('can hide a higher peak', async () => {
+  /** New York without the lines of today's demand that match. */
+  const withoutDemand = (left: RegExp) => {
     const site = nyisoSite(NOW, { others: eventsFile(NOW, CALM) });
-    const grid = openGrid(NOW, {
+    return openGrid(NOW, {
       ...sites(),
-      // Without 15:00 to 16:00 in New York.
       [HOSTS.nyiso]: async (url, request) => {
         const reply = await site(url, request);
         if (!url.pathname.endsWith('20261223pal.csv')) return reply;
         const lines = (await reply.text()).split('\r\n');
-        return new Response(lines.filter((line) => !/ 15:\d\d:00/.test(line)).join('\r\n'));
+        return new Response(lines.filter((line) => !left.test(line)).join('\r\n'));
       },
     });
-    const { outcome, peak } = only(await grid.run(getConditionsTool, { regions: ['New York'] }));
+  };
+
+  it('hides no peak when it is a few minutes long', async () => {
+    const result = only(
+      await withoutDemand(/ 15:[012]\d:00/).run(getConditionsTool, { regions: ['New York'] }),
+    );
+    expect(result.outcome).toBe('ok');
+    expect(result.peak).toMatchObject({ outcome: 'ok', observed_peak_mw: 24_200 });
+    expect(result.peak).not.toHaveProperty('guidance');
+  });
+
+  it('can hide a higher peak when it is an hour or more', async () => {
+    const { outcome, peak } = only(
+      await withoutDemand(/ 15:\d\d:00/).run(getConditionsTool, { regions: ['New York'] }),
+    );
     expect(outcome).toBe('partial');
     expect(peak).toMatchObject({
       outcome: 'partial',

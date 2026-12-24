@@ -1016,7 +1016,7 @@ Block outcomes: `ok`, `partial`, `no_data`, `not_published`, `needs_eia_key`, `p
 |:--|:--|
 | `partial`, time ran out | `This call ran out of time before reading this. Send the same call again.` When a queue or a pause the source asked for was in the way: `<source> could not be asked within this call. Send the same call again in <n> seconds.` |
 | `no_data` | `<source> has nothing for this now, and may be late. Call again in a few minutes. For earlier hours, call <tool> with regions ["<id>"], start, and end.` |
-| `partial`, part of today is missing from the peak | `<source> has nothing from <start> to <end>, so today's peak so far may have been higher.` |
+| `partial`, an hour or more of today is missing from the peak | `<source> has nothing from <start> to <end>, so today's peak so far may have been higher.` |
 
 The notice about EIA's California demand appears here too, when EIA stands in for CAISO.
 

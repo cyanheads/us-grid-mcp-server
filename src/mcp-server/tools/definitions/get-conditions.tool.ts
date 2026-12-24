@@ -337,8 +337,11 @@ function toHead(question: SeriesQuestion): BlockHead {
   const source = gaps[0]?.source ?? question.source;
   const outcome = priceOutcome(series);
   if (outcome === 'partial') {
-    // Only today's peak is read over more than one interval.
-    return { outcome, ...details, guidance: hiddenPeakGuidance(gaps, source) };
+    // Only today's peak is read over more than one interval. Demand moves too slowly for a shorter hole
+    // to hide one.
+    const holes = gaps.filter(({ endMs, startMs }) => endMs - startMs >= HOUR_MS);
+    if (holes.length === 0) return { outcome: 'ok' };
+    return { outcome, ...details, guidance: hiddenPeakGuidance(holes, source) };
   }
   if (outcome === 'needs_eia_key') {
     const withWindow = asked === 'generation' ? 'usgrid_get_generation' : 'usgrid_get_load';
