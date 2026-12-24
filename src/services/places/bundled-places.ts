@@ -147,16 +147,35 @@ export function withoutExtras(text: string): string | undefined {
   return name === text || name.trim() === '' ? undefined : name;
 }
 
+/** A name with its state split off. */
+export interface NameInState {
+  /** Whether a comma stood between them, so that they can't be one name: `West, Texas`. */
+  hasComma: boolean;
+  name: string;
+  state: StateKey;
+}
+
+const LAST_COMMA = /^(.*\S)\s*,([^,]+)$/su;
+
 /**
- * Splits off a state at the end, longest name first, with or without a comma before it. Between a
- * name and a state, `Co.` is short for County.
+ * Splits off a state at the end: what follows a comma, or without one the longest name that fits.
+ * Between a name and a state, `Co.` is short for County.
  */
-export function splitState(text: string): { name: string; state: StateKey } | undefined {
+export function splitState(text: string): NameInState | undefined {
+  const inState = (name: string, state: StateKey, hasComma: boolean): NameInState => ({
+    hasComma,
+    name: name.replace(/ co$/, ' county'),
+    state,
+  });
+  const [, before = '', after = ''] = LAST_COMMA.exec(text.normalize('NFKC')) ?? [];
+  const name = normalizeName(before);
+  const named = STATE_BY_NAME.get(normalizeName(after));
+  if (name !== '' && named !== undefined) return inState(name, named, true);
+
   const words = normalizeName(text).split(' ');
   for (let count = Math.min(MAX_STATE_WORDS, words.length - 1); count > 0; count--) {
     const state = STATE_BY_NAME.get(words.slice(-count).join(' '));
-    if (state === undefined) continue;
-    return { name: words.slice(0, -count).join(' ').replace(/ co$/, ' county'), state };
+    if (state !== undefined) return inState(words.slice(0, -count).join(' '), state, false);
   }
   return;
 }

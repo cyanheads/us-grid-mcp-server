@@ -38,6 +38,12 @@ describe('a town with its state', () => {
     // Outside any county, and missing from the form.
     ['Roanoke, VA', 'PJM', 'Roanoke, VA (Roanoke County)'],
     ['St Marys, Georgia', 'SOCO', 'St. Marys, GA (Camden County)'],
+    // Run together with its state, this is Victoria, which is in Texas.
+    ['Victor, IA', 'MISO', 'Victor, IA (Iowa and Poweshiek Counties)'],
+    ['Victor IA', 'MISO', 'Victor, IA (Iowa and Poweshiek Counties)'],
+    // The comma keeps it out of West Virginia and of West Texas.
+    ['Kings Park West, Virginia', 'PJM', 'Kings Park West, VA (Fairfax County)'],
+    ['West, Texas', 'ERCO', 'West, TX (McLennan County)'],
   ])('%s is in %s', async (text, key, matchedName) => {
     expect(await ask(text)).toMatchObject({
       kind: 'region',
@@ -74,6 +80,21 @@ describe('a town with its state', () => {
   it('has a price where its area has a market, and no market elsewhere', async () => {
     expect(brief(await ask('Sherman, TX', 'price'))).toMatch(/^one of HB_HOUSTON, .*LZ_NORTH/);
     expect(await ask('Miramar, Florida', 'price')).toMatchObject({ kind: 'no_market' });
+  });
+
+  it('comes first in a search, before a county of its name', async () => {
+    const { matches } = await openPlaces().search('Sherman, TX');
+    expect(matches.map(({ id, matchedName }) => [id, matchedName])).toEqual([
+      ['ERCO', 'Sherman, TX (Grayson County)'],
+      ['SWPP', 'Sherman County, TX'],
+    ]);
+  });
+
+  it('is not found in a search as the name it makes with its state', async () => {
+    const { matches } = await openPlaces().search('Victor, IA');
+    expect(matches.map(({ matchedName }) => matchedName)).toEqual([
+      'Victor, IA (Iowa and Poweshiek Counties)',
+    ]);
   });
 
   it('says where the name is when that state has none', async () => {

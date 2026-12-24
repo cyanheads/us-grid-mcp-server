@@ -556,7 +556,7 @@ More than one segment means more than one kind of number. The output lists every
 
 ### States
 
-A text that is wholly a state's name or two-letter code (`DC` included, and `US-TX`) is that state. Otherwise a trailing state is split off, with or without a comma, longest name first. Steps 1 to 4 try the text as given; the part before the state is then tried against cities and counties only, never IDs or aliases.
+A text that is wholly a state's name or two-letter code (`DC` included, and `US-TX`) is that state. Otherwise a trailing state is split off: what follows a comma, or without one the longest name that fits. With a comma the place in that state comes first, because `West, Texas` is a town and `West Texas` a zone; without one, steps 1 to 4 try the text as given; the part before the state is then tried against cities and counties only, never IDs or aliases.
 
 | Text | Read as |
 |:--|:--|
@@ -843,7 +843,7 @@ A bad enum, an unknown key, or a wrong type is rejected by the framework before 
 | Any | 5xx, timeout, reset | `withRetry` | after retries, `upstream_unavailable` |
 | Any | any other 4xx, or an HTML page where data was expected | status, `Content-Type` | `upstream_unavailable` with no retry, logged at `error` with the report name |
 | Any | header or shape not recognized | required columns missing | `upstream_unavailable`, logged at `error` with the report name |
-| Any | 200, but the file breaks off, so its last number may have lost digits | a row with fewer cells than the header (no source writes one: about 900 saved files checked); no line break at the end, where the source always writes one; no `T` line in an ISO-NE file; no `</table>` in an ERCOT page | the same. Nothing from the file is used |
+| Any | 200, but the file breaks off, so its last number may have lost digits | a row with fewer cells than the header (no source writes one: about 900 saved files checked); no line break at the end, where the source always writes one; no `T` line in an ISO-NE file; no `</table>` in an ERCOT page; no closing brace on MISO's 5-minute prices; fewer rows than PJM counts | the same. Nothing from the file is used |
 | Any | 200, but the file is for another day | its first label, or ISO-NE's `Date` column | the same |
 
 Keys never reach output, logs, or errors. The EIA key is a query parameter, so `SourceRef.url` is built from the path and never from the request URL. EIA's error replies repeat the request, key included, so `omitErrorBody` keeps their bodies out of errors and logs.
@@ -1019,7 +1019,7 @@ Block outcomes: `ok`, `partial`, `not_published`, `needs_eia_key`, `price_not_co
 | `types` | list of location types, optional | |
 | `limit`, `offset` | default 25, cap 500 | |
 
-Unlike the resolver, this returns matches from every step, in step order and then by ID. A hub or zone with the word in its name comes before towns and utilities, and nodes come last. Output: `outcome` (`ok`, `not_found`), `matches[]` (`id`, `name`, `type?`, `market?`, `market_types[]`, `matched_on`, `region?` (left out for a CAISO or SPP node, whose lists cover several authorities and do not say which), `utilities[]?`, `data_year?`, `available[]`), `total`, `next_offset?`, `why?`, `guidance?`. `available` names the tools that have data for the match. If a location list can't be loaded, the others still answer and a notice names the missing one.
+Unlike the resolver, this returns matches from every step, in step order and then by ID, and those in the state given come before those of the bare name. A hub or zone with the word in its name comes before towns and utilities, and nodes come last. Output: `outcome` (`ok`, `not_found`), `matches[]` (`id`, `name`, `type?`, `market?`, `market_types[]`, `matched_on`, `region?` (left out for a CAISO or SPP node, whose lists cover several authorities and do not say which), `utilities[]?`, `data_year?`, `available[]`), `total`, `next_offset?`, `why?`, `guidance?`. `available` names the tools that have data for the match. If a location list can't be loaded, the others still answer and a notice names the missing one.
 
 ### `usgrid_list_reference`
 

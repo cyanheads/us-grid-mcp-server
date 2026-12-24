@@ -25,6 +25,7 @@ import {
   marketOfShape,
   marketRegion,
   type NamedPlace,
+  type NameInState,
   type Place,
   placeWithId,
   pointOf,
@@ -618,29 +619,29 @@ export function createPlaceResolver({ operators }: PlaceResolverDeps): PlaceReso
     );
   }
 
-  function byCityOrCounty(text: string, want: Want): Resolution | undefined {
-    const whole = byCity(text, want) ?? byCounty(text, want);
-    if (whole) return whole;
-    const split = splitState(text);
-    if (!split || split.state === 'outside') return;
+  function byPlaceInState({ name, state }: NameInState, want: Want): Resolution | undefined {
+    if (state === 'outside') return;
     // A town before a county: `Sherman, TX` isn't in Sherman County.
-    const inState =
-      byCity(split.name, want, split.state) ??
-      byTown(split.name, want, split.state) ??
-      byCounty(split.name, want, split.state);
-    if (inState || !/\sco\.\s*$/i.test(text)) return inState;
-    // `Cook Co.` is in Colorado only if Colorado has one.
-    return byCounty(`${split.name} county`, want);
+    return byCity(name, want, state) ?? byTown(name, want, state) ?? byCounty(name, want, state);
   }
 
   /** The first step that matches wins. */
   function resolveBundled(text: string, want: Want): Resolution | undefined {
+    const known = byAmbiguousName(text, want) ?? byState(text, want);
+    if (known) return known;
+    const split = splitState(text);
+    // `West, Texas` is a town, and `West Texas` a zone.
+    const inState = split?.hasComma ? byPlaceInState(split, want) : undefined;
+    if (inState) return inState;
     return (
-      byAmbiguousName(text, want) ??
-      byState(text, want) ??
       byId(text, want) ??
       byAlias(text, want) ??
-      byCityOrCounty(text, want)
+      // With its state before without: run together, `Victor IA` is Victoria.
+      (split && byPlaceInState(split, want)) ??
+      byCity(text, want) ??
+      byCounty(text, want) ??
+      // `Cook Co.` is in Colorado only if Colorado has one.
+      (split && /\sco\.\s*$/i.test(text) ? byCounty(`${split.name} county`, want) : undefined)
     );
   }
 
@@ -953,6 +954,8 @@ export function createPlaceResolver({ operators }: PlaceResolverDeps): PlaceReso
       // `West Virginia` is a state, not `West` in Virginia.
       const split = readState(query) === undefined ? splitState(query) : undefined;
       const inState = split && split.state !== 'outside' ? split : undefined;
+      // `Victor, IA` isn't Victoria.
+      const isOneName = !split?.hasComma;
       const {
         exact: ids,
         notChecked,
@@ -972,24 +975,23 @@ export function createPlaceResolver({ operators }: PlaceResolverDeps): PlaceReso
         nameMatches(query),
         stateMatches(query),
         cityMatches([
-          ...citiesNamed(query),
           ...(inState ? citiesNamed(inState.name) : []).filter(
             ({ state }) => state === inState?.state,
           ),
+          ...(isOneName ? citiesNamed(query) : []),
         ]),
+        // `Sherman, TX` before Sherman County.
+        townMatches(inState ? townsNamed(inState.name, inState.state) : []),
         countyMatches([
-          ...countiesNamed(query),
           ...(inState ? countiesNamed(inState.name, inState.state) : []),
+          ...(isOneName ? countiesNamed(query) : []),
         ]),
         // `Houston hub` before the Houstons of other states.
         nodeMatches(
           worded.filter(({ type }) => type !== 'node'),
           'node_name',
         ),
-        townMatches([
-          ...townsNamed(query),
-          ...(inState ? townsNamed(inState.name, inState.state) : []),
-        ]),
+        townMatches(isOneName ? townsNamed(query) : []),
         utilityMatches(utilitiesNamed(query)),
         nodeMatches(worded, 'node_name'),
       ];
