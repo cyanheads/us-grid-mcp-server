@@ -1,6 +1,6 @@
 {
   "name": "@cyanheads/us-grid-mcp-server",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "mcpName": "io.github.cyanheads/us-grid-mcp-server",
   "description": "Get US wholesale electricity prices, demand, forecasts, and generation by fuel from grid operators and the EIA via MCP. STDIO or Streamable HTTP.",
   "type": "module",

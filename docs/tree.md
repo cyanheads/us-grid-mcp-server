@@ -1,6 +1,6 @@
 # us-grid-mcp-server - Directory Structure
 
-Generated on: 2026-12-24 12:11:34
+Generated on: 2026-12-24 12:57:17
 
 ```text
 us-grid-mcp-server/
@@ -24,6 +24,7 @@ us-grid-mcp-server/
 │   ├── extensions.json
 │   └── settings.json
 ├── changelog/
+│   ├── 0.1.x/
 │   └── template.md
 ├── docs/
 │   └── design.md
@@ -420,6 +421,7 @@ us-grid-mcp-server/
 ├── biome.json
 ├── bun.lock
 ├── bunfig.toml
+├── CHANGELOG.md
 ├── CLAUDE.md
 ├── devcheck.config.json
 ├── Dockerfile
