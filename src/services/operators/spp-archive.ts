@@ -173,6 +173,8 @@ const isNewer = (a: WallTime | undefined, b: WallTime | undefined): boolean =>
 const END_BYTES = 200_000;
 /** Files this close together are read as one stretch. */
 const MAX_SKIPPED_BYTES = 256 * 1_024;
+/** The directory of a year of single intervals and a day packed are each under 20 MB. */
+const MOST_READ_BYTES = 64_000_000;
 /** A stretch is divided among the connections, but into no smaller ranges than this. */
 const MIN_RANGE_BYTES = 1_000_000;
 
@@ -187,8 +189,8 @@ interface Stretch {
   readonly startByte: number;
 }
 
-/** Joins spans that touch or nearly do. */
-function toStretches(spans: readonly ByteSpan[], endByte: number): Stretch[] {
+/** Joins spans that touch or nearly do. `undefined` for more bytes than are held at a time. */
+function toStretches(spans: readonly ByteSpan[], endByte: number): Stretch[] | undefined {
   const joined: { endByte: number; startByte: number }[] = [];
   for (const span of spans.toSorted((a, b) => a.startByte - b.startByte)) {
     const last = joined.at(-1);
@@ -197,6 +199,8 @@ function toStretches(spans: readonly ByteSpan[], endByte: number): Stretch[] {
       last.endByte = Math.max(last.endByte, end);
     } else joined.push({ startByte: span.startByte, endByte: end });
   }
+  const totalBytes = joined.reduce((sum, span) => sum + span.endByte - span.startByte, 0);
+  if (totalBytes > MOST_READ_BYTES) return;
   return joined.map((span) => ({
     bytes: new Uint8Array(span.endByte - span.startByte),
     startByte: span.startByte,
@@ -235,6 +239,7 @@ export function createArchives({ budgets, pacers: { spp } }: SppDeps): Archives 
     spans: readonly ByteSpan[],
   ): Promise<Stretch[]> => {
     const stretches = toStretches(spans, totalBytes);
+    if (!stretches) throw unexpectedReply(request.report, 'the part to read is over 64 MB');
     const ranges = stretches.flatMap(({ bytes, startByte }) => {
       const count = Math.min(spp.atOnce, Math.ceil(bytes.length / MIN_RANGE_BYTES));
       const lengthBytes = Math.ceil(bytes.length / count);
@@ -342,7 +347,7 @@ export function createArchives({ budgets, pacers: { spp } }: SppDeps): Archives 
           const { headerAt } = file;
           const stretch = stretches.findLast(({ startByte }) => startByte <= headerAt);
           const bytes = stretch?.bytes.subarray(headerAt - stretch.startByte) ?? new Uint8Array();
-          await readLines(unpackFile(bytes, file), addLines());
+          await readLines(unpackFile(bytes, file, call.signal), addLines());
         }
       });
       return sourceRef('SPP', request);

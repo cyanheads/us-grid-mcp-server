@@ -487,6 +487,38 @@ describe('a zip that is not what it should be', () => {
     expect(rowsOf(series)).toEqual([]);
   });
 
+  /** Answers any range of a file said to be so large, and tells how much was asked for. */
+  function huge(sizeBytes: number, end: Uint8Array) {
+    const asked: number[] = [];
+    const answer: PortalFile = (_url, request) => {
+      const [, from = '', to = ''] =
+        /^bytes=(\d+)-(\d+)$/.exec(request.headers.get('range') ?? '') ?? [];
+      const lengthBytes = Number(to) - Number(from) + 1;
+      asked.push(lengthBytes);
+      const part = new Uint8Array(Math.min(lengthBytes, 1_000_000));
+      const endsAt = Number(to) === sizeBytes - 1;
+      if (endsAt) part.set(end, part.length - end.length);
+      return new Response(part, {
+        status: 206,
+        headers: { 'content-range': `bytes ${from}-${to}/${sizeBytes}` },
+      });
+    };
+    return { answer, asked };
+  }
+
+  it('gives no rows when its directory is said to be over 64 MB, and none of it is read', async () => {
+    const sizeBytes = 3_000_000_000;
+    const end = zip.slice(-22);
+    const view = new DataView(end.buffer);
+    view.setUint32(12, 2_000_000_000, true);
+    view.setUint32(16, 900_000_000, true);
+    const { answer, asked } = huge(sizeBytes, end);
+    const portal = openSpp(NOW, { [key]: answer, [list]: listed(sizeBytes) });
+    const series = await readNorth(portal, 'day_ahead', ...BOTH);
+    expect(gapsOf(series)).toEqual([FAILED]);
+    expect(asked).toEqual([200_000]);
+  });
+
   it('gives no rows from a file of another day', async () => {
     const [first, second] = wholeDays('day_ahead', dates);
     const swapped = buildZip([

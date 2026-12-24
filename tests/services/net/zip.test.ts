@@ -145,6 +145,22 @@ describe('an archive that cannot be opened', () => {
   });
 });
 
+describe('an archive of many large entries', () => {
+  const entries = (count: number) =>
+    buildZip(
+      Array.from({ length: count }, (_, index) => ({
+        name: `${index}.csv`,
+        text: TEXT,
+        sizeBytes: 64_000_000,
+      })),
+    );
+
+  it('holds 512 MB at most, by the sizes it states', () => {
+    expect(openZip(entries(8))).toHaveLength(8);
+    expect(() => openZip(entries(9))).toThrow(unreadable('its files are over 512 MB'));
+  });
+});
+
 describe('an entry that cannot be read', () => {
   const packed = new Uint8Array(deflateRawSync(TEXT.repeat(50)));
 
@@ -174,6 +190,11 @@ describe('an entry that cannot be read', () => {
     const bomb = new Uint8Array(deflateRawSync(new Uint8Array(50_000_000)));
     expect(bomb.length).toBeLessThan(60_000);
     expect(readOne({ data: bomb, sizeBytes: 1_000 })).toThrow(unreadable('"a.csv" is damaged'));
+  });
+
+  it('is stated to be over 64 MB', () => {
+    expect(readOne({ sizeBytes: 64_000_000 })).toThrow(unreadable('where 64000000 were stated'));
+    expect(readOne({ sizeBytes: 64_000_001 })).toThrow(unreadable('"a.csv" is over 64 MB'));
   });
 
   it('unpacks to less than its stated size', () => {
@@ -348,6 +369,28 @@ describe('an archive too large to hold', () => {
       expect(() => unpackFile(bytes.subarray(0, 45), place)).toThrow(
         unreadable('"a.csv" is cut short'),
       );
+    });
+
+    it('refuses a file that is stated to be over 256 MB', () => {
+      const { bytes, place } = packedFile({});
+      expect(() => unpackFile(bytes, { ...place, sizeBytes: 256_000_001 })).toThrow(
+        unreadable('"a.csv" is over 256 MB'),
+      );
+    });
+
+    it('stops between two pieces when the signal does', async () => {
+      const text = 'price,34.79\n'.repeat(400_000);
+      const { bytes, place } = packedFile({ method: 0, text });
+      const stop = new AbortController();
+      const reader = unpackFile(bytes, place, stop.signal).getReader();
+      expect((await reader.read()).done).toBe(false);
+      const reason = new DOMException('The call is over.', 'TimeoutError');
+      stop.abort(reason);
+      const left = (async () => {
+        for (let pieces = 0; pieces < 20; pieces++) if ((await reader.read()).done) return pieces;
+        return;
+      })();
+      await expect(left).rejects.toBe(reason);
     });
 
     it.each([

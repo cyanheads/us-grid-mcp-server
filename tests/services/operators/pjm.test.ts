@@ -392,6 +392,22 @@ describe('the key', () => {
     expect(logs.all()).not.toContain(KEY);
   });
 
+  it.each([301, 302, 307, 308])(
+    'stays with PJM when a reply of %i names another host',
+    async (code) => {
+      const hosts: string[] = [];
+      const market = openPjm(NOON, {
+        site: (url) => {
+          hosts.push(url.host);
+          return status(code, { location: 'https://elsewhere.example/api/v1/pnode' })();
+        },
+      });
+      const series = await readPrices(market, YESTERDAY);
+      expect(gapsOf(series)).toEqual(['upstream_unavailable 2026-12-23T05:00Z..2026-12-24T05:00Z']);
+      expect(hosts).toEqual(['api.pjm.com']);
+    },
+  );
+
   it('can be refused for prices after it was taken for the list of places', async () => {
     const market = openPjm(NOON, {
       site: (url, request) =>

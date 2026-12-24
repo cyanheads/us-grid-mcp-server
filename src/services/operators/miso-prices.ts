@@ -56,6 +56,8 @@ import { notATime, sourceRef } from './reply.js';
 const FIVE_MIN_ROWS_A_DAY = DAY_MS / FIVE_MIN_MS;
 const ROLLING_COST_MS = 3_000;
 const ROLLING_TTL_MS = 5 * MINUTE_MS;
+/** The list of the day's intervals has 39 MB by the end of the day, and is read as it comes. */
+const MOST_ROLLING_BYTES = 128_000_000;
 
 const priceBoard = z.object({
   HourAndMin: z.string(),
@@ -251,23 +253,28 @@ export function createPrices(deps: MisoDeps) {
       bytes: (day) => 1_000 + (day?.rows.size ?? 0) * FIVE_MIN_ROWS_A_DAY * 120,
       covers: (day) => points.every((point) => day?.asked.has(point)),
       load: (scope, held) =>
-        fetchFrom(upstream, scope, request, async (reply): Promise<PriceDay> => {
-          const { body } = reply;
-          if (!body) throw unexpectedReply(request.report, 'the reply is empty');
-          const known = (held?.isFresh && held.value?.asked) || [];
-          const asked = new Set([...hubs, ...points, ...known]);
-          const rows = await heavyParse.run(
-            () => readTuples(body, request.report, (node) => asked.has(node)),
-            { signal: scope.signal, maxWaitMs: scope.remainingMs() },
-          );
-          return {
-            asked,
-            endMs: lastEndMs(rows),
-            revision: 'not_stated',
-            rows,
-            source: sourceRef('MISO', request, lastModifiedMs(reply)),
-          };
-        }),
+        fetchFrom(
+          upstream,
+          scope,
+          { ...request, maxBytes: MOST_ROLLING_BYTES },
+          async (reply): Promise<PriceDay> => {
+            const { body } = reply;
+            if (!body) throw unexpectedReply(request.report, 'the reply is empty');
+            const known = (held?.isFresh && held.value?.asked) || [];
+            const asked = new Set([...hubs, ...points, ...known]);
+            const rows = await heavyParse.run(
+              () => readTuples(body, request.report, (node) => asked.has(node)),
+              { signal: scope.signal, maxWaitMs: scope.remainingMs() },
+            );
+            return {
+              asked,
+              endMs: lastEndMs(rows),
+              revision: 'not_stated',
+              rows,
+              source: sourceRef('MISO', request, lastModifiedMs(reply)),
+            };
+          },
+        ),
     });
   };
 

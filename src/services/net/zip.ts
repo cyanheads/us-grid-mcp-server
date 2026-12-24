@@ -36,6 +36,12 @@ const ZIP64_LOCATOR = { signature: 0x07064b50, bytes: 20 };
 const ZIP64_END_RECORD = { signature: 0x06064b50, bytes: 56 };
 const ZIP64_EXTRA_ID = 0x0001;
 
+/** The largest real file is a month of ERCOT's prices, 20 MB of XML, in a workbook of 229 MB. */
+const MOST_ENTRY_BYTES = 64_000_000;
+const MOST_ARCHIVE_BYTES = 512_000_000;
+/** For a file that is unpacked as a stream. A day of SPP's real-time prices has 52 MB. */
+const MOST_STREAMED_BYTES = 256_000_000;
+
 const FLAG_ENCRYPTED = 1 << 0;
 const FLAG_UTF8_NAME = 1 << 11;
 const STORED = 0;
@@ -48,6 +54,10 @@ function unreadable(detail: string, cause?: unknown): McpError {
     { cause },
   );
 }
+
+/** Sizes are the archive's own word, checked again as a file is unpacked. */
+const tooLarge = (what: string, maxBytes: number): McpError =>
+  unreadable(`${what} over ${maxBytes / 1_000_000} MB`);
 
 const wrongChecksum = (name: string): McpError =>
   unreadable(`"${name}" is damaged: its checksum doesn't match`);
@@ -185,8 +195,8 @@ function packedData(
  * `bytes`, which stay in memory while any entry does.
  *
  * @throws {McpError} `SerializationError`, `reason: 'unreadable_zip'`, for anything that isn't such
- * an archive. `read()` throws the same for an entry that is encrypted, compressed another way,
- * damaged, or not of its stated size.
+ * an archive, or holds too much. `read()` throws the same for an entry that is encrypted, compressed
+ * another way, damaged, too large, or not of its stated size.
  */
 export function openZip(bytes: Uint8Array): ZipEntry[] {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -196,8 +206,13 @@ export function openZip(bytes: Uint8Array): ZipEntry[] {
     let at = view.getUint32(end + 16, true);
     if (count === ZIP64_COUNT || at === ZIP64_BYTES) throw unreadable('it is a zip64 archive');
     const entries: ZipEntry[] = [];
+    let totalBytes = 0;
     for (let index = 0; index < count; index++) {
       const record = readRecord(view, at);
+      totalBytes += record.sizeBytes;
+      if (totalBytes > MOST_ARCHIVE_BYTES) {
+        throw tooLarge('its files are', MOST_ARCHIVE_BYTES);
+      }
       entries.push(toEntry(bytes, view, record));
       at = record.nextAt;
     }
@@ -214,6 +229,7 @@ function toEntry(bytes: Uint8Array, view: DataView, record: DirectoryRecord): Zi
     ...(modified !== undefined && { modified }),
     sizeBytes,
     read() {
+      if (sizeBytes > MOST_ENTRY_BYTES) throw tooLarge(`"${name}" is`, MOST_ENTRY_BYTES);
       let data: Uint8Array;
       try {
         const packed = packedData(bytes, view, record);
@@ -349,7 +365,8 @@ const PIECE_BYTES = 512 * 1_024;
 
 /**
  * Unpacks one file as a stream, so that a large one is never held whole. `bytes` start at the file's
- * own header, as `packedSpan` gives them.
+ * own header, as `packedSpan` gives them. The stream fails with the reason of `signal` once that is
+ * aborted.
  *
  * @throws {McpError} As `openZip`, for what the header shows. The stream fails with the same error
  * for data that is damaged or not of its stated size.
@@ -357,6 +374,7 @@ const PIECE_BYTES = 512 * 1_024;
 export function unpackFile(
   bytes: Uint8Array,
   { checksum, packedBytes, sizeBytes }: PackedFile,
+  signal?: AbortSignal,
 ): ReadableStream<Uint8Array> {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let method: number;
@@ -372,6 +390,7 @@ export function unpackFile(
     throw error instanceof RangeError ? unreadable('a file in it is cut short', error) : error;
   }
   if (packed.length !== packedBytes) throw unreadable(`"${name}" is cut short`);
+  if (sizeBytes > MOST_STREAMED_BYTES) throw tooLarge(`"${name}" is`, MOST_STREAMED_BYTES);
   let sent = 0;
   const pieces = new ReadableStream<Uint8Array<ArrayBuffer>>({
     pull(controller) {
@@ -387,6 +406,10 @@ export function unpackFile(
   let receivedChecksum = 0;
   return new ReadableStream({
     async pull(controller) {
+      if (signal?.aborted) {
+        await reader.cancel();
+        throw signal.reason;
+      }
       const { done, value } = await reader.read().catch((error: unknown) => {
         throw unreadable(`"${name}" is damaged`, error);
       });

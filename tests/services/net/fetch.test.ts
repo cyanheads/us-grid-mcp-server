@@ -137,6 +137,70 @@ describe('a request that is answered', () => {
   });
 });
 
+describe('the size of a reply', () => {
+  const MB = 1_000_000;
+
+  /** A body of so many pieces of 1 MB, which come as they are asked for. */
+  function pieces(count: number) {
+    const sent = { count: 0, isCancelled: false };
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (sent.count === count) return controller.close();
+        sent.count++;
+        controller.enqueue(new Uint8Array(MB).fill(65));
+      },
+      cancel: () => {
+        sent.isCancelled = true;
+      },
+    });
+    return { answer: () => new Response(body, { headers: { 'content-type': 'text/csv' } }), sent };
+  }
+  const length = async (reply: Response) => (await reply.bytes()).length;
+
+  it('can be 32 MB', async () => {
+    const { call, pacers } = setUp();
+    fakeNetwork(pieces(32).answer);
+    expect(await fetchFrom(pacers.nyiso, call, REQUEST, length)).toBe(32 * MB);
+  });
+
+  it('ends the reading past 32 MB, and the file is not asked for again', async () => {
+    const { call, pacers } = setUp();
+    const { answer, sent } = pieces(100);
+    const http = fakeNetwork(answer);
+    const failed = rejection(fetchFrom(pacers.nyiso, call, REQUEST, length));
+    await finish();
+    expect(await failed).toMatchObject({
+      code: JsonRpcErrorCode.SerializationError,
+      data: { reason: 'unexpected_reply', report: 'Zonal prices' },
+      message: 'Zonal prices: the reply is over 32 MB.',
+    });
+    expect(sent.count).toBeLessThan(40);
+    expect(sent.isCancelled).toBe(true);
+    expect(http.calls).toHaveLength(1);
+  });
+
+  it('is the one the request names, for a file that is read as it comes', async () => {
+    const { call, pacers } = setUp();
+    fakeNetwork(pieces(40).answer, pieces(41).answer);
+    const request = { ...REQUEST, maxBytes: 40 * MB };
+    expect(await fetchFrom(pacers.nyiso, call, request, length)).toBe(40 * MB);
+    const failed = rejection(fetchFrom(pacers.nyiso, call, request, length));
+    await finish();
+    expect(await failed).toMatchObject({ message: 'Zonal prices: the reply is over 40 MB.' });
+  });
+
+  it('leaves the status, the headers, and a missing body as they were', async () => {
+    const { call, pacers } = setUp();
+    fakeNetwork(status(206, { 'last-modified': 'Wed, 23 Dec 2026 11:00:00 GMT' }, 'part'));
+    const read = await fetchFrom(pacers.nyiso, call, REQUEST, async (reply) => [
+      reply.status,
+      lastModifiedMs(reply),
+      await reply.text(),
+    ]);
+    expect(read).toEqual([206, utc('2026-12-23T11:00:00Z'), 'part']);
+  });
+});
+
 describe('a request that fails and may be sent again', () => {
   it.each([408, 500, 502, 503, 504])('is retried after status %i', async (code) => {
     const { call, pacers } = setUp();
@@ -542,6 +606,16 @@ describe('fetchRange', () => {
       bytes: BYTES.slice(0, 50),
       totalBytes: 150,
     });
+  });
+
+  it('does not ask for a part of more than 32 MB', async () => {
+    const { call, pacers } = setUp();
+    const http = fakeNetwork(csv('a,1'));
+    const range = { startByte: 0, lengthBytes: 32_000_001 };
+    const failed = rejection((async () => fetchRange(pacers.spp, call, { ...REQUEST, range }))());
+    await finish();
+    expect(await failed).toMatchObject({ data: { reason: 'unexpected_reply' } });
+    expect(http.calls).toHaveLength(0);
   });
 
   it('is undefined for a status the caller expects', async () => {

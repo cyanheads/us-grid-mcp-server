@@ -28,6 +28,8 @@ const FILES_URL = 'https://www.eia.gov/electricity/gridmonitor/sixMonthFiles/';
 /** A download and its parse. */
 const FILE_COST_MS = 4_000;
 const HEAD_COST_MS = 1_000;
+/** A file of half a year has up to 46 MB, and is read as it comes. */
+const MOST_FILE_BYTES = 128_000_000;
 /** EIA rewrites every file once a day. */
 const RECENT_TTL_MS = HOUR_MS;
 const OLDER_TTL_MS = 24 * HOUR_MS;
@@ -365,6 +367,7 @@ export function createEiaFiles({ budgets, pacers }: EiaFilesDeps): EiaFiles {
         report: `Form EIA-930 ${part}, ${months.join('-')} ${half >> 1}`,
         headers: eiaHeaders(),
         costMs: FILE_COST_MS,
+        maxBytes: MOST_FILE_BYTES,
         acceptsHtml: isRecent && Date.now() < halfYearStart(half) + NEW_FILE_GRACE_MS,
       };
       // A whole sub-region file is small.

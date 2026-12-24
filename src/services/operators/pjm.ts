@@ -229,6 +229,7 @@ export function createPjm({ apiKey, budgets, pacers: { pjm } }: PjmDeps): Operat
           headers: { 'Ocp-Apim-Subscription-Key': apiKey },
           expect: [401, 403],
           omitErrorBody: true,
+          redirect: 'error',
         },
         async (reply) => {
           if (!reply.ok) return REFUSED;

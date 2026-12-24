@@ -44,12 +44,16 @@ export interface SourceRequest {
   /** Non-2xx statuses the reader handles. 429 is never one of them. */
   expect?: readonly number[];
   headers?: Readonly<Record<string, string>>;
+  /** Raises the limit on the reply, unpacked, for a file that is read as it comes and never held. */
+  maxBytes?: number;
   method?: 'GET' | 'HEAD';
   /**
    * Keeps the body of a non-2xx reply out of errors and logs, for a source whose error replies
    * repeat the request, key included.
    */
   omitErrorBody?: boolean;
+  /** `error` follows no redirect. For a request with a key in its headers, which would go along. */
+  redirect?: 'error';
   /** Names the request in logs and errors, where its URL never appears. */
   report: string;
   url: string;
@@ -58,6 +62,8 @@ export interface SourceRequest {
 /** A request is cut off after this long, or twice its cost if that is longer. */
 const MIN_ATTEMPT_MS = 20_000;
 const MAX_RETRIES = 2;
+/** The largest file that is held whole is SPP's year of generation, 18 MB. */
+const MOST_REPLY_BYTES = 32_000_000;
 /** A source that asks for a longer wait than this isn't tried again in the same call. */
 const MAX_RETRY_DELAY_MS = 5_000;
 /** Bytes kept of the body of an expected non-2xx reply. A longer one loses its middle. */
@@ -143,6 +149,23 @@ function expectedReply(error: unknown, expect: readonly number[]): Response | un
   return new Response(typeof body === 'string' && body !== '' ? body : null, { status, headers });
 }
 
+/** The same reply, whose body fails once more than `maxBytes` of it came. */
+function limitBody(reply: Response, maxBytes: number, report: string): Response {
+  if (!reply.body) return reply;
+  let receivedBytes = 0;
+  const counted = new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      receivedBytes += chunk.length;
+      if (receivedBytes > maxBytes) {
+        throw unexpectedReply(report, `the reply is over ${maxBytes / 1_000_000} MB`);
+      }
+      controller.enqueue(chunk);
+    },
+  });
+  const { headers, status } = reply;
+  return new Response(reply.body.pipeThrough(counted), { headers, status });
+}
+
 /** Sends the request once and reads the reply, both inside the pacer's slot. */
 async function sendOnce<T>(
   request: SourceRequest,
@@ -155,22 +178,26 @@ async function sendOnce<T>(
     costMs,
     expect = [],
     headers,
+    maxBytes = MOST_REPLY_BYTES,
     method = 'GET',
     omitErrorBody,
+    redirect,
     report,
     url,
   } = request;
   const context = withExtra(scope.ctx, { report });
   let reply: Response;
   try {
-    reply = await fetchWithTimeout(url, Math.max(MIN_ATTEMPT_MS, 2 * costMs), context, {
+    const sent = await fetchWithTimeout(url, Math.max(MIN_ATTEMPT_MS, 2 * costMs), context, {
       method,
       signal,
       ...(headers && { headers: { ...headers } }),
+      ...(redirect && { redirect }),
       errorBodyLimit: omitErrorBody ? 0 : EXPECTED_BODY_BYTES,
       errorHeaders: KEPT_HEADERS,
       expectedStatuses: [...expect],
     });
+    reply = limitBody(sent, maxBytes, report);
   } catch (error) {
     const expected = expectedReply(error, expect);
     if (!expected) throw error;
@@ -300,6 +327,10 @@ export function fetchRange(
 ): Promise<RangeReply | undefined> {
   const { range, report, totalBytes: expectedBytes } = request;
   const { lengthBytes, startByte } = range;
+  // Places in a file come from what the source says of it.
+  if (lengthBytes > MOST_REPLY_BYTES) {
+    return Promise.reject(unexpectedReply(report, `the part to read has ${lengthBytes} bytes`));
+  }
   const headers = {
     ...request.headers,
     // A range of a compressed reply would be a range of other bytes.

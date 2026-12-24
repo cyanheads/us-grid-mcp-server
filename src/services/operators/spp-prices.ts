@@ -197,6 +197,7 @@ const dayPart = (
 
 /** A full real-time day is about 52 MB of text, read in ranges of this size. */
 const RANGE_BYTES = 2_000_000;
+const MOST_RANGES = 128;
 
 /**
  * SPP's day-ahead and real-time markets opened on this day. The portal has files from as early as
@@ -292,6 +293,9 @@ export function createPrices(deps: SppDeps) {
       if (index === 0) {
         if (reply) {
           const count = Math.ceil(reply.totalBytes / RANGE_BYTES);
+          if (count > MOST_RANGES) {
+            throw unexpectedReply(request.report, `the file has ${reply.totalBytes} bytes`);
+          }
           file = { count, joiner: joinRanges(count), reply };
           await parse(inner, index, reply.bytes);
         }

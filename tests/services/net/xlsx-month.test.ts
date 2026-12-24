@@ -36,6 +36,23 @@ const UNREADABLE = {
   data: { reason: 'unreadable_workbook' },
 };
 
+/** A workbook with a sheet for January, and one of its files replaced. */
+const packParts = (replaced: { name: string; text: string }): Uint8Array =>
+  buildZip(
+    [
+      {
+        name: 'xl/workbook.xml',
+        text: '<sheets><sheet name="Jan" sheetId="1" r:id="rId1"/></sheets>',
+      },
+      {
+        name: 'xl/_rels/workbook.xml.rels',
+        text: '<Relationship Id="rId1" Target="worksheets/Sheet1.xml"/>',
+      },
+      { name: 'xl/sharedStrings.xml', text: '<sst></sst>' },
+      { name: 'xl/worksheets/Sheet1.xml', text: '<sheetData></sheetData>' },
+    ].map((file) => (file.name === replaced.name ? replaced : file)),
+  );
+
 describe('months', () => {
   it('are found by the names of the sheets, whatever their order', () => {
     const names = NAMES.toReversed();
@@ -167,6 +184,33 @@ describe('a file of another shape', () => {
     expect(thrown(() => january('<row r="1"><c s="1"><v>7</v></c></row>'))).toMatchObject(
       UNREADABLE,
     );
+  });
+
+  it.each([
+    ['a cell', '<row r="1"><c r="A1"><v>7</v></c><c r="B1"'],
+    ['its first cell', '<row r="1"><c '],
+    ['a value', '<row r="1"><c r="A1"><v>7'],
+    ['the name of a column', '<row r="1"><c r="A1><v>7</v></c></row>'],
+  ])('ends inside %s', (_, rows) => {
+    // No other tag follows, so nothing after the cut closes it.
+    const sheet = { name: 'xl/worksheets/Sheet1.xml', text: `<sheetData>${rows}` };
+    expect(thrown(() => rowsIn(packParts(sheet), 1))).toMatchObject(UNREADABLE);
+  });
+
+  it.each([
+    ['a tag', '<t<si/'],
+    ['the text', '<si><t>half</si>'],
+  ])('has shared text that ends inside %s', (_, text) => {
+    const strings = { name: 'xl/sharedStrings.xml', text };
+    expect(thrown(() => openMonthWorkbook(packParts(strings)))).toMatchObject(UNREADABLE);
+  });
+
+  it('has a cell past the last column a workbook can have', () => {
+    const row = (column: string) => `<row r="1"><c r="${column}1"><v>7</v></c></row>`;
+    expect(january(row('XFD'))[0]).toHaveLength(16_384);
+    for (const column of ['XFE', 'ZZZZ', 'ZZZZZZZZZZZZ']) {
+      expect(thrown(() => january(row(column)))).toMatchObject(UNREADABLE);
+    }
   });
 
   it.each([

@@ -33,12 +33,19 @@ function unescapeXml(text: string): string {
   return text.replace(/&(?:amp|lt|gt|quot|apos);/g, (entity) => ENTITIES.get(entity) ?? entity);
 }
 
+/** Where `closing` next is. Throws without one, because the text around it was cut. */
+function closedAt(xml: string, closing: string, from: number): number {
+  const at = xml.indexOf(closing, from);
+  if (at < 0) throw unreadable('a part of it is cut short');
+  return at;
+}
+
 /** The value of an attribute in the text of a tag. */
 function attribute(tag: string, name: string): string | undefined {
   const start = tag.indexOf(` ${name}="`);
   if (start < 0) return;
   const from = start + name.length + 3;
-  return unescapeXml(tag.slice(from, tag.indexOf('"', from)));
+  return unescapeXml(tag.slice(from, closedAt(tag, '"', from)));
 }
 
 /** The text of every `<name …>` tag, without its brackets. */
@@ -61,8 +68,8 @@ function readSharedStrings(xml: string): string[] {
     if (end < 0) break;
     let value = '';
     while (textAt >= 0 && textAt < end) {
-      const open = xml.indexOf('>', textAt);
-      if (xml[open - 1] !== '/') value += xml.slice(open + 1, xml.indexOf('</t>', open));
+      const open = closedAt(xml, '>', textAt);
+      if (xml[open - 1] !== '/') value += xml.slice(open + 1, closedAt(xml, '</t>', open));
       textAt = xml.indexOf('<t', open);
     }
     strings.push(unescapeXml(value));
@@ -71,6 +78,9 @@ function readSharedStrings(xml: string): string[] {
 }
 
 const CODE_A = 65;
+
+/** `XFD`, the last column a workbook can have. */
+const LAST_COLUMN = 16_383;
 
 /** The position of the column in a cell reference: 0 for `A7`, 26 for `AA7`. */
 export function columnOf(reference: string): number {
@@ -97,16 +107,18 @@ function readRows(
     const rowEnd = nextRow < 0 ? xml.length : nextRow;
     cells.length = 0;
     while (cellAt >= 0 && cellAt < rowEnd) {
-      const tagEnd = xml.indexOf('>', cellAt);
+      const tagEnd = closedAt(xml, '>', cellAt);
       const nextCell = xml.indexOf('<c ', tagEnd);
       const cellEnd = nextCell < 0 ? xml.length : nextCell;
       const tag = xml.slice(cellAt, tagEnd);
       if (valueAt >= 0 && valueAt < tagEnd) valueAt = xml.indexOf('<v>', tagEnd);
       if (valueAt >= 0 && valueAt < cellEnd) {
-        const text = xml.slice(valueAt + 3, xml.indexOf('</v>', valueAt));
+        const text = xml.slice(valueAt + 3, closedAt(xml, '</v>', valueAt));
         const column = columnOf(attribute(tag, 'r') ?? '');
         const value = tag.includes(' t="s"') ? strings[Number(text)] : unescapeXml(text);
-        if (column < 0 || value === undefined) throw unreadable('a cell has no place or no text');
+        if (column < 0 || column > LAST_COLUMN || value === undefined) {
+          throw unreadable('a cell has no place or no text');
+        }
         while (cells.length < column) cells.push('');
         cells[column] = value;
       }
