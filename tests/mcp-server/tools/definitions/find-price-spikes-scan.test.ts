@@ -16,6 +16,7 @@ import {
   datesFrom,
   dayOf,
   endsIn,
+  LOAD_ZONES,
   POINTS,
   sent,
   siteWith,
@@ -23,7 +24,13 @@ import {
 import { nyisoDays, priceFile, type Spikes } from '../../../helpers/nyiso-days.js';
 import type { Surfaces } from '../../../helpers/surfaces.js';
 import { status } from '../../../helpers/upstream.js';
-import { balanceFile, eiaHost, HOSTS, openGrid } from '../../../helpers/whole-grid.js';
+import {
+  balanceFile,
+  eiaHost,
+  HOSTS,
+  openGrid,
+  withFilledDemand,
+} from '../../../helpers/whole-grid.js';
 import { buildZip } from '../../../helpers/zip.js';
 
 restoreClockAfterEach();
@@ -296,7 +303,11 @@ describe('what is scanned', () => {
       threshold: 200,
       include_context: false,
     };
-    const market = marketOf(await grid.run(findPriceSpikesTool, ask));
+    const result = await grid.run(findPriceSpikesTool, ask);
+    const market = marketOf(result);
+    expect(result.structured.notice).toContain(
+      'where named LONGIL and N.Y.C., and a scan covers all of NYISO, so events can be anywhere in it. For one location alone, call usgrid_get_prices.',
+    );
     expect(market.requested.map(({ location, text }) => [text, location?.id])).toEqual([
       ['Long Island', 'LONGIL'],
       ['NYISO', undefined],
@@ -305,6 +316,31 @@ describe('what is scanned', () => {
     expect(market.scanned?.locations).toHaveLength(11);
     const marked = market.events?.[0]?.prices_at_peak.filter(({ requested }) => requested);
     expect(marked?.map(({ location_id }) => location_id)).toEqual(['LONGIL', 'N.Y.C.']);
+  });
+
+  it('says what the market leaves out of the place it was named by', async () => {
+    const grid = openGrid(NOW, { [HOSTS.nyiso]: newYork(SPIKES), [HOSTS.caisoOasis]: status(503) });
+    const ask = { where: ['California', 'NYISO'], ...WINDOW, include_context: false };
+    const { markets } = (await grid.run(findPriceSpikesTool, ask)).structured as {
+      markets: Market[];
+    };
+    expect(markets.map(({ requested }) => requested)).toEqual([
+      [{ text: 'California', note: expect.stringMatching(/^Covers most of California .*LDWP/) }],
+      [{ text: 'NYISO' }],
+    ]);
+  });
+
+  it('names a zone of the market that has no price at all', async () => {
+    const zones = LOAD_ZONES.filter((zone) => zone !== 'WEST');
+    const days = ['20261210', '20261211', '20261212'].map((date) => {
+      const day = date.replace(/(....)(..)(..)/, '$1-$2-$3');
+      return [`${date}realtime_zone.csv`, sent(priceFile(endsIn(...dayOf(day), 5), {}, zones))];
+    });
+    const grid = openGrid(NOW, { [HOSTS.nyiso]: newYork({}, Object.fromEntries(days)) });
+    const ask = { where: ['NYISO'], ...WINDOW, include_context: false };
+    const result = await grid.run(findPriceSpikesTool, ask);
+    expect(marketOf(result).outcome).toBe('ok');
+    expect(result.structured.notice).toContain('NYISO:WEST has no price in this window.');
   });
 
   it('is the market with a point added that is not one of its zones, and says where that lacks prices', async () => {
@@ -354,13 +390,17 @@ describe('what is scanned', () => {
     const grid = openGrid(NOW, {
       [HOSTS.caisoOasis]: seattle,
       [HOSTS.eiaFiles]: eiaHost({
-        BALANCE_2026_Jul_Dec: balanceFile([
-          { key: 'SCL', start: '2026-12-01T08:00Z', end: '2026-12-22T08:00Z' },
-        ]),
+        BALANCE_2026_Jul_Dec: withFilledDemand(
+          balanceFile([{ key: 'SCL', start: '2026-12-01T08:00Z', end: '2026-12-22T08:00Z' }]),
+          'SCL',
+          ['2026-12-11T18:00Z'],
+        ),
       }),
     });
     const ask = { where: ['Seattle'], ...WINDOW, threshold: 300 };
-    const market = marketOf(await grid.run(findPriceSpikesTool, ask));
+    const result = await grid.run(findPriceSpikesTool, ask);
+    const market = marketOf(result);
+    expect(result.structured.notice).not.toContain('usgrid_get_prices');
     expect(market.scanned?.locations).toEqual([{ id: 'ELAP_SCL-APND', minutes_covered: 4_320 }]);
     expect(shortOf(market)).toEqual([
       '2026-12-11T18:20..2026-12-11T18:25, 5 min, 321.5 at ELAP_SCL-APND 18:20',
@@ -370,7 +410,12 @@ describe('what is scanned', () => {
     ]);
     // Conditions are the city utility's own, which only EIA has.
     expect(market.events?.[0]?.context_region).toBe('SCL');
-    expect(market.events?.[0]?.context).toHaveLength(2);
+    const [before, during] = market.events?.[0]?.context ?? [];
+    expect(before).toMatchObject({ demand_mw: expect.any(Number), error_mw: expect.any(Number) });
+    expect(before).not.toHaveProperty('estimated');
+    // EIA filled this one in.
+    expect(during).toMatchObject({ demand_mw: expect.any(Number), estimated: true });
+    expect(during).not.toHaveProperty('error_mw');
   });
 
   it('is today and the six days before it when no window is sent', async () => {

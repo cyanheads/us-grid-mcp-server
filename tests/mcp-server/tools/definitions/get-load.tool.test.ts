@@ -21,6 +21,7 @@ import {
   openGrid,
   outlookHost,
   subRegionFile,
+  withFilledDemand,
 } from '../../../helpers/whole-grid.js';
 
 restoreClockAfterEach();
@@ -39,7 +40,12 @@ interface Result {
   outcome: string;
   region?: { id: string; matched_on: string };
   requested: string;
-  rows?: { demand_mw?: number; interval_start: string; minutes: number }[];
+  rows?: {
+    day_ahead_forecast_mw?: number;
+    demand_mw?: number;
+    interval_start: string;
+    minutes: number;
+  }[];
   rows_total?: number;
   sources?: { basis: string; source: string }[];
   summary?: Record<string, unknown>;
@@ -281,6 +287,72 @@ describe('demand from EIA', () => {
       await openAll().run(getLoadTool, { regions: ['PJM'], ...DAY, source: 'eia' }),
     );
     expect(pjm.notice).not.toMatch(/batteries|SPP/);
+  });
+
+  it('has no error where EIA filled in the demand, and says for how many hours', async () => {
+    const filled = withFilledDemand(eiaFixture('eia-balance-20261221-three-regions.csv'), 'PJM', [
+      '2026-12-21T07:00Z',
+      '2026-12-21T08:00Z',
+    ]);
+    const grid = openGrid(NOW, {
+      [HOSTS.eiaFiles]: eiaHost({ BALANCE_2026_Jul_Dec: filled }),
+    });
+    const ask = { regions: ['PJM'], ...DAY, source: 'eia' };
+    const { notice, results } = loadIn(await grid.run(getLoadTool, ask));
+    const [pjm] = results;
+    for (const row of pjm?.rows?.slice(2, 4) ?? []) {
+      expect(row).toMatchObject({ estimated: true });
+      expect(row.demand_mw).toBe(row.day_ahead_forecast_mw);
+      expect(row).not.toHaveProperty('error_mw');
+    }
+    expect(pjm?.summary).toMatchObject({ error_rows: 22, estimated_rows: 2 });
+    expect(notice).toContain(
+      'EIA filled in the demand of PJM for 2 hours, often with the forecast itself, so those hours have no error.',
+    );
+    expect(notice).not.toContain('has no forecast');
+  });
+
+  it('has no forecast where the file has 0 for one, and says for how many hours', async () => {
+    // EIA's file has 46 such hours for New York in the second half of 2026, among real forecasts.
+    const file = eiaFixture('eia-balance-20261221-three-regions.csv')
+      .replace(/^(PJM,12\/21\/2026,(?:3|4),[^,]*,[^,]*),\d+,/gm, '$1,0,')
+      .replace(/^(ERCO,12\/21\/2026,5,[^,]*,[^,]*),\d+,/m, '$1,-46,');
+    const grid = openGrid(NOW, {
+      [HOSTS.eiaFiles]: eiaHost({ BALANCE_2026_Jul_Dec: file }),
+    });
+    const ask = { regions: ['PJM', 'ERCOT'], ...DAY, source: 'eia' };
+    const { notice, results } = loadIn(await grid.run(getLoadTool, ask));
+    const [pjm, ercot] = results;
+    expect(pjm?.rows?.[1]).toHaveProperty('day_ahead_forecast_mw');
+    for (const row of pjm?.rows?.slice(2, 4) ?? []) {
+      expect(row).toMatchObject({ demand_mw: expect.any(Number) });
+      expect(row).not.toHaveProperty('day_ahead_forecast_mw');
+      expect(row).not.toHaveProperty('error_mw');
+    }
+    expect(pjm?.summary).toMatchObject({ error_rows: 22 });
+    // Below zero is what the authority filed, however odd.
+    expect(ercot?.rows?.[4]).toMatchObject({ day_ahead_forecast_mw: -46 });
+    expect(notice).toContain('PJM has no forecast for 2 of its 24 hours with demand');
+    expect(notice).not.toContain('ERCO has no forecast');
+  });
+
+  it('comes with which way its signs point', async () => {
+    const grid = openGrid(NOW, {
+      [HOSTS.eiaFiles]: eiaHost({
+        BALANCE_2026_Jul_Dec: eiaFixture('eia-balance-20261221-three-regions.csv'),
+      }),
+    });
+    const { notice } = loadIn(
+      await grid.run(getLoadTool, { regions: ['PJM'], ...DAY, source: 'eia' }),
+    );
+    expect(notice).toContain('error_mw is demand minus forecast.');
+    expect(notice).toContain(
+      'net_interchange_mw is generation minus demand: above zero is a net export.',
+    );
+    const zone = loadIn(
+      await openAll().run(getLoadTool, { regions: ['Chicago'], ...DAY, source: 'eia' }),
+    );
+    expect(zone.notice ?? '').not.toMatch(/net_interchange_mw|error_mw/);
   });
 
   it('has the net interchange that an operator’s lacks, but not that of a zone', async () => {

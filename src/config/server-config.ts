@@ -5,7 +5,7 @@
  */
 
 import { z } from '@cyanheads/mcp-ts-core';
-import { parseEnvConfig } from '@cyanheads/mcp-ts-core/config';
+import { normalizeEnv, parseEnvConfig } from '@cyanheads/mcp-ts-core/config';
 import type { OperatorId } from '@/services/grid/types.js';
 import { OPERATOR_IDS, parseOperatorId } from '@/services/operators/operator-ids.js';
 
@@ -74,4 +74,12 @@ export function isDataframeDropEnabled(): boolean {
   return parseEnvConfig(DropGateSchema, {
     dataframeDropEnabled: ENV_NAMES.dataframeDropEnabled,
   }).dataframeDropEnabled;
+}
+
+/**
+ * Whether `stage: true` can store tables: on unless `CANVAS_PROVIDER_TYPE` is `none`, since the entry
+ * point sets it to `duckdb` when it's unset. Read at import, like the gate above.
+ */
+export function isStagingEnabled(): boolean {
+  return normalizeEnv({ provider: process.env.CANVAS_PROVIDER_TYPE }).provider !== 'none';
 }

@@ -75,10 +75,18 @@ describe('a series cut short', () => {
       const text =
         'Reading stopped at 2026-07-04T07:00:00Z. For the rest, call again for this item with start set to that time and the same end.';
       expect(guide({ gaps, hasRows: true })).toBe(text);
-      // Out of time before the first row. Out of rows can't happen then.
-      if (reason === 'time_budget') expect(guide({ gaps })).toBe(text);
     },
   );
+
+  it('before its first row is sent again as it was, since a new start would be the same one', () => {
+    const stopped = gap('2026-07-04T07:00Z', '2026-12-01T08:00Z', 'time_budget');
+    expect(guide({ gaps: [stopped] })).toBe(
+      'Time ran out before the first rows were complete. Send the same call again; what was read is kept.',
+    );
+    // Past hours the source doesn't have, there is a later start to send.
+    const old = gap('2026-07-01T07:00Z', '2026-07-04T07:00Z', 'missing_upstream');
+    expect(guide({ gaps: [old, stopped] })).toContain('Reading stopped at 2026-07-04T07:00:00Z.');
+  });
 
   it('in a scan is sent again whole, so that events are measured against one line', () => {
     const gaps = [gap('2026-07-04T07:00Z', '2026-12-01T08:00Z', 'time_budget')];
@@ -222,7 +230,9 @@ describe('a window before the source begins', () => {
     expect(ercot('7RNCHSLR_ALL', 'day_ahead')).toBe('ERCOT starts at 2026-11-23');
     const before2010 = old('2009-06-01T05:00Z', '2009-06-02T05:00Z');
     for (const id of ['HB_NORTH', 'LZ_HOUSTON']) {
-      expect(startOf({ source: 'ERCOT', id, gaps: before2010 })?.[1]).toBe('ERCOT starts at 2010');
+      expect(startOf({ source: 'ERCOT', id, gaps: before2010 })?.[1]).toBe(
+        'ERCOT starts at 2010-12-01',
+      );
     }
   });
 
@@ -270,14 +280,27 @@ describe('a window the source has nothing for', () => {
 
   it('is laid to EIA where EIA was the one asked', () => {
     const gaps = nothing.map((hole) => ({ ...hole, source: 'EIA' as const }));
-    expect(guide({ source: 'NYISO', asked: 'demand', id: 'NYIS', gaps })).toContain(
-      'EIA has nothing for NYIS in this window.',
+    // A region has one ID, so there is no other to look for.
+    expect(guide({ source: 'NYISO', asked: 'demand', id: 'NYIS', gaps })).toBe(
+      `EIA has nothing for NYIS in this window. Try another window; ${HISTORY}`,
     );
   });
 
   it('is a hole that will stay, beside rows', () => {
     expect(guide({ source: 'NYISO', id: 'LONGIL', gaps: nothing, hasRows: true })).toBe(
       'NYISO has nothing for LONGIL from 2026-12-20T08:00:00Z to 2026-12-21T08:00:00Z. Asking again will not add it.',
+    );
+    // EIA has demand and generation by the hour for the same areas.
+    expect(
+      guide({
+        source: 'NYISO',
+        asked: 'demand',
+        id: 'NYIS',
+        hasRows: true,
+        gaps: [gap('2026-11-19T04:00Z', '2026-11-19T04:55Z', 'missing_upstream')],
+      }),
+    ).toBe(
+      'NYISO has nothing for NYIS from 2026-11-19T04:00:00Z to 2026-11-19T04:55:00Z. Asking again will not add it, but source "eia" may have the whole hour.',
     );
   });
 
@@ -313,7 +336,7 @@ describe('hours after the end of EIA’s files', () => {
     }),
   ];
   const DEMAND =
-    "EIA's keyless files run through 2026-12-22T05:00:00Z. Ask for a window ending by then, or have the operator of this server set EIA_API_KEY to add later hours.";
+    "EIA's keyless files run through 2026-12-22T05:00:00Z. Ask for a window ending by then, or have the operator of this server set a working EIA_API_KEY to add later hours.";
   const MIX = `${DEMAND} Even with a key, EIA's fuel mix runs only to about the end of yesterday.`;
 
   it('need a key, which does little for the fuel mix', () => {
@@ -330,7 +353,7 @@ describe('hours after the end of EIA’s files', () => {
 
   it('are said to be past the files when the end of the files is not known', () => {
     expect(needsEiaKeyGuidance('demand', undefined)).toBe(
-      "EIA's keyless files end before this window. Ask for an earlier one, or have the operator of this server set EIA_API_KEY to add later hours.",
+      "EIA's keyless files end before this window. Ask for an earlier one, or have the operator of this server set a working EIA_API_KEY to add later hours.",
     );
   });
 });
@@ -357,7 +380,7 @@ describe('several holes', () => {
       [
         'Reading stopped at 2026-12-23T12:00:00Z. For the rest, call again for this item with start set to that time and the same end.',
         'ERCOT did not answer for 2026-12-23T06:00:00Z to 2026-12-23T08:00:00Z. Ask for that window again in a few minutes.',
-        "EIA's keyless files run through 2026-12-22T06:00:00Z. Ask for a window ending by then, or have the operator of this server set EIA_API_KEY to add later hours.",
+        "EIA's keyless files run through 2026-12-22T06:00:00Z. Ask for a window ending by then, or have the operator of this server set a working EIA_API_KEY to add later hours.",
         'EIA has nothing for ERCO from 2009-01-01T06:00:00Z to 2009-01-02T06:00:00Z. Asking again will not add it.',
       ].join(' '),
     );

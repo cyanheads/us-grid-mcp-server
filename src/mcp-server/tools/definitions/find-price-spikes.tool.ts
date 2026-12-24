@@ -145,6 +145,10 @@ const conditionsOutput = z
       .describe(
         'Demand minus the day-ahead forecast, or minus the latest one where there is no day-ahead forecast, in MW.',
       ),
+    estimated: z
+      .boolean()
+      .optional()
+      .describe('True when EIA filled in this demand, which then has no error.'),
     mw: fuelMwOutput.optional(),
     imports_mw: z
       .number()
@@ -211,6 +215,12 @@ const marketOutput = z
               .omit({ alternates: true })
               .optional()
               .describe('The price point the text resolved to.'),
+            note: z
+              .string()
+              .optional()
+              .describe(
+                'What to know where the text names a whole market, such as what it leaves out.',
+              ),
           })
           .describe('One text. It has a location when it named one, and none for a whole market.'),
       )
@@ -286,6 +296,8 @@ type MarketResult = z.infer<typeof marketOutput>;
 
 /** A text of `where`, and the location it named, if it named one. */
 interface Requested {
+  /** What the text covers beside the market, or doesn't. */
+  note?: string | undefined;
   place?: PricedPlace;
   text: string;
 }
@@ -349,8 +361,12 @@ async function findTargets(texts: readonly string[], call: CallScope): Promise<E
       continue;
     }
     const market = wholeMarket(place);
-    if (market) add(market, market, [], { text });
-    else {
+    if (market) {
+      // Texas is more than ERCOT, which the region of the same name says.
+      const region = await places.resolve(text, 'region', call);
+      const isSame = region.kind === 'region' && region.region.key === marketRegion(market).key;
+      add(market, market, [], { note: isSame ? region.region.note : undefined, text });
+    } else {
       entries.set(`"${text}"`, {
         unpriced: { requested: [{ text }], ...withoutPrice(place, config) },
       });
@@ -468,6 +484,7 @@ function toConditions(
       latest_forecast_mw: roundMw(row.latestForecastMw),
     }),
     ...(error && { error_mw: roundMw(error.errorMw) }),
+    ...(row?.estimated && { estimated: true }),
     ...(mix && {
       mw: Object.fromEntries(Object.entries(mix.mw).map(([fuel, mw]) => [fuel, roundMw(mw)])),
     }),
@@ -527,8 +544,8 @@ interface Asked {
 
 /** One market's result, and what the rest of the response has to know about it. */
 interface Answer {
-  /** Locations asked for that have a price for less of the window than the market. */
-  lacking: string[];
+  /** What the scan covers beyond the places asked for, or doesn't cover. */
+  notices: string[];
   result: MarketResult;
   scan?: PriceScan;
 }
@@ -645,8 +662,8 @@ interface Shown {
 
 const toHead = (requested: readonly Requested[], operator: OperatorModule, type: MarketType) =>
   ({
-    requested: requested.map(({ place, text }) => {
-      if (!place) return { text };
+    requested: requested.map(({ note, place, text }) => {
+      if (!place) return { text, ...(note !== undefined && { note }) };
       // The other points for the place are in the same scan.
       const { alternates: _alternates, ...location } = toLocation(place, operator.timeZone);
       return { text, location };
@@ -668,7 +685,7 @@ async function answer(
   if (!leads.some(({ marketTypes }) => marketTypes.includes(type))) {
     const head = toHead(requested, operator, type);
     return {
-      lacking: [],
+      notices: [],
       result: { ...head, outcome: 'no_data', guidance: realTimeOnlyGuidance() },
     };
   }
@@ -699,13 +716,27 @@ async function answer(
     }),
   );
   const mostMs = Math.max(0, ...leads.map(({ id }) => scan.coveredMs.get(id) ?? 0));
+  const asPoints = new Set(requested.flatMap(({ place }) => (place ? pointText(place.point) : [])));
+  const without = mostMs > 0 ? leads.filter(({ id }) => !scan.coveredMs.get(id)) : [];
   return {
-    lacking: extras
-      .filter(({ id }) => (scan.coveredMs.get(id) ?? 0) < mostMs)
-      .map(
-        (point) =>
-          `${pointText(point)} has prices for ${roundMinutes((scan.coveredMs.get(point.id) ?? 0) / MINUTE_MS)} of the ${roundMinutes(mostMs / MINUTE_MS)} minutes scanned, so an event there can be missing.`,
-      ),
+    notices: [
+      ...(asPoints.size > 0 && leads.length > 1
+        ? [
+            `where named ${wordList(asPoints)}, and a scan covers all of ${operator.id}, so events can be anywhere in it. For one location alone, call usgrid_get_prices.`,
+          ]
+        : []),
+      ...(without.length > 0
+        ? [
+            `${wordList(without.map(pointText))} ${without.length === 1 ? 'has' : 'have'} no price in this window.`,
+          ]
+        : []),
+      ...extras
+        .filter(({ id }) => (scan.coveredMs.get(id) ?? 0) < mostMs)
+        .map(
+          (point) =>
+            `${pointText(point)} has prices for ${roundMinutes((scan.coveredMs.get(point.id) ?? 0) / MINUTE_MS)} of the ${roundMinutes(mostMs / MINUTE_MS)} minutes scanned, so an event there can be missing.`,
+        ),
+    ],
     result: pageResult(target, asked, { found, scan, shown, window }),
     scan,
   };
@@ -746,7 +777,7 @@ export const findPriceSpikesTool = tool('usgrid_find_price_spikes', {
       .boolean()
       .optional()
       .describe('True when some market has more events than this page holds.'),
-    shown: z.number().optional().describe('Events on this page.'),
+    shown: z.number().optional().describe('Events on this page, in all markets together.'),
     cap: z.number().optional().describe('The event limit applied to each market.'),
   },
   errors: [INVALID_WINDOW, ALL_SOURCES_UNAVAILABLE],
@@ -824,7 +855,7 @@ export const findPriceSpikesTool = tool('usgrid_find_price_spikes', {
       entries.map(
         async (entry): Promise<Answer> =>
           entry.unpriced
-            ? { lacking: [], result: entry.unpriced }
+            ? { notices: [], result: entry.unpriced }
             : answer(entry, input, paging, scope),
       ),
     );
@@ -859,7 +890,7 @@ export const findPriceSpikesTool = tool('usgrid_find_price_spikes', {
       shown: events.length,
       notices: [
         clamped,
-        ...answers.flatMap(({ lacking }) => lacking),
+        ...answers.flatMap(({ notices }) => notices),
         events.some(({ context }) => context)
           ? 'Conditions are shown beside a price and are not its cause.'
           : undefined,

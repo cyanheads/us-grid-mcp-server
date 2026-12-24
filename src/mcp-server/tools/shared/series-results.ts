@@ -9,7 +9,7 @@ import { utcIso } from '@/services/grid/clock.js';
 import { hourOf } from '@/services/grid/series.js';
 import type { Gap, Interval, Segment, Series, SourceId } from '@/services/grid/types.js';
 import { type SeriesQuestion, seriesGuidance } from './guidance.js';
-import { datasetOutput, nextStart } from './schemas.js';
+import { datasetOutput, isStuck, nextStart } from './schemas.js';
 
 const HOUR_MS = 3_600_000;
 
@@ -163,7 +163,7 @@ export function outcomeDetails(question: SeriesQuestion): {
   const guidance = seriesGuidance(question);
   const throughMs = gaps.find((gap) => gap.availableThroughMs !== undefined)?.availableThroughMs;
   const retryAfterSec = retryAfter(gaps);
-  const from = nextStart(gaps);
+  const from = isStuck(question.series) ? undefined : nextStart(gaps);
   return {
     ...(guidance !== undefined && { guidance }),
     ...(throughMs !== undefined && { available_through: utcIso(throughMs) }),

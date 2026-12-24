@@ -171,9 +171,11 @@ describe('a window', () => {
       mean: 38.91667,
       mean_congestion: 2,
       mean_loss: 1,
-      min: { price: -10, interval_start: '2026-12-22T20:00:00Z' },
+      // One interval each, which an hourly row can be far from.
+      min: { price: -10, interval_start: '2026-12-22T20:00:00Z', minutes: 5 },
       max: {
         price: 398,
+        minutes: 5,
         interval_start: '2026-12-22T14:20:00Z',
         interval_start_local: '2026-12-22T09:20:00-05:00',
       },

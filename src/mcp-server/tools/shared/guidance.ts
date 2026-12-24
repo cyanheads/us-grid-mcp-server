@@ -17,8 +17,9 @@ import type {
   Series,
   SourceId,
 } from '@/services/grid/types.js';
+import { FIRST_PRICE_DATE as ERCOT_FIRST_PRICE_DATE } from '@/services/operators/ercot.js';
 import type { RegionMatch } from '@/services/places/types.js';
-import { nextStart, priceOutcome } from './schemas.js';
+import { isStuck, nextStart, priceOutcome } from './schemas.js';
 
 /** What a series holds. Prices go by their market type. */
 export type Asked = MarketType | 'demand' | 'generation';
@@ -55,7 +56,10 @@ export const GENERATION_ONLY_AUTHORITIES: ReadonlySet<string> = new Set([
   'YAD',
 ]);
 
-/** First day in EIA's half-year files. Demand by authority starts three years before the rest. */
+/**
+ * First day in EIA's half-year files. Demand by authority starts three years before the rest. Some
+ * areas have their first hour days or weeks later.
+ */
 export const EIA_HISTORY_START = {
   demand: '2015-07-01',
   generation: '2018-07-01',
@@ -64,9 +68,6 @@ export const EIA_HISTORY_START = {
 
 /** CAISO keeps this many months of prices. */
 export const CAISO_HISTORY_MONTHS = 39;
-
-/** First yearly price workbook for ERCOT's hubs and load zones. */
-export const ERCOT_HISTORY_START = '2010';
 
 /** ERCOT's price files for every other point are kept only this many days. */
 export const ERCOT_NODE_HISTORY_DAYS = { real_time: 7, day_ahead: 31 } as const satisfies Record<
@@ -95,7 +96,7 @@ function historyStart({ asked, id, source }: SeriesQuestion): string | undefined
   if (source === 'CAISO') return monthsBefore(today(), CAISO_HISTORY_MONTHS);
   if (source !== 'ERCOT') return;
   return /^(?:HB|LZ)_/.test(id)
-    ? ERCOT_HISTORY_START
+    ? ERCOT_FIRST_PRICE_DATE
     : addDays(today(), -ERCOT_NODE_HISTORY_DAYS[asked]);
 }
 
@@ -129,7 +130,7 @@ function wholeWindowText(
   gaps: readonly Gap[],
   question: SeriesQuestion,
 ): string {
-  const { id, source } = question;
+  const { asked, id, source } = question;
   switch (reason) {
     case 'not_published_yet': {
       const expected = availableFrom(gaps);
@@ -145,7 +146,7 @@ function wholeWindowText(
       return `${isBeforeStart ? `${source} starts at ${start}` : `${source} has nothing this far back`}. Ask for a later window; ${HISTORY_POINTER}`;
     }
     default:
-      return `${source} has nothing for ${id} in this window. Try another window, or check the id with usgrid_find_locations.`;
+      return `${source} has nothing for ${id} in this window. Try another window${isPriceType(asked) ? ', or check the id with usgrid_find_locations.' : `; ${HISTORY_POINTER}`}`;
   }
 }
 
@@ -153,15 +154,18 @@ function wholeWindowText(
 function partText(
   reason: GapReason,
   gaps: readonly Gap[],
-  { asked, gapsIn = 'gaps', isScan, id, source }: SeriesQuestion,
+  { asked, gapsIn = 'gaps', isScan, id, series, source }: SeriesQuestion,
 ): string {
   const spans = spansOf(gaps, gapsIn);
   const those = gaps.length === 1 ? 'that window' : 'those windows';
   switch (reason) {
     case 'time_budget':
     case 'row_ceiling':
-      return isScan && reason === 'time_budget'
-        ? 'Send the same call again to finish the scan; finished days are kept.'
+      if (isScan && reason === 'time_budget') {
+        return 'Send the same call again to finish the scan; finished days are kept.';
+      }
+      return isStuck(series)
+        ? 'Time ran out before the first rows were complete. Send the same call again; what was read is kept.'
         : `Reading stopped at ${nextStart(gaps)}. For the rest, call again for this item with start set to that time and the same end.`;
     case 'upstream_unavailable':
       return `${source} did not answer for ${spans}. Ask for ${those} again in a few minutes.`;
@@ -176,7 +180,9 @@ function partText(
     case 'before_history':
       return `${source} starts at ${utcIso(Math.max(...gaps.map(({ endMs }) => endMs)))}, so nothing earlier is here; ${HISTORY_POINTER}`;
     case 'missing_upstream':
-      return `${source} has nothing for ${id} from ${spans}. Asking again will not add it.`;
+      return source === 'EIA' || isPriceType(asked)
+        ? `${source} has nothing for ${id} from ${spans}. Asking again will not add it.`
+        : `${source} has nothing for ${id} from ${spans}. Asking again will not add it, but source "eia" may have the whole hour.`;
   }
 }
 
@@ -268,7 +274,7 @@ export function needsEiaKeyGuidance(
     availableThroughMs === undefined
       ? "EIA's keyless files end before this window. Ask for an earlier one"
       : `EIA's keyless files run through ${utcIso(availableThroughMs)}. Ask for a window ending by then`;
-  const text = `${files}, or have the operator of this server set EIA_API_KEY to add later hours.`;
+  const text = `${files}, or have the operator of this server set a working EIA_API_KEY to add later hours.`;
   return asked === 'generation'
     ? `${text} Even with a key, EIA's fuel mix runs only to about the end of yesterday.`
     : text;

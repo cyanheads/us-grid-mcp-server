@@ -195,7 +195,7 @@ export function chargingNotices(
   );
   return countsCharging
     ? [
-        "EIA's demand for CISO and its sub-regions counts batteries as they charge, which added up to about 10,000 MW around midday in late 2026. The day-ahead forecast leaves charging out, so midday errors run high.",
+        "EIA's demand for CISO and its sub-regions counts batteries as they charge, up to about 10,000 MW around midday by late 2026. The day-ahead forecast leaves charging out, so midday errors run high.",
       ]
     : [];
 }

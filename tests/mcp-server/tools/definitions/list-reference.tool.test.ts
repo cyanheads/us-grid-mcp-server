@@ -438,7 +438,7 @@ describe('history', () => {
     expect(facts).toMatchObject({
       caiso_real_time_price: ['39 months ago', 5],
       caiso_day_ahead_price: ['39 months ago', 60],
-      ercot_real_time_price_hubs_and_load_zones: ['2010', 15],
+      ercot_real_time_price_hubs_and_load_zones: ['2010-12-01', 15],
       ercot_real_time_price_all_other_points: ['7 days ago', 15],
       ercot_day_ahead_price_all_other_points: ['31 days ago', 60],
       miso_real_time_price: ['2005-04-01', 5],

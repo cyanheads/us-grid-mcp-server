@@ -10,7 +10,6 @@ import { getServerConfig, type ServerConfig } from '@/config/server-config.js';
 import {
   CAISO_HISTORY_MONTHS,
   EIA_HISTORY_START,
-  ERCOT_HISTORY_START,
   ERCOT_NODE_HISTORY_DAYS,
   GENERATION_ONLY_AUTHORITIES,
 } from '@/mcp-server/tools/shared/guidance.js';
@@ -18,6 +17,7 @@ import { marketInput } from '@/mcp-server/tools/shared/schemas.js';
 import { FUELS, nativeFuelLabels } from '@/services/grid/fuels.js';
 import { SPP_LOAD_DAYS } from '@/services/grid/planner.js';
 import type { Fuel, OperatorId, SourceId } from '@/services/grid/types.js';
+import { FIRST_PRICE_DATE as ERCOT_FIRST_PRICE_DATE } from '@/services/operators/ercot.js';
 import { OPERATOR_IDS } from '@/services/operators/operator-ids.js';
 import { pointText, regionText } from '@/services/places/bundled-places.js';
 import { REGIONS } from '@/services/places/data/regions.data.js';
@@ -308,7 +308,7 @@ const HISTORY: readonly HistoryRow[] = [
     data: 'real_time_price',
     scope: 'hubs and load zones',
     description: 'Prices include reliability adders and have no component split.',
-    starts: ERCOT_HISTORY_START,
+    starts: ERCOT_FIRST_PRICE_DATE,
     delay: 'Minutes',
     minutes: 15,
     perCall: '3 years for one location',
@@ -318,7 +318,7 @@ const HISTORY: readonly HistoryRow[] = [
     data: 'day_ahead_price',
     scope: 'hubs and load zones',
     description: 'Prices have no component split.',
-    starts: ERCOT_HISTORY_START,
+    starts: ERCOT_FIRST_PRICE_DATE,
     delay: NEXT_DAY_AHEAD,
     minutes: 60,
     perCall: '4 years',
@@ -534,7 +534,7 @@ const HISTORY: readonly HistoryRow[] = [
     data: 'demand',
     scope: 'balancing authorities',
     description:
-      'With the day-ahead forecast and net interchange. An EIA key on this server adds the hours after the files end.',
+      'With the day-ahead forecast and net interchange. An EIA key on this server adds the hours after the files end. Some areas start days or weeks after the first day.',
     starts: EIA_HISTORY_START.demand,
     delay: 'About 2 days without a key, about 2 hours with one',
     minutes: 60,
@@ -544,7 +544,8 @@ const HISTORY: readonly HistoryRow[] = [
     source: 'EIA',
     data: 'demand',
     scope: 'sub-regions',
-    description: 'Demand only, with no forecast or interchange.',
+    description:
+      'Demand only, with no forecast or interchange. SPP starts on 2018-08-31, and ERCOT later still.',
     starts: EIA_HISTORY_START.subRegionDemand,
     delay: '2 to 11 days when checked, by area',
     minutes: 60,
@@ -554,7 +555,7 @@ const HISTORY: readonly HistoryRow[] = [
     source: 'EIA',
     data: 'generation',
     description:
-      'By fuel. Storage and geothermal have columns of their own from July 2024. Even with a key, the fuel mix ends at about the end of yesterday.',
+      'By fuel. Storage and geothermal have columns of their own from July 2024. Even with a key, the fuel mix ends at about the end of yesterday. Some areas start days or weeks after the first day, ERCOT on 2018-07-02.',
     starts: EIA_HISTORY_START.generation,
     delay: 'About 2 days without a key, about 1 day with one',
     minutes: 60,

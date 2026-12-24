@@ -11,6 +11,7 @@ import { restoreClockAfterEach, utc } from '../../../helpers/clock.js';
 import { eiaFixture } from '../../../helpers/eia.js';
 import { fixtureBytes } from '../../../helpers/fixtures.js';
 import type { Site } from '../../../helpers/market.js';
+import { fuelMixFile, sent } from '../../../helpers/nyiso.js';
 import { type Surfaces, toldError } from '../../../helpers/surfaces.js';
 import { openTableStore, setCalendar } from '../../../helpers/table-store.js';
 import { expectSame, noOasisData, nyisoSite, oasisHost } from '../../../helpers/tool-sites.js';
@@ -116,6 +117,27 @@ describe('without a window', () => {
       ],
       gaps: [],
     });
+  });
+
+  it('says how New York’s dual-fuel units compare with EIA’s gas', async () => {
+    // NYISO's file on 2026-12-20 had 3,108 MW of dual fuel beside 3,566 of gas, and EIA 6,779 of gas.
+    const ends = [utc('2026-12-23T22:10Z'), utc('2026-12-23T22:15Z')];
+    const mix = fuelMixFile(ends, (_, fuel) => (fuel === 'Dual Fuel' ? 3_108 : 3_566), [
+      'Dual Fuel',
+      'Natural Gas',
+    ]);
+    const grid = openGrid(NOW, {
+      [HOSTS.nyiso]: nyisoSite(NOW, { others: { '20261223rtfuelmix.csv': sent(mix) } }),
+    });
+    const { notice, results } = generationIn(
+      await grid.run(getGenerationTool, { regions: ['New York'] }),
+    );
+    expect(results[0]?.rows?.[0]).toMatchObject({ mw: { dual_fuel: 3_108, natural_gas: 3_566 } });
+    expect(notice).toContain('EIA counts most of their output as natural_gas');
+    const plain = generationIn(
+      await openNewYork().run(getGenerationTool, { regions: ['New York'] }),
+    );
+    expect(plain.notice ?? '').not.toContain('dual_fuel');
   });
 
   it('is all of an authority for a place inside it, and says where the place’s own demand is', async () => {

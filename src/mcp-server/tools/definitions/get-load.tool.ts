@@ -63,6 +63,7 @@ import {
   forecastError,
   hourlyLoad,
   type LoadSummary,
+  newestForecast,
   summarizeLoad,
 } from '@/services/grid/intervals.js';
 import { ownFeed, SPP_LOAD_DAYS } from '@/services/grid/planner.js';
@@ -72,6 +73,7 @@ import type { RegionMatch } from '@/services/places/types.js';
 
 /** Past this share of mean demand, a mean absolute error says the forecast isn't a benchmark. */
 const POOR_FORECAST_SHARE = 0.15;
+const HOUR_MS = 3_600_000;
 
 const mw = (description: string) => z.number().optional().describe(description);
 
@@ -82,7 +84,7 @@ const rowOutput = z
     day_ahead_forecast_mw: mw('Demand forecast made the day before, in MW.'),
     latest_forecast_mw: mw("The operator's newest demand forecast, in MW."),
     error_mw: mw(
-      'Demand minus the day-ahead forecast, in MW, or minus the latest forecast where there is no day-ahead one. Positive means demand came in above the forecast.',
+      'Demand minus the day-ahead forecast, in MW, or minus the latest forecast where there is no day-ahead one. Positive means demand came in above the forecast. Absent on an estimated row.',
     ),
     net_interchange_mw: mw(
       'Generation minus demand, in MW. Positive is a net export. Only EIA has it.',
@@ -107,6 +109,7 @@ const summaryOutput = z
         day_ahead_forecast_mw: mw('Day-ahead forecast for that interval, in MW.'),
         error_mw: mw('Demand minus forecast for that interval, in MW.'),
         net_interchange_mw: mw('Net interchange in that interval, in MW.'),
+        estimated: z.boolean().optional().describe('True when EIA filled in this demand.'),
       })
       .optional()
       .describe('The interval with the highest demand, the earliest on a tie.'),
@@ -124,7 +127,10 @@ const summaryOutput = z
     mean_demand_mw: mw('Mean demand, in MW.'),
     mean_error_mw: mw('Mean of demand minus forecast, in MW. Its sign shows a lean.'),
     mean_absolute_error_mw: mw('Mean size of the forecast error, in MW, whatever its sign.'),
-    error_rows: z.number().int().describe('Native intervals with both demand and a forecast.'),
+    error_rows: z
+      .number()
+      .int()
+      .describe('Native intervals with both measured demand and a forecast.'),
     error_forecast_kind: z
       .enum(['day_ahead', 'latest', 'mixed'])
       .optional()
@@ -214,6 +220,7 @@ function toSummary(summary: LoadSummary, timeZone: string): z.infer<typeof summa
         ...(peak.netInterchangeMw !== undefined && {
           net_interchange_mw: roundMw(peak.netInterchangeMw),
         }),
+        ...(peak.estimated && { estimated: true }),
       },
     }),
     ...(forecastPeak && {
@@ -268,6 +275,47 @@ const usesEiaForecast = ({ match, series }: LoadRead): boolean =>
       rows.some(({ dayAheadForecastMw }) => dayAheadForecastMw !== undefined),
   );
 
+/** An area whose source lacks some of its forecasts, and not all. */
+function forecastHoles({ match, series }: LoadRead): string[] {
+  const hours = new Map<number, boolean>();
+  for (const row of series.segments.flatMap(({ rows }) => rows)) {
+    if (row.demandMw === undefined) continue;
+    const hour = Math.floor(row.startMs / HOUR_MS);
+    hours.set(hour, hours.get(hour) || newestForecast(row) !== undefined);
+  }
+  const without = [...hours.values()].filter((hasForecast) => !hasForecast).length;
+  return without === 0 || without === hours.size
+    ? []
+    : [
+        `${regionText(match.region)} has no forecast for ${without} of its ${hours.size} hours with demand, so the errors leave those out.`,
+      ];
+}
+
+/** An area with hours whose demand EIA filled in, though both numbers are there to compare. */
+function filledHours({ match, summary }: LoadRead): string[] {
+  const hours = summary?.estimatedRows ?? 0;
+  return hours === 0
+    ? []
+    : [
+        `EIA filled in the demand of ${regionText(match.region)} for ${hours} ${hours === 1 ? 'hour' : 'hours'}, often with the forecast itself, so those hours have no error.`,
+      ];
+}
+
+/** Which way the signs point, for a reader who has only the numbers. */
+function signNotices(reads: readonly LoadRead[]): string[] {
+  const hasInterchange = reads.some(({ series }) =>
+    series.segments.some(({ rows }) => rows.some((row) => row.netInterchangeMw !== undefined)),
+  );
+  return [
+    ...(reads.some(({ summary }) => summary && summary.errorRows > 0)
+      ? ['error_mw is demand minus forecast.']
+      : []),
+    ...(hasInterchange
+      ? ['net_interchange_mw is generation minus demand: above zero is a net export.']
+      : []),
+  ];
+}
+
 /** What to know about the numbers before using them. */
 function dataNotices(reads: readonly LoadRead[]): string[] {
   const charging = chargingNotices(
@@ -308,6 +356,8 @@ function dataNotices(reads: readonly LoadRead[]): string[] {
       ? ['CAISO\'s own demand for CISO leaves charging out too, and source "auto" reads it.']
       : []),
     ...poorForecasts.values(),
+    ...new Set([...reads.flatMap(forecastHoles), ...reads.flatMap(filledHours)]),
+    ...signNotices(reads),
   ];
 }
 

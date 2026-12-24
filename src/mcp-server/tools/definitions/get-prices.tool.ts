@@ -89,6 +89,9 @@ const extremeOutput = (description: string) =>
       ...priceFields,
       interval_start: rowFields.interval_start,
       interval_start_local: rowFields.interval_start_local,
+      minutes: z
+        .number()
+        .describe("Length of that one interval, which is the source's own and not an hour's mean."),
     })
     .describe(description);
 
@@ -285,6 +288,7 @@ function toSummary(summary: PriceSummary, timeZone: string): z.infer<typeof summ
     ...toPriceFields(row),
     interval_start: utcIso(row.startMs),
     interval_start_local: localIso(row.startMs, timeZone),
+    minutes: roundMinutes(row.lengthSec / 60),
   });
   return {
     intervals: summary.intervals,

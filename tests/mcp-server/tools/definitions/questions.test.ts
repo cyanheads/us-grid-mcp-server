@@ -464,7 +464,7 @@ describe('Compare the mix in California, Texas, and PJM yesterday.', () => {
       outcome: 'needs_eia_key',
       available_through: '2026-12-22T05:00:00Z',
       guidance:
-        "EIA's keyless files run through 2026-12-22T05:00:00Z. Ask for a window ending by then, or have the operator of this server set EIA_API_KEY to add later hours. Even with a key, EIA's fuel mix runs only to about the end of yesterday.",
+        "EIA's keyless files run through 2026-12-22T05:00:00Z. Ask for a window ending by then, or have the operator of this server set a working EIA_API_KEY to add later hours. Even with a key, EIA's fuel mix runs only to about the end of yesterday.",
     });
   });
 });

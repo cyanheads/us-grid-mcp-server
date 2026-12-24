@@ -29,6 +29,7 @@ import {
   fuelMwOutput,
   gapOutput,
   intervalInput,
+  isStuck,
   itemsInput,
   nextStart,
   outcomeFields,
@@ -215,7 +216,9 @@ const resultOutput = z
     forecast_gaps: z
       .array(gapOutput)
       .optional()
-      .describe('Every stretch of the window without a wind and solar forecast.'),
+      .describe(
+        'Every stretch of the window without a wind and solar forecast, or where one of the two could not be read.',
+      ),
     ...outcomeFields,
   })
   .describe('One region.');
@@ -366,6 +369,11 @@ function dataNotices(
           "In EIA's data for CISO, other appears to include batteries: battery is empty, and other runs strongly negative around midday.",
         ]
       : []),
+    ...(reads.some(({ series }) => fuelsIn(series).has('dual_fuel'))
+      ? [
+          'NYISO counts units that can burn gas or oil as dual_fuel. EIA counts most of their output as natural_gas, so add the two to compare.',
+        ]
+      : []),
     ...(crossesChange
       ? [
           `EIA's fuel columns changed on ${EIA_COLUMNS_CHANGED}. Before that day, storage and geothermal have no column of their own, and pumped storage is inside hydro.`,
@@ -408,7 +416,7 @@ export const getGenerationTool = tool('usgrid_get_generation', {
     limit: rowLimitInput,
     offset: rowOffsetInput,
     stage: stageInput.describe(
-      'Also store every row of generation read, at the chosen interval, as one table for SQL. Forecast rows are not stored.',
+      'Also store every row of generation read, at the chosen interval and with every fuel, as one table for SQL. Forecast rows are not stored.',
     ),
   }),
 
@@ -513,7 +521,9 @@ export const getGenerationTool = tool('usgrid_get_generation', {
           // Every gap from the planner names its source, so this one is never quoted.
           source: 'EIA',
         });
-        const stops = [nextStart(series.gaps), nextStart(forecast?.gaps ?? [])];
+        const stops = [series, forecast].map((read) =>
+          read && !isStuck(read) ? nextStart(read.gaps) : undefined,
+        );
         const [stop] = stops.filter((time) => time !== undefined).sort();
         const wait = retryAfter([...series.gaps, ...(forecast?.gaps ?? [])]);
         const guidance = [
