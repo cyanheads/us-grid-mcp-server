@@ -236,7 +236,7 @@ describe('one table by name', () => {
         data: {
           reason: 'missing_table',
           recovery: {
-            hint: 'The table expired or was never staged. Repeat the usgrid_get_prices, usgrid_get_load, or usgrid_get_generation call with stage set to true.',
+            hint: 'The table expired, gave way to newer ones, or was never staged. Repeat the usgrid_get_prices, usgrid_get_load, or usgrid_get_generation call with stage set to true.',
           },
         },
       });

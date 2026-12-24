@@ -342,7 +342,7 @@ describe('a refusal', () => {
     const error = toldError(await ask(store, { sql: 'SELECT * FROM df_AB12C_3DE4F' }));
     expect(error.message).toBe('No table named "df_AB12C_3DE4F" is stored.');
     expect(error.data.recovery?.hint).toBe(
-      'The table expired or was never staged. Repeat the usgrid_get_prices, usgrid_get_load, or usgrid_get_generation call with stage set to true.',
+      'The table expired, gave way to newer ones, or was never staged. Repeat the usgrid_get_prices, usgrid_get_load, or usgrid_get_generation call with stage set to true.',
     );
   });
 

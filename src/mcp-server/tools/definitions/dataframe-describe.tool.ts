@@ -36,7 +36,7 @@ export const dataframeDescribeTool = tool('usgrid_dataframe_describe', {
       code: JsonRpcErrorCode.NotFound,
       when: 'No stored table has this name.',
       recovery:
-        'The table expired or was never staged. Repeat the usgrid_get_prices, usgrid_get_load, or usgrid_get_generation call with stage set to true.',
+        'The table expired, gave way to newer ones, or was never staged. Repeat the usgrid_get_prices, usgrid_get_load, or usgrid_get_generation call with stage set to true.',
     },
   ],
 
@@ -59,7 +59,9 @@ export const dataframeDescribeTool = tool('usgrid_dataframe_describe', {
             created_at: z.string().describe('When the table was stored, in UTC.'),
             expires_at: z
               .string()
-              .describe('When the table is removed, in UTC. Using it does not extend this.'),
+              .describe(
+                'When the table is removed, in UTC, or sooner when newer tables fill the store. Using it does not extend this.',
+              ),
             row_count: z.number().int().describe('Rows stored.'),
             partial: z
               .boolean()

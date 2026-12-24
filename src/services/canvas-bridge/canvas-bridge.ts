@@ -33,6 +33,10 @@ import { reasonOf } from './sql-errors.js';
 const HOUR_MS = 3_600_000;
 const TABLE_LIFE_MS = 24 * HOUR_MS;
 
+/** What one tenant's tables may be together. A row takes about 300 bytes in memory or on disk. */
+const MOST_TABLES = 200;
+const MOST_ROWS = 2_000_000;
+
 /* ── Tables ─────────────────────────────────────────────────────────── */
 
 export type TableKind = 'prices' | 'load' | 'generation';
@@ -303,12 +307,14 @@ export class CanvasBridge {
   async stage(ctx: Context, request: StageRequest): Promise<StageResult> {
     if (!this.#canvas) return notStored(STAGING_OFF);
     const all = distinctSeries(request);
-    if (!all.some(({ series }) => series.segments.some(({ rows }) => rows.length > 0))) {
-      return notStored('no rows were read.');
-    }
+    const newRows = all
+      .flatMap(({ series }) => series.segments)
+      .reduce((count, { rows }) => count + rows.length, 0);
+    if (newRows === 0) return notStored('no rows were read.');
     try {
       const canvas = await this.#canvas.acquireShared(ctx, this.#onReplace(ctx));
       await this.#dropExpired(ctx, canvas);
+      await this.#makeRoom(ctx, canvas, newRows);
       const name = newTableName();
       const now = Date.now();
       const { rowCount } = await canvas.registerTable(name, rowsOf(all), {
@@ -359,10 +365,8 @@ export class CanvasBridge {
     if (!canvas) return [];
     const wanted = name === undefined ? undefined : parseTableName(name);
     if (name !== undefined && wanted === undefined) return [];
-    return (await this.#records(ctx))
-      .map(({ record }) => record)
+    return (await this.#newestFirst(ctx))
       .filter((record) => wanted === undefined || record.name === wanted)
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
       .map((record) => ({
         ...record,
         sourceTool: SOURCE_TOOLS[record.kind],
@@ -413,14 +417,37 @@ export class CanvasBridge {
   /** Use extends a table's life inside the canvas, so the time given to the caller is kept here. */
   async #dropExpired(ctx: Context, canvas: CanvasInstance): Promise<void> {
     const now = Date.now();
-    for (const { key, record } of await this.#records(ctx)) {
-      if (Date.parse(record.expiresAt) > now) continue;
-      await ctx.state.delete(key);
-      // A call beside this one can be dropping it too. The canvas's own timer takes what is left.
-      await canvas.drop(record.name).catch((error: unknown) => {
-        ctx.log.warning('Expired table not dropped', { name: record.name, error: String(error) });
-      });
+    for (const { record } of await this.#records(ctx)) {
+      if (Date.parse(record.expiresAt) <= now) await this.#discard(ctx, canvas, record);
     }
+  }
+
+  /**
+   * Drops the oldest tables until one more of `newRows` fits. Callers can share a store, where a
+   * full one that turned tables away would do so for everyone until the oldest expired.
+   */
+  async #makeRoom(ctx: Context, canvas: CanvasInstance, newRows: number): Promise<void> {
+    let tables = 1;
+    let rows = newRows;
+    for (const record of await this.#newestFirst(ctx)) {
+      tables += 1;
+      rows += record.rowCount;
+      if (tables > MOST_TABLES || rows > MOST_ROWS) await this.#discard(ctx, canvas, record);
+    }
+  }
+
+  async #discard(ctx: Context, canvas: CanvasInstance, { name }: TableRecord): Promise<void> {
+    await ctx.state.delete(recordKey(name));
+    // A call beside this one can be dropping it too. The canvas's own timer takes what is left.
+    await canvas.drop(name).catch((error: unknown) => {
+      ctx.log.warning('Table not dropped', { name, error: String(error) });
+    });
+  }
+
+  async #newestFirst(ctx: Context): Promise<TableRecord[]> {
+    return (await this.#records(ctx))
+      .map(({ record }) => record)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }
 
   async #records(ctx: Context): Promise<{ key: string; record: TableRecord }[]> {

@@ -1,6 +1,6 @@
 # us-grid-mcp-server - Directory Structure
 
-Generated on: 2026-12-24 11:42:58
+Generated on: 2026-12-24 12:06:10
 
 ```text
 us-grid-mcp-server/
@@ -164,7 +164,9 @@ us-grid-mcp-server/
 │   │   ├── canvas-bridge/
 │   │   │   ├── caller-sql.ts
 │   │   │   ├── canvas-bridge.ts
-│   │   │   └── sql-errors.ts
+│   │   │   ├── sql-errors.ts
+│   │   │   ├── sql-tree.ts
+│   │   │   └── text-size.ts
 │   │   ├── eia/
 │   │   │   ├── columns.ts
 │   │   │   ├── eia-api.ts
@@ -348,7 +350,8 @@ us-grid-mcp-server/
 │   │   ├── canvas-bridge/
 │   │   │   ├── queries.test.ts
 │   │   │   ├── sql-limits.test.ts
-│   │   │   └── staging.test.ts
+│   │   │   ├── staging.test.ts
+│   │   │   └── text-size.test.ts
 │   │   ├── eia/
 │   │   │   ├── eia-api.test.ts
 │   │   │   ├── eia-files.test.ts

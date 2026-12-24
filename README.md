@@ -90,9 +90,9 @@ EIA's sub-region demand runs 2 to 11 days behind, by area. Day-ahead prices for 
 
 ### Staged tables and SQL
 
-Set `stage: true` on `usgrid_get_prices`, `usgrid_get_load`, or `usgrid_get_generation` to store every row read as one DuckDB table. The result's `dataset` field names it. Read its columns with `usgrid_dataframe_describe`, then query it with `usgrid_dataframe_query`. A table lives for up to 24 hours; `expires_at` gives the time.
+Set `stage: true` on `usgrid_get_prices`, `usgrid_get_load`, or `usgrid_get_generation` to store every row read as one DuckDB table. The result's `dataset` field names it. Read its columns with `usgrid_dataframe_describe`, then query it with `usgrid_dataframe_query`. A table lives for up to 24 hours; `expires_at` gives the time. The store keeps the 200 newest tables, with up to 2,000,000 rows in all.
 
-A query is one SELECT. A page holds up to 10,000 rows and 8 MB, a query has 45 seconds, and two run at a time over all callers. Writes, files, and system catalogs are refused, and so are some functions by name.
+A query is one SELECT. A page holds up to 10,000 rows and 8 MB, a query has 45 seconds, and two run at a time over all callers. Writes, files, and system catalogs are refused, and so are some functions by name and statements whose functions lengthen a text too far.
 
 `CANVAS_PROVIDER_TYPE=none` turns staging off. The Claude Desktop bundle has no tables. Over HTTP with auth `none`, callers share one table store, so `usgrid_dataframe_describe` needs a table name.
 

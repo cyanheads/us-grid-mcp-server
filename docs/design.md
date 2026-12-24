@@ -847,8 +847,8 @@ Guidance text, with values filled in:
 | `location_list_unavailable` | `ServiceUnavailable`, retryable | `usgrid_find_locations` | No bundled match, and no location list could be loaded | `Operator location lists could not be loaded. Try again in a few minutes, or call usgrid_list_reference with topic "trading_points" for bundled hubs and zones.` |
 | `canvas_unavailable` | `ServiceUnavailable`, `retryable: false` | dataframe tools | No table store, though staging isn't turned off (then the tools aren't listed) | `Staged tables are not available on this server. Call usgrid_get_prices, usgrid_get_load, or usgrid_get_generation without stage and page with offset.` |
 | `listing_unavailable` | `Forbidden` | `usgrid_dataframe_describe` | No `name`, over HTTP with auth `none`, where callers share one canvas | `Pass the exact df_XXXXX_XXXXX name returned in the dataset field of the tool that staged the table.` |
-| `missing_table` (also from `usgrid_dataframe_describe`), `invalid_sql`, `sql_parse_error`, `sql_execution_error`, `non_select_statement`, `multi_statement`, `denied_function`, `denied_function_in_plan`, `sql_read_only`, `system_catalog_access`, `plan_operator_not_allowed` | as the framework's SQL gate sets them | `usgrid_dataframe_query` | as named, `thrownBy: 'service'` | The gate's hint, with its generic describe reference replaced by `usgrid_dataframe_describe`. For `missing_table`: `The table expired or was never staged. Repeat the usgrid_get_prices, usgrid_get_load, or usgrid_get_generation call with stage set to true.` |
-| `result_too_large` | `ValidationError` | `usgrid_dataframe_query` | The page holds more than 8 MB, or the SELECT returns more than 500 columns, `thrownBy: 'service'` | The `limit` that fits, or `Send a lower limit and page with offset, or select fewer columns.` |
+| `missing_table` (also from `usgrid_dataframe_describe`), `invalid_sql`, `sql_parse_error`, `sql_execution_error`, `non_select_statement`, `multi_statement`, `denied_function`, `denied_function_in_plan`, `sql_read_only`, `system_catalog_access`, `plan_operator_not_allowed` | as the framework's SQL gate sets them | `usgrid_dataframe_query` | as named, `thrownBy: 'service'` | The gate's hint, with its generic describe reference replaced by `usgrid_dataframe_describe`. For `missing_table`: `The table expired, gave way to newer ones, or was never staged. Repeat the usgrid_get_prices, usgrid_get_load, or usgrid_get_generation call with stage set to true.` |
+| `result_too_large` | `ValidationError` | `usgrid_dataframe_query` | The page holds more than 8 MB, the SELECT returns more than 500 columns, or its functions could build a text of more than 100,000 characters in one row, `thrownBy: 'service'` | The `limit` that fits, or `Send a lower limit and page with offset, select fewer columns, or lengthen texts less.` |
 | `sql_busy` | `ServiceUnavailable`, `retryable: true` | `usgrid_dataframe_query` | Two other queries are running, and this one got no turn within 15 seconds or found eight waiting, `thrownBy: 'service'` | `Wait a few seconds, then send the same query again.` |
 | `query_timeout` | `Timeout`, `retryable: false` | `usgrid_dataframe_query` | The query ran past the call's 45 seconds, `thrownBy: 'service'` | `Filter earlier, or join on both the place and interval_start, so fewer rows are combined.` |
 
@@ -1090,6 +1090,8 @@ Input: `topic` (`regions` \| `trading_points` \| `fuels` \| `history` \| `terms`
 
 `src/services/canvas-bridge/canvas-bridge.ts` owns them: one canvas per tenant through `acquireShared`, tables named `df_XXXXX_XXXXX`, provenance records under `df-meta/` in `ctx.state`, and a 24-hour life per table. `src/index.ts` sets `CANVAS_PROVIDER_TYPE` to `duckdb` when unset. If staging is off or fails, the data tool still answers and a notice says no table was stored. A canvas ends 7 days after it was created, whatever its tables' ages, so `expires_at` is the canvas instance's own `expiresAt` when that comes first.
 
+A store holds 200 tables and 2,000,000 rows in all, at about 300 bytes a row. Before a new table goes in, the oldest ones are dropped until it fits. **Decision:** the oldest go, and no new table is turned away. Callers over open HTTP share one store, most tables are queried within minutes, and repeating the call brings a dropped one back.
+
 One call stages one table with an explicit schema. It holds every row read, not the page.
 
 | Table from | Columns |
@@ -1108,10 +1110,14 @@ Joins work on `interval_start` at matching `interval`. `local_hour` is the hour'
   |:--|:--|:--|
   | Functions | None that make a long value or many rows from a count, wait, or take SQL or a function's name as text (`REFUSED`). `range` and `generate_series` only in place of a table; `lpad` and `rpad` with a written length, `printf` and `format` with a written pattern, up to 1,000 characters wide | `denied_function`, with what to write instead where there is something |
   | Groupings | 64 over the whole statement, which is `CUBE` of six columns | `invalid_sql`, naming `GROUPING SETS` |
+  | Nesting | 400 levels of the parse tree, or about 130 calls, operators, or subqueries inside each other | `invalid_sql`, naming CTEs |
+  | Length of a text | 100,000 characters in one row, estimated from the parse tree by `text-size.ts` | `result_too_large`, naming `CASE` in place of a chain of `replace()` |
   | Columns | 500 | `result_too_large` |
   | Page | 8 MB of names and values as text, measured inside DuckDB; the widest table's 10,000 rows are 5 MB | `result_too_large`, with the `limit` that fits |
   | At once | Two statements over all callers, eight more waiting up to 15 seconds each. A statement keeps its turn until DuckDB is done with it, also after its caller has an answer | `sql_busy` |
   | Time | The call's 45 seconds, waiting included | `query_timeout` |
+
+  The estimate carries a size from each table to the calls that lengthen a text. A column counts for 100 characters, a number for 10, and a text or list aggregated over many rows for 20,000, whatever it really holds: five of those fit in one text, and the page limit alone applies to their real length. `||`, `concat()`, and lists add up their arguments. `replace()` multiplies by the length of the new text over that of the old one, and `hex()`, `format()`, and the others by what they do at most. CTEs, subqueries, aliases, lateral joins, recursion, and lambdas pass sizes on. It was compared with real lengths over the 673 scalar functions of DuckDB 2.0.1.
 
   The function list comes from `duckdb_functions()` in DuckDB 2.0.1. Of the 561 examples that function documents, all that run in plain DuckDB run here too, except calls on the list, calls the framework's gate refuses, and two that return a value of DuckDB's type `TYPE`.
 - `usgrid_dataframe_drop`: `name`. Returns `dropped`.

@@ -74,6 +74,7 @@ describe('a function', () => {
     ['bitstring', "SELECT bitstring('01', 8)"],
     ['bitstring_agg', 'SELECT bitstring_agg(local_hour, 0, 23) FROM T'],
     ['json_pretty', `SELECT json_pretty('{"a": 1}')`],
+    ['duckdb_format_sql', "SELECT duckdb_format_sql('SELECT 1')"],
     ['equi_width_bins', 'SELECT equi_width_bins(0, 10, 2, true)'],
     ['histogram_values', 'SELECT * FROM histogram_values(T, price)'],
     ['histogram', 'SELECT * FROM histogram(T, price)'],

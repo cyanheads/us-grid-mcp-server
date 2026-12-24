@@ -42,13 +42,13 @@ export const dataframeQueryTool = tool('usgrid_dataframe_query', {
       code: JsonRpcErrorCode.NotFound,
       when: 'The SQL names a table that is not stored.',
       recovery:
-        'The table expired or was never staged. Repeat the usgrid_get_prices, usgrid_get_load, or usgrid_get_generation call with stage set to true.',
+        'The table expired, gave way to newer ones, or was never staged. Repeat the usgrid_get_prices, usgrid_get_load, or usgrid_get_generation call with stage set to true.',
       thrownBy: 'service',
     },
     {
       reason: 'invalid_sql',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'The SELECT has a syntax error, names a column or function that does not exist, or groups in more than 64 ways.',
+      when: 'The SELECT has a syntax error, names a column or function that does not exist, nests more than about 130 calls, or groups in more than 64 ways.',
       recovery:
         'Correct what the message names. usgrid_dataframe_describe lists the columns of a table.',
       thrownBy: 'service',
@@ -122,8 +122,9 @@ export const dataframeQueryTool = tool('usgrid_dataframe_query', {
     {
       reason: 'result_too_large',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'The page holds more than 8 MB, or the SELECT returns more than 500 columns.',
-      recovery: 'Send a lower limit and page with offset, or select fewer columns.',
+      when: 'The page holds more than 8 MB, the SELECT returns more than 500 columns, or its functions could build a text of more than 100,000 characters in one row.',
+      recovery:
+        'Send a lower limit and page with offset, select fewer columns, or lengthen texts less.',
       thrownBy: 'service',
     },
     {

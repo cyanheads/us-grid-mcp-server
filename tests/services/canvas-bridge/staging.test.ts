@@ -750,6 +750,69 @@ describe('how long a table lasts', () => {
   });
 });
 
+describe('a full store', () => {
+  /** Tables of one row, a minute apart, the oldest first. */
+  async function storeEach(store: TableStore, count: number): Promise<string[]> {
+    const names: string[] = [];
+    for (let n = 0; n < count; n++) {
+      vi.setSystemTime(utc('2026-12-24T08:00:00Z') + n * 60_000);
+      names.push((await store.stage(onePrice(`Z${n}`, n))).name);
+    }
+    return names;
+  }
+
+  /** Has the record of a table say that it holds so many rows. */
+  async function recordRows(store: TableStore, name: string, rowCount: number): Promise<void> {
+    const { state } = store.start();
+    const record = await state.get<Record<string, unknown>>(`df-meta/${name}`);
+    await state.set(`df-meta/${name}`, { ...record, rowCount });
+  }
+
+  it('keeps the 200 newest tables', async () => {
+    setCalendar('2026-12-24T08:00:00Z');
+    const store = openTableStore();
+    const names = await storeEach(store, 200);
+    expect(await namesIn(store)).toEqual(names.toReversed());
+    vi.setSystemTime(utc('2026-12-24T12:00:00Z'));
+    const { name } = await store.stage(onePrice('NEW', 5));
+    expect(await namesIn(store)).toEqual([name, ...names.slice(1).toReversed()]);
+    expect(await read(store, `SELECT price FROM ${name}`)).toEqual([{ price: 5 }]);
+    expect(await read(store, `SELECT price FROM ${names[1]}`)).toEqual([{ price: 1 }]);
+    await expect(read(store, `SELECT price FROM ${names[0]}`)).rejects.toMatchObject({
+      data: { reason: 'missing_table' },
+    });
+  });
+
+  it('keeps the newest tables that have 2,000,000 rows together', async () => {
+    setCalendar('2026-12-24T08:00:00Z');
+    const store = openTableStore();
+    const [oldest = '', middle = '', newest = ''] = await storeEach(store, 3);
+    await recordRows(store, oldest, 500_000);
+    await recordRows(store, middle, 1_000_000);
+    await recordRows(store, newest, 499_999);
+    vi.setSystemTime(utc('2026-12-24T12:00:00Z'));
+    // With this one row, all four have 2,000,000.
+    const fourth = await store.stage(onePrice('FOURTH', 5));
+    expect(await namesIn(store)).toEqual([fourth.name, newest, middle, oldest]);
+    vi.setSystemTime(utc('2026-12-24T13:00:00Z'));
+    const fifth = await store.stage(onePrice('FIFTH', 6));
+    expect(await namesIn(store)).toEqual([fifth.name, fourth.name, newest, middle]);
+  });
+
+  it('leaves room for the new table before it is stored, however many old ones that takes', async () => {
+    setCalendar('2026-12-24T08:00:00Z');
+    const store = openTableStore();
+    const names = await storeEach(store, 4);
+    for (const name of names) await recordRows(store, name, 666_666);
+    vi.setSystemTime(utc('2026-12-24T12:00:00Z'));
+    const hours = Array.from({ length: 3 }, (_, hour) =>
+      price(new Date(utc('2026-11-01T04:00Z') + hour * 3_600_000).toISOString(), 60, hour),
+    );
+    const { name } = await store.stage(prices(capital({ series: series(hours) })));
+    expect(await namesIn(store)).toEqual([name, names[3], names[2]]);
+  });
+});
+
 describe('dropping a table', () => {
   it('removes that one, once, in any letter case', async () => {
     const store = openTableStore();

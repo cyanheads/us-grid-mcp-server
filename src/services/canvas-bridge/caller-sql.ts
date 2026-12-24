@@ -16,14 +16,20 @@ import {
 import { createPacer } from '@cyanheads/mcp-ts-core/utils';
 import { CALL_BUDGET_MS, createCallScope } from '@/services/grid/call-scope.js';
 import { reasonOf, toCallerError, withoutQuotedLine } from './sql-errors.js';
+import { argumentsOf, functionName, isNode, type Node, writtenText } from './sql-tree.js';
+import { longestText } from './text-size.js';
 
 /** Largest page, by the names and values in it as text. The widest table's 10,000 rows are 5 MB. */
 const MOST_BYTES = 8_000_000;
 const MOST_COLUMNS = 500;
 /** Ways to group, over the whole statement. `CUBE` of six columns has 64. */
 const MOST_GROUPINGS = 64;
+/** Levels in the parse tree. A call, a subquery, or an operator inside another adds three. */
+const MOST_LEVELS = 400;
 /** Longest text that a padding or formatting function may be told to make. */
 const MOST_WIDTH = 1_000;
+/** Longest text that a statement may build in one row, by the estimate of `longestText()`. */
+const MOST_TEXT = 100_000;
 
 /** Statements that run at once. Each holds one of Node's four worker threads. */
 const MOST_RUNNING = 2;
@@ -58,6 +64,7 @@ const REFUSED: ReadonlyMap<string, string | undefined> = new Map([
   ['bitstring', undefined],
   ['bitstring_agg', undefined],
   ['combine_aggr', undefined],
+  ['duckdb_format_sql', undefined],
   ['equi_width_bins', COUNT_WITH_GROUP_BY],
   ['histogram_values', COUNT_WITH_GROUP_BY],
   ['json_pretty', undefined],
@@ -97,16 +104,6 @@ const WIDTHS: ReadonlyMap<string, RegExp> = new Map([
   ['printf', /%([^a-z%]*)/gi],
 ]);
 
-const callSchema = z.object({
-  arguments: z.array(
-    z.object({ expression: z.object({ literal: z.object({ text: z.string() }).optional() }) }),
-  ),
-});
-
-/** An argument written out as one value. `undefined` for one that has to be worked out. */
-const writtenArgument = (node: unknown, index: number): string | undefined =>
-  callSchema.safeParse(node).data?.arguments[index]?.expression.literal?.text;
-
 function deniedFunction(message: string, hint: string | undefined) {
   return validationError(message, {
     reason: 'denied_function',
@@ -116,8 +113,8 @@ function deniedFunction(message: string, hint: string | undefined) {
 
 /** @throws {McpError} `denied_function` for a call no statement may make. */
 function checkCall(node: Node, isTable: boolean): void {
-  if (typeof node.function_name !== 'string') return;
-  const name = node.function_name.toLowerCase();
+  const name = functionName(node);
+  if (name === undefined) return;
   if (REFUSED.has(name)) {
     throw deniedFunction(`${name}() is not available here.`, REFUSED.get(name));
   }
@@ -134,7 +131,7 @@ function checkCall(node: Node, isTable: boolean): void {
     );
   }
   if (PADDING.has(name)) {
-    const length = writtenArgument(node, 1);
+    const length = writtenText(argumentsOf(node)[1]);
     if (length === undefined || !(Number(length) <= MOST_WIDTH)) {
       throw deniedFunction(
         `${name}() takes only a length written as a number, up to 1,000.`,
@@ -144,7 +141,7 @@ function checkCall(node: Node, isTable: boolean): void {
   }
   const widths = WIDTHS.get(name);
   if (widths) {
-    const pattern = writtenArgument(node, 0);
+    const pattern = writtenText(argumentsOf(node)[0]);
     const isTooWide = ([, spec = '']: RegExpExecArray): boolean =>
       /[*{]/.test(spec) || Array.from(spec.matchAll(/\d+/g), Number).some((n) => n > MOST_WIDTH);
     if (pattern === undefined || Array.from(pattern.matchAll(widths)).some(isTooWide)) {
@@ -156,26 +153,36 @@ function checkCall(node: Node, isTable: boolean): void {
   }
 }
 
-type Node = Readonly<Record<string, unknown>>;
-
 /** Every object in a parse tree, and whether it is the function that stands in place of a table. */
-function* nodesOf(tree: unknown): Generator<{ isTable: boolean; node: Node }> {
-  const waiting = [{ isTable: false, value: tree }];
+function* nodesOf(tree: unknown): Generator<{ isTable: boolean; level: number; node: Node }> {
+  const waiting = [{ isTable: false, level: 0, value: tree }];
   for (let next = waiting.pop(); next; next = waiting.pop()) {
-    const { isTable, value } = next;
-    if (typeof value !== 'object' || value === null) continue;
-    const node = value as Node;
-    yield { isTable, node };
-    for (const [key, child] of Object.entries(node)) {
-      waiting.push({ isTable: node.type === 'TABLE_FUNCTION' && key === 'function', value: child });
+    const { isTable, level, value } = next;
+    if (!isNode(value)) continue;
+    yield { isTable, level, node: value };
+    for (const [key, child] of Object.entries(value)) {
+      waiting.push({
+        isTable: value.type === 'TABLE_FUNCTION' && key === 'function',
+        level: level + 1,
+        value: child,
+      });
     }
   }
 }
 
-/** @throws {McpError} `denied_function`, or `invalid_sql` for more groupings than there may be. */
+/**
+ * @throws {McpError} `denied_function`; `invalid_sql` for more groupings or levels than there may
+ * be; `result_too_large` for a longer text.
+ */
 function checkStatement(statement: unknown): void {
   let groupings = 0;
-  for (const { isTable, node } of nodesOf(statement)) {
+  for (const { isTable, level, node } of nodesOf(statement)) {
+    if (level > MOST_LEVELS) {
+      throw validationError('The statement nests its calls or subqueries too deep.', {
+        reason: 'invalid_sql',
+        recovery: { hint: 'Split it into CTEs, which may read each other in turn.' },
+      });
+    }
     checkCall(node, isTable);
     if (Array.isArray(node.group_sets)) groupings += node.group_sets.length;
   }
@@ -186,6 +193,13 @@ function checkStatement(statement: unknown): void {
         reason: 'invalid_sql',
         recovery: { hint: 'Name the groupings you need with GROUPING SETS in place of CUBE.' },
       },
+    );
+  }
+  const text = longestText(statement);
+  if (text > MOST_TEXT) {
+    throw tooLarge(
+      `The statement could build a text of ${Math.round(text).toLocaleString('en-US')} characters in one row, by an estimate from its functions, and ${MOST_TEXT.toLocaleString('en-US')} is the most.`,
+      'Put fewer calls that lengthen a text inside each other, and use CASE in place of a chain of replace().',
     );
   }
 }

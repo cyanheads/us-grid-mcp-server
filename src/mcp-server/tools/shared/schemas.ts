@@ -615,7 +615,9 @@ export const datasetOutput = z
   .object({
     name: z.string().describe('Table name to use in SQL.'),
     row_count: z.number().int().describe('Rows stored.'),
-    expires_at: z.string().describe('When the table is removed, in UTC.'),
+    expires_at: z
+      .string()
+      .describe('When the table is removed, in UTC, or sooner when newer tables fill the store.'),
   })
   .describe('The table that stage stored.');
 
