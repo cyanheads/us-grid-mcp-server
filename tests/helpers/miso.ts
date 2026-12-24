@@ -73,6 +73,9 @@ function sampleTime(ms: number): string {
 export const NODES = ['ILLINOIS.HUB', 'MINN.HUB', 'TEXAS.HUB', 'AECI', 'ZION.LONE'];
 const IN_TABLE = NODES.slice(0, 3);
 
+/** What a made-up reply says for a node at an instant. */
+export type PriceOf = (startMs: number, node: string, type: MarketType) => number;
+
 /** To the cent. No two hours of a year, and no two 5-minute intervals of a month, share a price. */
 export function priceAt(startMs: number, node = 'MINN.HUB', type: MarketType = 'real_time') {
   const nth = (startMs / FIVE_MIN) % 105_121;
@@ -125,7 +128,12 @@ const TITLES: Record<ReportKind, string> = {
 };
 
 /** One day: all prices, then all congestion, then all losses. Every line ends with a line break. */
-export function reportFile(kind: ReportKind, date: string, nodes = NODES): string {
+export function reportFile(
+  kind: ReportKind,
+  date: string,
+  nodes = NODES,
+  priceOf: PriceOf = priceAt,
+): string {
   const isRealTime = kind.startsWith('rt');
   const [year, month, day] = date.split('-');
   const usDate = isRealTime ? `${Number(month)}/${Number(day)}/${year}` : `${month}/${day}/${year}`;
@@ -142,7 +150,7 @@ export function reportFile(kind: ReportKind, date: string, nodes = NODES): strin
     '',
     ',,,All Hours-Ending are Eastern Standard Time (EST)',
     `Node,Type,Value,${hours.map((_, hour) => `HE ${hour + 1}`).join(',')}`,
-    ...lines('LMP', (ms, node) => priceAt(ms, node, type)),
+    ...lines('LMP', (ms, node) => priceOf(ms, node, type)),
     ...lines('MCC', () => CONGESTION),
     ...lines('MLC', () => LOSS),
     '',
@@ -170,13 +178,17 @@ export const monthZip = (
 const quote = (texts: readonly string[]): string => `["${texts.join('","')}"]`;
 
 /** `Rolling` or `Current`: every node at every label, which is the end of its interval. */
-export const tuples = (labels: readonly number[], nodes = NODES): string => {
+export const tuples = (
+  labels: readonly number[],
+  nodes = NODES,
+  priceOf: PriceOf = priceAt,
+): string => {
   const lists = labels.flatMap((ms) =>
     nodes.map((node) =>
       quote([
         wallAt(ms),
         node,
-        priceAt(ms - FIVE_MIN, node).toFixed(2),
+        priceOf(ms - FIVE_MIN, node, 'real_time').toFixed(2),
         LOSS.toFixed(2),
         CONGESTION.toFixed(2),
       ]),
@@ -186,7 +198,7 @@ export const tuples = (labels: readonly number[], nodes = NODES): string => {
 };
 
 /** Labels from midnight to the newest one. */
-const labelsUntil = (newestMs: number): number[] =>
+export const labelsUntil = (newestMs: number): number[] =>
   instants(midnight(dateAt(newestMs)), newestMs + FIVE_MIN, FIVE_MIN);
 
 /** The consolidated table, with the interval that ends at `labelMs` and the hour from `hourMs`. */

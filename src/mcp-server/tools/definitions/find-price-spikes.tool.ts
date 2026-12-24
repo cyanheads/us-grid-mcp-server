@@ -11,66 +11,70 @@ import {
   describeFailures,
   INVALID_WINDOW,
 } from '@/mcp-server/tools/shared/errors.js';
-import { realTimeOnlyGuidance, seriesGuidance } from '@/mcp-server/tools/shared/guidance.js';
+import {
+  authorityOf,
+  contextFields,
+  type EventContext,
+  readContext,
+} from '@/mcp-server/tools/shared/event-context.js';
+import { realTimeOnlyGuidance } from '@/mcp-server/tools/shared/guidance.js';
 import {
   closeWindow,
   MARKET_TYPES,
   marketNotes,
   officialUrl,
-  operatorOf,
-  type PricedPlace,
   priceFields,
   priceOutcomeFields,
   priceSeriesOutcome,
   priceWindows,
   toPriceFields,
-  withoutPrice,
 } from '@/mcp-server/tools/shared/prices.js';
-import { foundFor } from '@/mcp-server/tools/shared/regions.js';
 import { renderSections } from '@/mcp-server/tools/shared/render.js';
+import {
+  findTargets,
+  type Requested,
+  type Target,
+} from '@/mcp-server/tools/shared/scan-targets.js';
 import {
   checkWindow,
   clampLimit,
-  fuelMwOutput,
   gapOutput,
+  itemsInput,
   locationOutput,
   outcomeOutput,
-  placeText,
   regionOutput,
+  reportsOf,
   roundMinutes,
-  roundMw,
   roundPrice,
   rowFields,
-  seriesOutcome,
   sourceOutput,
   splitItems,
   toGaps,
   toLocation,
   toRegion,
-  toSources,
   toStartTimes,
   toWindow,
   windowInputs,
   windowOutput,
 } from '@/mcp-server/tools/shared/schemas.js';
 import {
-  atInterval,
   enrichPages,
   outcomeDetails,
   type Pages,
   type Paging,
+  pageFields,
   retryAfter,
   wordList,
 } from '@/mcp-server/tools/shared/series-results.js';
 import { createCallScope, splitRows } from '@/services/grid/call-scope.js';
 import { addDays, localDate } from '@/services/grid/clock.js';
-import { getGridService } from '@/services/grid/grid-service.js';
-import { forecastError, holesIn, hourlyGeneration, hourlyLoad } from '@/services/grid/intervals.js';
-import { cut, endOf, hourOf, inside, toSegments } from '@/services/grid/series.js';
+import { endOf, toSegments } from '@/services/grid/series.js';
 import {
+  coveredIn,
   type Direction,
   findSpikes,
   joinScans,
+  lengthsOf,
   type MarketInterval,
   type PointPrice,
   type PriceScan,
@@ -80,28 +84,16 @@ import {
 } from '@/services/grid/spikes.js';
 import type {
   CallScope,
-  GenerationRow,
-  Interval,
-  LoadRow,
   LocationRecord,
   MarketType,
   OperatorId,
   OperatorModule,
+  PriceRow,
   Segment,
-  Series,
-  SourceRef,
   Span,
 } from '@/services/grid/types.js';
 import { OPERATOR_IDS } from '@/services/operators/operator-ids.js';
-import {
-  bundledPoints,
-  findPoint,
-  marketRegion,
-  pointText,
-  regionOf,
-  regionText,
-} from '@/services/places/bundled-places.js';
-import type { RegionMatch, Resolution } from '@/services/places/types.js';
+import { marketRegion, pointText } from '@/services/places/bundled-places.js';
 
 const HOUR_MS = 3_600_000;
 const MINUTE_MS = 60_000;
@@ -129,57 +121,14 @@ const peakOutput = (description: string) =>
       location_name: z.string().describe('Name of the location.'),
       interval_start: rowFields.interval_start,
       interval_start_local: rowFields.interval_start_local,
+      minutes: z
+        .number()
+        .describe(
+          "Length of that one interval. It is the source's own, or an hour where method.rule averages prices to clock hours.",
+        ),
       ...priceFields,
     })
     .describe(description);
-
-const conditionsOutput = z
-  .object({
-    interval_start: z.string().describe('Start of the hour, in UTC.'),
-    interval_start_local: z.string().describe('Start of the hour on the local clock.'),
-    outcome: outcomeOutput(['ok', 'partial', 'no_data', 'needs_eia_key', 'upstream_unavailable']),
-    demand_mw: z.number().optional().describe('Mean demand, in MW.'),
-    day_ahead_forecast_mw: z
-      .number()
-      .optional()
-      .describe('Demand forecast made the day before, in MW.'),
-    latest_forecast_mw: z.number().optional().describe('Newest demand forecast, in MW.'),
-    error_mw: z
-      .number()
-      .optional()
-      .describe(
-        'Demand minus the day-ahead forecast, or minus the latest one where there is no day-ahead forecast, in MW.',
-      ),
-    estimated: z
-      .boolean()
-      .optional()
-      .describe('True when EIA filled in this demand, which then has no error.'),
-    mw: fuelMwOutput.optional(),
-    imports_mw: z
-      .number()
-      .optional()
-      .describe('Imports that the source lists beside generation, in MW. Not part of mw.'),
-  })
-  .describe('One hour.');
-
-/** Fields of the event itself, because an object of their own would nest the fuels a level deeper. */
-const contextFields = {
-  context: z
-    .array(conditionsOutput)
-    .optional()
-    .describe(
-      "What the grid was doing in the hour before the peak's hour, then in the peak's hour. It does not say what caused the price.",
-    ),
-  context_region: z
-    .string()
-    .optional()
-    .describe("ID of the grid region in context, which the peak's location is in."),
-  context_region_name: z.string().optional().describe('Name of that region.'),
-  context_guidance: z.string().optional().describe('What to do about conditions that are missing.'),
-  context_sources: z.array(sourceOutput).optional().describe('Where the conditions came from.'),
-};
-
-type EventContext = z.infer<z.ZodObject<typeof contextFields>>;
 
 const eventOutput = z
   .object({
@@ -225,7 +174,9 @@ const marketOutput = z
                 'What to know where the text names a whole market, such as what it leaves out.',
               ),
           })
-          .describe('One text. It has a location when it named one, and none for a whole market.'),
+          .describe(
+            'One text. It has a location when it named one, and none for a market or a part of one.',
+          ),
       )
       .describe('The entries of where that this result is for.'),
     outcome: outcomeOutput([
@@ -238,7 +189,9 @@ const marketOutput = z
       'price_not_covered',
       'no_market',
       'upstream_unavailable',
-    ]),
+    ]).describe(
+      'What happened to this market. ok: everything published so far was scanned, with hours still to come in gaps. partial: a part is missing. none_found: all of it was scanned, and no price reached the threshold. Any other value names why there is no data. guidance says what to do next.',
+    ),
     market: z.enum(OPERATOR_IDS).optional().describe('Grid operator whose prices were scanned.'),
     market_type: z.enum(MARKET_TYPES).optional().describe('The market these prices are from.'),
     unit: z.literal('USD/MWh').optional().describe('Unit of every price here.'),
@@ -261,14 +214,20 @@ const marketOutput = z
     scanned: z
       .object({
         ...windowOutput.shape,
-        minutes_covered: z.number().describe('Minutes in which some location has a price.'),
+        minutes_covered: z
+          .number()
+          .describe(
+            'Minutes that were scanned, with a price at some location. Where method.rule averages prices to clock hours, only whole hours count.',
+          ),
         minutes_expected: z.number().describe('Minutes in the window.'),
         locations: z
           .array(
             z
               .object({
                 id: locationId,
-                minutes_covered: z.number().describe('Minutes in which it has a price.'),
+                minutes_covered: z
+                  .number()
+                  .describe('Minutes that were scanned, with a price here. Counted the same way.'),
               })
               .describe('One location.'),
           )
@@ -287,92 +246,9 @@ const marketOutput = z
       .optional()
       .describe('Every stretch of the window without prices, or with only part of them.'),
   })
-  .describe('One market, or one western load point.');
+  .describe('One market, or the part of it that was scanned.');
 
 type MarketResult = z.infer<typeof marketOutput>;
-
-/* ── What to scan ───────────────────────────────────────────────────── */
-
-/** A text of `where`, and the location it named, if it named one. */
-interface Requested {
-  /** What the text covers beside the market, or doesn't. */
-  note?: string | undefined;
-  place?: PricedPlace;
-  text: string;
-}
-
-interface Target {
-  /** Locations scanned because `where` named them, beside the market's own. */
-  extras: LocationRecord[];
-  /** The market's hubs and zones, or the one western load point asked for. */
-  leads: readonly LocationRecord[];
-  operator: OperatorModule;
-  requested: Requested[];
-  unpriced?: never;
-}
-
-/** One entry of the result: a scan, or the whole result of a text that can't be scanned. */
-type Entry = Target | { unpriced: MarketResult };
-
-/**
- * The market that every candidate is a hub or zone of. `Texas` and `Massachusetts` are ambiguous for
- * one price, and clear for a scan of the market.
- */
-function wholeMarket(found: Resolution): OperatorId | undefined {
-  if (found.kind !== 'ambiguous' || found.total > found.candidates.length) return;
-  const [market, ...others] = new Set(found.candidates.map((candidate) => candidate.market));
-  const isWhole = found.candidates.every(({ type }) => type === 'hub' || type === 'load_zone');
-  return isWhole && others.length === 0 ? market : undefined;
-}
-
-/** One entry for each market, in the order `where` first names them. */
-async function findTargets(texts: readonly string[], call: CallScope): Promise<Entry[]> {
-  const { config, operators, places } = getGridService();
-  const found = await Promise.all(
-    texts.map(async (text) => ({ found: await places.resolve(text, 'price', call), text })),
-  );
-  const entries = new Map<string, Entry>();
-  const add = (key: string, market: OperatorId, alone: LocationRecord[], item: Requested) => {
-    const known = entries.get(key);
-    const target: Target =
-      known && !known.unpriced
-        ? known
-        : {
-            extras: [],
-            leads: alone.length > 0 ? alone : bundledPoints(market).filter(({ scan }) => scan),
-            operator: operatorOf(operators, market),
-            requested: [],
-          };
-    entries.set(key, target);
-    target.requested.push(item);
-    const point = item.place?.point;
-    const isScanned = [...target.leads, ...target.extras].some(({ id }) => id === point?.id);
-    if (point && !isScanned) target.extras.push(point);
-  };
-  for (const { found: place, text } of found) {
-    if (place.kind === 'point') {
-      const { point } = place;
-      const isAlone = point.type === 'western_load_point';
-      add(isAlone ? pointText(point) : point.market, point.market, isAlone ? [point] : [], {
-        place,
-        text,
-      });
-      continue;
-    }
-    const market = wholeMarket(place);
-    if (market) {
-      // Texas is more than ERCOT, which the region of the same name says.
-      const region = await places.resolve(text, 'region', call);
-      const isSame = region.kind === 'region' && region.region.key === marketRegion(market).key;
-      add(market, market, [], { note: isSame ? region.region.note : undefined, text });
-    } else {
-      entries.set(`"${text}"`, {
-        unpriced: { requested: [{ text }], ...withoutPrice(place, config) },
-      });
-    }
-  }
-  return [...entries.values()];
-}
 
 /* ── The scan ───────────────────────────────────────────────────────── */
 
@@ -383,150 +259,39 @@ const holdBack = (call: CallScope, ms: number): CallScope => ({
   remainingMs: () => Math.max(0, call.remainingMs() - ms),
 });
 
-/** Reads a market in parts small enough to hold, and keeps of each only what events need. */
+/**
+ * Reads a market in parts small enough to hold, and keeps of each only what events need. Without a
+ * threshold, prices of several lengths are ranked by clock hour. The shorter ones are always the
+ * newest, so a part that comes before them is by hour as it is, and parts end on whole hours there.
+ */
 async function scanMarket(
   { extras, leads, operator }: Target,
-  type: MarketType,
-  { direction, window }: { direction: Direction; window: Span },
+  { direction, market_type: type, threshold }: Asked,
+  window: Span,
   call: CallScope,
 ): Promise<PriceScan> {
   const points = [...leads, ...extras].map(({ id }) => id);
   const options = { direction, leads: leads.map(({ id }) => id) };
   let rowsLeft = call.rowsPerSeries;
-  const read = async (span: Span): Promise<PriceScan> => {
+  const read = async (
+    span: Span,
+    earlier: readonly Segment<PriceRow>[] = [],
+  ): Promise<PriceScan> => {
     const rowsPerSeries = Math.min(rowsLeft, Math.floor(ROWS_HELD / points.length));
     rowsLeft -= rowsPerSeries;
     const scope = { ...call, rowsPerSeries };
     const found = await operator.prices(points, type, { kind: 'range', ...span }, scope);
-    return scanPrices(found, { ...options, window: span });
+    const segments = [...earlier, ...[...found.values()].flatMap((series) => series.segments)];
+    const byHour = threshold === undefined && lengthsOf(segments).length > 1;
+    return scanPrices(found, { ...options, byHour, window: span });
   };
   let scan = await read(window);
   for (;;) {
     const stop = scan.gaps.at(-1);
     if (stop?.reason !== 'row_ceiling' || rowsLeft === 0) return scan;
-    scan = joinScans(scan, await read({ startMs: stop.startMs, endMs: window.endMs }));
+    const rest = { startMs: stop.startMs, endMs: window.endMs };
+    scan = joinScans(scan, await read(rest, scan.segments));
   }
-}
-
-/**
- * The reports behind the segments of many locations. Segments with the same kind of number are listed
- * as one, over the whole time that any location had it.
- */
-function reportsOf(segments: readonly Segment<Interval>[]): z.infer<typeof sourceOutput>[] {
-  const kinds = Map.groupBy(
-    segments.toSorted((a, b) => a.span.startMs - b.span.startMs),
-    ({ basis, nativeLengthSec, revision }) => `${basis} ${revision} ${nativeLengthSec}`,
-  );
-  return [...kinds.values()].flatMap((alike) => {
-    const [first] = alike;
-    if (!first) return [];
-    const reports = new Map<string, SourceRef>();
-    for (const ref of alike.flatMap(({ sources }) => sources)) {
-      const key = `${ref.url} ${ref.supplies ?? ''}`;
-      const { retrievedAtMs } = reports.get(key) ?? ref;
-      const readAtMs = Math.min(retrievedAtMs, ref.retrievedAtMs);
-      reports.set(key, { ...ref, retrievedAtMs: readAtMs });
-    }
-    const endMs = Math.max(...alike.map(({ span }) => span.endMs));
-    const span = { startMs: first.span.startMs, endMs };
-    return toSources([{ ...first, sources: [...reports.values()], span }]);
-  });
-}
-
-/* ── Conditions beside an event ─────────────────────────────────────── */
-
-type HourOutcome = z.infer<typeof conditionsOutput>['outcome'];
-
-/** What to call an hour that has neither demand nor generation, the one to act on first. */
-const EMPTY_ORDER = ['upstream_unavailable', 'partial', 'needs_eia_key', 'no_data'] as const;
-
-function hourOutcome(load: Series<Interval>, generation: Series<Interval>): HourOutcome {
-  const outcomes = [seriesOutcome(load), seriesOutcome(generation)];
-  if (outcomes.every((outcome) => outcome === 'ok')) return 'ok';
-  const hasRows = [load, generation].some(({ segments }) =>
-    segments.some(({ rows }) => rows.length > 0),
-  );
-  if (hasRows) return 'partial';
-  return EMPTY_ORDER.find((outcome) => outcomes.includes(outcome)) ?? 'no_data';
-}
-
-/** The part of a series in one hour. */
-const inHour = <Row extends Interval>(
-  { gaps, segments }: Series<Row>,
-  hour: Span,
-): Series<Row> => ({
-  segments: segments.map((segment) => ({ ...segment, rows: inside(segment.rows, hour) })),
-  gaps: gaps
-    .map((gap) => ({ ...gap, ...cut(gap, hour) }))
-    .filter(({ endMs, startMs }) => startMs < endMs),
-});
-
-function toConditions(
-  load: Series<LoadRow>,
-  generation: Series<GenerationRow>,
-  hour: Span,
-  timeZone: string,
-): z.infer<typeof conditionsOutput> {
-  const [demand, fuels] = [inHour(load, hour), inHour(generation, hour)];
-  const row = atInterval(demand, 'hourly', hourlyLoad).segments[0]?.rows[0];
-  const mix = atInterval(fuels, 'hourly', hourlyGeneration).segments[0]?.rows[0];
-  const error = row && forecastError(row);
-  return {
-    ...toStartTimes(hour.startMs, timeZone),
-    outcome: hourOutcome(demand, fuels),
-    ...(row?.demandMw !== undefined && { demand_mw: roundMw(row.demandMw) }),
-    ...(row?.dayAheadForecastMw !== undefined && {
-      day_ahead_forecast_mw: roundMw(row.dayAheadForecastMw),
-    }),
-    ...(row?.latestForecastMw !== undefined && {
-      latest_forecast_mw: roundMw(row.latestForecastMw),
-    }),
-    ...(error && { error_mw: roundMw(error.errorMw) }),
-    ...(row?.estimated && { estimated: true }),
-    ...(mix && {
-      mw: Object.fromEntries(Object.entries(mix.mw).map(([fuel, mw]) => [fuel, roundMw(mw)])),
-    }),
-    ...(mix?.importsMw !== undefined && { imports_mw: roundMw(mix.importsMw) }),
-  };
-}
-
-/** The authority that a price point is in. A node's list doesn't say, so it gets its market's. */
-function authorityOf({ id, market }: LocationRecord): RegionMatch {
-  const bundled = findPoint(id, market);
-  return bundled ? regionOf(bundled.authority) : marketRegion(market);
-}
-
-async function readContext(
-  region: RegionMatch,
-  peakMs: number,
-  timeZone: string,
-  call: CallScope,
-): Promise<EventContext> {
-  const { planner } = getGridService();
-  const hourMs = hourOf(peakMs);
-  const window = { kind: 'range', startMs: hourMs - HOUR_MS, endMs: hourMs + HOUR_MS } as const;
-  const [loads, mixes] = await Promise.all([
-    planner.load([region], window, 'auto', call),
-    planner.generation([region], window, 'auto', call),
-  ]);
-  const load = foundFor(loads, region.key);
-  const generation = foundFor(mixes, region.key);
-  const guide = (asked: 'demand' | 'generation', series: Series<Interval>) =>
-    // Every gap from the planner names its source, so this one is never quoted.
-    seriesGuidance({ asked, gapsIn: 'none', id: region.key, series, source: 'EIA' });
-  const [forLoad, forGeneration] = [guide('demand', load), guide('generation', generation)];
-  // Past the end of EIA's files, what to do about generation repeats all there is to do about demand.
-  const isRepeated = forLoad !== undefined && forGeneration?.startsWith(forLoad);
-  const guidance = [isRepeated ? undefined : forLoad, forGeneration].filter(Boolean).join(' ');
-  return {
-    context: [hourMs - HOUR_MS, hourMs].map((startMs) =>
-      toConditions(load, generation, { startMs, endMs: startMs + HOUR_MS }, timeZone),
-    ),
-    context_region: regionText(region),
-    context_region_name: region.name,
-    ...(guidance && { context_guidance: guidance }),
-    context_sources: reportsOf([...load.segments, ...generation.segments]),
-  };
 }
 
 /* ── Results ────────────────────────────────────────────────────────── */
@@ -536,13 +301,13 @@ interface Asked {
   end?: string | undefined;
   include_context: boolean;
   market_type: MarketType;
+  only_named: boolean;
   start?: string | undefined;
   threshold?: number | undefined;
 }
 
 /** One market's result, and what the rest of the response has to know about it. */
 interface Answer {
-  /** What the scan covers beyond the places asked for, or doesn't cover. */
   notices: string[];
   result: MarketResult;
   scan?: PriceScan;
@@ -550,11 +315,14 @@ interface Answer {
 
 const JOINED = 'Intervals less than an hour apart are one event.';
 
-function ruleText({ direction, threshold }: Asked): string {
+function ruleText({ direction, threshold }: Asked, { byHour }: PriceScan): string {
   const [extreme, past] = direction === 'high' ? ['highest', 'above'] : ['lowest', 'below'];
-  return threshold === undefined
-    ? `Took the ${extreme} price among the scanned locations in each interval, and kept the 1% of intervals where it was most extreme, at least 12, with ties. ${JOINED}`
-    : `Took the ${extreme} price among the scanned locations in each interval, and kept the intervals where it was at or ${past} the threshold. ${JOINED}`;
+  if (threshold !== undefined) {
+    return `Took the ${extreme} price among the scanned locations in each interval, and kept the intervals where it was at or ${past} the threshold. ${JOINED}`;
+  }
+  return byHour
+    ? `Averaged each location's prices to clock hours, and left out hours without all of their prices. Took the ${extreme} price among the scanned locations in each hour, and kept the 1% of hours where it was most extreme, at least 12, with ties. ${JOINED}`
+    : `Took the ${extreme} price among the scanned locations in each interval, and kept the 1% of intervals where it was most extreme, at least 12, with ties. ${JOINED}`;
 }
 
 function noneFoundText({ direction, threshold }: Asked): string {
@@ -577,10 +345,11 @@ function pageResult(
   const points = new Map([...leads, ...extras].map((point) => [point.id, point]));
   const named = new Set(requested.flatMap(({ place }) => place?.point.id ?? []));
   const idOf = (id: string) => pointText({ id, market: operator.id });
-  const toPeak = ({ prices: [{ point, row }], startMs }: MarketInterval) => ({
+  const toPeak = ({ lengthSec, prices: [{ point, row }], startMs }: MarketInterval) => ({
     location_id: idOf(point),
     location_name: points.get(point)?.name ?? point,
     ...toStartTimes(startMs, timeZone),
+    minutes: roundMinutes(lengthSec / 60),
     ...toPriceFields(row),
   });
   const toPrice = ({ point, row }: PointPrice) => ({
@@ -588,9 +357,10 @@ function pageResult(
     ...toPriceFields(row),
     ...(named.has(point) && { requested: true as const }),
   });
+  // How the scan went depends on what was read, whether or not its hour was ranked.
   const series = {
     gaps: scan.gaps.map((gap) => ({ ...gap, source: operator.id })),
-    segments: toSegments(scan.intervals, 'market_result', 0, []),
+    segments: toSegments(scan.newest ? [scan.newest] : [], 'market_result', 0, []),
   };
   const outcome = priceSeriesOutcome(series);
   const isNoneFound = outcome === 'ok' && found.events.length === 0;
@@ -603,10 +373,6 @@ function pageResult(
   });
   // After running out of time, the same call goes on. A new start would draw a line of its own.
   const isFull = scan.gaps.at(-1)?.reason === 'row_ceiling';
-  const missedMs = holesIn(scan.intervals, window).reduce(
-    (sum, { endMs, startMs }) => sum + endMs - startMs,
-    0,
-  );
   const { intervalsKept, mostExtreme, threshold } = found;
   return {
     ...toHead(requested, operator, asked.market_type),
@@ -624,14 +390,14 @@ function pageResult(
     ...details,
     ...(isFull && next_start !== undefined && { next_start }),
     method: {
-      rule: ruleText(asked),
+      rule: ruleText(asked, scan),
       ...(threshold !== undefined && { threshold_used: roundPrice(threshold) }),
       intervals_kept: intervalsKept,
     },
     ...(mostExtreme && { most_extreme: toPeak(mostExtreme) }),
     scanned: {
       ...toWindow(window),
-      minutes_covered: roundMinutes((window.endMs - window.startMs - missedMs) / MINUTE_MS),
+      minutes_covered: roundMinutes(coveredIn(scan.intervals, window) / MINUTE_MS),
       minutes_expected: roundMinutes((window.endMs - window.startMs) / MINUTE_MS),
       locations: [...points.keys()].map((id) => ({
         id: idOf(id),
@@ -670,6 +436,74 @@ const toHead = (requested: readonly Requested[], operator: OperatorModule, type:
     unit: 'USD/MWh',
   }) as const;
 
+/** `hourly and 5-minute`. */
+const lengthsText = (lengthsSec: readonly number[]): string =>
+  wordList(lengthsSec.map((sec) => (sec === HOUR_MS / 1000 ? 'hourly' : `${sec / 60}-minute`)));
+
+/** What to know about the prices ranked where a source has them in several lengths. */
+function lengthNotices(market: OperatorId, { byHour, segments }: PriceScan): string[] {
+  const lengths = lengthsOf(segments);
+  if (lengths.length < 2) return [];
+  const mix = `${market} has ${lengthsText(lengths)} prices in this window`;
+  return [
+    byHour
+      ? `${mix}, so they were ranked by clock hour. Only whole hours count, and an hour still running is left out. For current prices, call usgrid_get_prices.`
+      : `${mix}, and the threshold was held against each as it is. A price past it for only part of an hour can be missing where prices are hourly.`,
+  ];
+}
+
+/** What a scan covers beyond the places asked for, or doesn't cover. */
+function scanNotices(
+  { isWider, leads, named, operator, requested }: Target,
+  { only_named }: Asked,
+  scan: PriceScan,
+  window: Span,
+): string[] {
+  const names = new Set(
+    requested.flatMap(({ partOf, place, text }) => {
+      if (place) return pointText(place.point);
+      return partOf === undefined ? [] : `"${text}"`;
+    }),
+  );
+  const coveredMs = ({ id }: LocationRecord): number => scan.coveredMs.get(id) ?? 0;
+  const scannedMs = coveredIn(scan.intervals, window);
+  const without = leads.some((point) => coveredMs(point) > 0)
+    ? leads.filter((point) => coveredMs(point) === 0)
+    : [];
+  const inPart = named.filter(
+    (point) => coveredMs(point) < scannedMs && !without.some(({ id }) => id === point.id),
+  );
+  const minutes = (ms: number): number => roundMinutes(ms / MINUTE_MS);
+  return [
+    ...(names.size > 0 && leads.length > 1 && !only_named
+      ? [
+          `where named ${wordList(names)}, and a scan covers all of ${operator.id}, so events can be anywhere in it. ${
+            isWider
+              ? 'To scan only what where names, set only_named to true. For every price at one location, call usgrid_get_prices.'
+              : 'For one location alone, call usgrid_get_prices.'
+          }`,
+        ]
+      : []),
+    ...(only_named
+      ? requested.flatMap(({ partOf = 0, text }) =>
+          partOf > 1
+            ? `"${text}" stands for ${partOf} hubs or zones, and all of them were scanned. To scan one alone, send its id.`
+            : [],
+        )
+      : []),
+    ...lengthNotices(operator.id, scan),
+    ...(without.length > 0
+      ? [
+          `${wordList(without.map(pointText))} ${without.length === 1 ? 'has' : 'have'} no ${scan.byHour ? 'whole hour of prices' : 'price'} in this window.`,
+        ]
+      : []),
+    ...inPart.map(
+      (point) =>
+        `${pointText(point)} has ${scan.byHour ? 'whole hours of prices' : 'prices'} for ${minutes(coveredMs(point))} of the ${minutes(scannedMs)} minutes scanned, so an event there can be missing.`,
+    ),
+  ];
+}
+
 async function answer(
   target: Target,
   asked: Asked,
@@ -677,13 +511,17 @@ async function answer(
   call: CallScope,
 ): Promise<Answer> {
   const { extras, leads, operator, requested } = target;
-  const { direction, include_context, market_type: type } = asked;
+  const { include_context, market_type: type } = asked;
   const { timeZone } = operator;
   if (!leads.some(({ marketTypes }) => marketTypes.includes(type))) {
     const head = toHead(requested, operator, type);
     return {
       notices: [],
-      result: { ...head, outcome: 'no_data', guidance: realTimeOnlyGuidance() },
+      result: {
+        ...head,
+        outcome: 'no_data',
+        guidance: realTimeOnlyGuidance({ hasRealTime: false }),
+      },
     };
   }
   const { end } = asked;
@@ -695,7 +533,7 @@ async function answer(
   if (open?.kind !== 'range') throw new Error('A scan needs a window.');
 
   const scope = include_context ? holdBack(call, CONTEXT_RESERVE_MS) : call;
-  const read = await scanMarket(target, type, { direction, window: open }, scope);
+  const read = await scanMarket(target, asked, open, scope);
   const last = read.intervals.at(-1);
   const { gaps, window } =
     type === 'day_ahead' && end === undefined
@@ -712,28 +550,8 @@ async function answer(
       return { event, context: await readContext(region, event.peak.startMs, timeZone, call) };
     }),
   );
-  const mostMs = Math.max(0, ...leads.map(({ id }) => scan.coveredMs.get(id) ?? 0));
-  const asPoints = new Set(requested.flatMap(({ place }) => (place ? pointText(place.point) : [])));
-  const without = mostMs > 0 ? leads.filter(({ id }) => !scan.coveredMs.get(id)) : [];
   return {
-    notices: [
-      ...(asPoints.size > 0 && leads.length > 1
-        ? [
-            `where named ${wordList(asPoints)}, and a scan covers all of ${operator.id}, so events can be anywhere in it. For one location alone, call usgrid_get_prices.`,
-          ]
-        : []),
-      ...(without.length > 0
-        ? [
-            `${wordList(without.map(pointText))} ${without.length === 1 ? 'has' : 'have'} no price in this window.`,
-          ]
-        : []),
-      ...extras
-        .filter(({ id }) => (scan.coveredMs.get(id) ?? 0) < mostMs)
-        .map(
-          (point) =>
-            `${pointText(point)} has prices for ${roundMinutes((scan.coveredMs.get(point.id) ?? 0) / MINUTE_MS)} of the ${roundMinutes(mostMs / MINUTE_MS)} minutes scanned, so an event there can be missing.`,
-        ),
-    ],
+    notices: scanNotices(target, asked, scan, window),
     result: pageResult(target, asked, { found, scan, shown, window }),
     scan,
   };
@@ -766,7 +584,7 @@ function eventPages(answers: readonly Answer[], { limit, offset }: Paging): Page
 
 export const findPriceSpikesTool = tool('usgrid_find_price_spikes', {
   description:
-    'Find when and where wholesale prices were most extreme, without naming an hour or a location. Scans the main hubs and load zones of each market over a window and returns events with their peak price, every scanned location\'s price at that moment, and demand and generation for that hour and the hour before. Without a threshold the events are the most extreme 1% of the window\'s own intervals, so a calm window has them too. Set direction to "low" for the lowest prices; for time spent below zero at one location, usgrid_get_prices has it in its summary.',
+    'Find when and where wholesale prices were most extreme, without naming an hour or a location. Scans the main hubs and load zones of each market over a window and returns events with their peak price, every scanned location\'s price at that moment, and demand and generation for that hour and the hour before. Without a threshold the events are the most extreme 1% of the window\'s own intervals, so a calm window has them too. Set only_named to true to scan only the places in where. Set direction to "low" for the lowest prices; for time spent below zero at one location, usgrid_get_prices has it in its summary.',
   annotations: { readOnlyHint: true, openWorldHint: true },
   enrichment: {
     notice: z.string().optional().describe('What to know before using these events.'),
@@ -780,12 +598,14 @@ export const findPriceSpikesTool = tool('usgrid_find_price_spikes', {
   errors: [INVALID_WINDOW, ALL_SOURCES_UNAVAILABLE],
 
   input: z.object({
-    where: z
-      .array(placeText)
-      .min(1)
-      .max(10)
+    where: itemsInput(
+      'Markets or places, such as "ERCOT", "New England", or "Houston". A place scans its whole market unless only_named is true, with the place added when it is not a main hub or zone. A place in the West outside California\'s market, such as "Seattle", is scanned alone, at its one load point. One call reads the first 10 and returns the rest in deferred.',
+    ),
+    only_named: z
+      .boolean()
+      .default(false)
       .describe(
-        'Markets or places, such as "ERCOT", "New England", or "Houston". A place scans its whole market, with the place added when it is not a main hub or zone. A place in the West outside California\'s market, such as "Seattle", is scanned alone, at its one load point.',
+        'Scan only the hubs, zones, and nodes that where names, and not the rest of their market. A name with several hubs or zones, such as "Con Edison", scans those. The name of a market still scans all of it.',
       ),
     ...windowInputs(
       'today and the six days before it, with tomorrow for day_ahead once it is published',
@@ -804,7 +624,7 @@ export const findPriceSpikesTool = tool('usgrid_find_price_spikes', {
       .number()
       .optional()
       .describe(
-        'Price in USD/MWh that an interval has to reach: at least this for high, at most this for low. Without it, the most extreme 1% of intervals are kept, and never fewer than 12.',
+        "Price in USD/MWh that an interval has to reach: at least this for high, at most this for low. Without it, the most extreme 1% of intervals are kept, and never fewer than 12. Where a window has hourly prices and shorter ones, as MISO's does up to today, they are then ranked by clock hour.",
       ),
     include_context: z
       .boolean()
@@ -839,6 +659,7 @@ export const findPriceSpikesTool = tool('usgrid_find_price_spikes', {
       .describe(
         'Send as offset for the next page, with the rest of the call unchanged. When start or end was left out, send the dates in scanned, so that the events stay the same. Absent on the last page.',
       ),
+    deferred: pageFields.deferred,
   }),
 
   async handler(input, ctx) {
@@ -846,7 +667,8 @@ export const findPriceSpikesTool = tool('usgrid_find_price_spikes', {
     const call = createCallScope(ctx);
     const { limit, notice: clamped } = clampLimit(input.limit, EVENT_LIMIT_CAP);
     const paging = { limit, offset: input.offset };
-    const entries = await findTargets(splitItems(input.where).processed, call);
+    const { deferred, processed } = splitItems(input.where);
+    const entries = await findTargets(processed, input.only_named, call);
     const scope = splitRows(call, entries.filter(({ unpriced }) => !unpriced).length);
     const answers = await Promise.all(
       entries.map(
@@ -897,6 +719,7 @@ export const findPriceSpikesTool = tool('usgrid_find_price_spikes', {
     return {
       markets: answers.map(({ result }) => result),
       ...(pages.nextOffset !== undefined && { next_offset: pages.nextOffset }),
+      ...(deferred.length > 0 && { deferred }),
     };
   },
 

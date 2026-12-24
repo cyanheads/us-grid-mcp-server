@@ -5,18 +5,9 @@
  */
 
 import { z } from '@cyanheads/mcp-ts-core';
-import { logger, withExtra } from '@cyanheads/mcp-ts-core/utils';
 import { addDays, dayBounds, localDate, wallTime, wallToUtc } from '@/services/grid/clock.js';
-import { fuelForLabel } from '@/services/grid/fuels.js';
-import {
-  type Block,
-  cut,
-  endOf,
-  explainHoles,
-  hourOf,
-  hoursIn,
-  toBlockSeries,
-} from '@/services/grid/series.js';
+import { fuelForLabel, warnOfFuels } from '@/services/grid/fuels.js';
+import { type Block, cut, endOf, hourOf, hoursIn, toBlockSeries } from '@/services/grid/series.js';
 import type {
   CallScope,
   GenerationRow,
@@ -27,6 +18,7 @@ import type {
 } from '@/services/grid/types.js';
 import { lastModifiedMs, unexpectedReply } from '@/services/net/fetch.js';
 import { readCached, readUnits, UnitCache } from '@/services/net/unit-cache.js';
+import { explainLoadHoles } from './load-rows.js';
 import {
   API,
   DAY_MS,
@@ -38,11 +30,10 @@ import {
   MINUTE_MS,
   type MisoDeps,
   numberIn,
-  parseJson,
   referenceMs,
   ZONE,
 } from './miso-api.js';
-import { notATime, sourceRef } from './reply.js';
+import { notATime, readJson, sourceRef, tryRead } from './reply.js';
 
 /**
  * How far into its interval 5-minute demand is labeled: 0 is the start, `FIVE_MIN_MS` the end.
@@ -147,12 +138,7 @@ function parseFuelMix(
     if (fuel === 'imports') row.importsMw = mw;
     else row.mw[fuel ?? 'unknown'] = (row.mw[fuel ?? 'unknown'] ?? 0) + mw;
   }
-  if (unknown.size > 0) {
-    logger.warning(
-      `${report}: a fuel isn't in the vocabulary.`,
-      withExtra(call.ctx, { fuels: [...unknown] }),
-    );
-  }
+  warnOfFuels(call, report, unknown);
   return [...rows.values()]
     .filter(({ mw }) => Object.keys(mw).length > 0)
     .sort((a, b) => a.startMs - b.startMs);
@@ -184,7 +170,7 @@ export function createGrid({ budgets, pacers: { misoApi } }: MisoDeps) {
       bytes: () => 50_000,
     };
     return readCached(call, loads, misoApi(link), unit, async (reply) => {
-      const day = parseLoad(await parseJson(reply, TotalLoad, unit.report), unit.report);
+      const day = parseLoad(await readJson(reply, TotalLoad, unit.report), unit.report);
       return { ...day, source: sourceRef('MISO', unit, lastModifiedMs(reply)) };
     });
   };
@@ -201,7 +187,7 @@ export function createGrid({ budgets, pacers: { misoApi } }: MisoDeps) {
       bytes: ({ rows }: FuelDay) => 1_000 + rows.length * 300,
     };
     return readCached(call, mixes, misoApi(link), unit, async (reply) => {
-      const mix = await parseJson(reply, FuelMix, unit.report);
+      const mix = await readJson(reply, FuelMix, unit.report);
       const rows = parseFuelMix(mix, unit.report, call);
       // Just after midnight, the reply for yesterday can still be the one for the day before.
       if (!isToday && !rows.some((row) => row.startMs >= startMs)) {
@@ -213,8 +199,8 @@ export function createGrid({ budgets, pacers: { misoApi } }: MisoDeps) {
 
   const readLoad = async (window: Span, call: CallScope): Promise<Series<LoadRow>> => {
     const nowMs = Date.now();
-    const [result] = await readUnits(call, [readLoadDay], 1, (read) => read(call));
-    const reply = result?.ok ? result.value : undefined;
+    const result = await tryRead(call, readLoadDay);
+    const reply = result.ok ? result.value : undefined;
     // Just after midnight, the reply can still be for the day before.
     const date = reply?.date ?? localDate(nowMs, ZONE);
     // The day's last interval is labeled midnight, so its demand comes with the next day's reply.
@@ -229,8 +215,7 @@ export function createGrid({ budgets, pacers: { misoApi } }: MisoDeps) {
     const last = reply?.samples.at(-1);
     const splitMs = last ? endOf(last) : day.startMs;
     const ahead = { startMs: splitMs, endMs: day.endMs };
-    const sources = reply ? [reply.source] : [];
-    const why = result && !result.ok ? { why: result.failed } : {};
+    const why = result.ok ? {} : { why: result.failed };
     const blocks: Block<LoadRow>[] = [
       { startMs: window.startMs, endMs: day.startMs, lengthSec: FIVE_MIN_SEC },
       {
@@ -238,7 +223,7 @@ export function createGrid({ budgets, pacers: { misoApi } }: MisoDeps) {
         endMs: splitMs,
         lengthSec: FIVE_MIN_SEC,
         rows: reply?.samples.map(withForecast) ?? [],
-        sources,
+        sources: reply ? [reply.source] : [],
       },
       {
         ...ahead,
@@ -246,21 +231,15 @@ export function createGrid({ budgets, pacers: { misoApi } }: MisoDeps) {
         rows: hoursIn(ahead)
           .map(withForecast)
           .filter(({ latestForecastMw }) => latestForecastMw !== undefined),
-        sources,
+        sources: reply ? [{ ...reply.source, basis: 'forecast' }] : [],
         ...why,
       },
       { startMs: day.endMs, endMs: window.endMs, lengthSec: HOUR_SEC },
     ];
-    // A forecast answers for time to come, and only demand for time gone by.
-    const settles = (row: LoadRow) => row.demandMw !== undefined || endOf(row) > nowMs;
     return toBlockSeries(
       blocks,
       window,
-      {
-        basis: 'telemetry',
-        explain: (gaps, rows, span, horizon) =>
-          explainHoles(gaps, rows.filter(settles), span, horizon),
-      },
+      { basis: 'telemetry', explain: explainLoadHoles(nowMs) },
       {
         historyMs: day.startMs,
         settledMs: splitMs,

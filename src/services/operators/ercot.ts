@@ -5,8 +5,6 @@
 
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { z } from '@cyanheads/mcp-ts-core';
-import { internalError } from '@cyanheads/mcp-ts-core/errors';
-import { logger, withExtra } from '@cyanheads/mcp-ts-core/utils';
 import {
   addDays,
   dayBounds,
@@ -15,8 +13,7 @@ import {
   wallTime,
   wallToUtc,
 } from '@/services/grid/clock.js';
-import { fuelForLabel } from '@/services/grid/fuels.js';
-import { holesIn } from '@/services/grid/intervals.js';
+import { fuelForLabel, warnOfFuels } from '@/services/grid/fuels.js';
 import {
   addGap,
   currentInterval,
@@ -28,6 +25,7 @@ import {
   newestOnly,
   readable,
   toSegments,
+  toSeries,
   type Why,
 } from '@/services/grid/series.js';
 import type {
@@ -64,9 +62,10 @@ import {
 import { openMonthWorkbook } from '@/services/net/xlsx-month.js';
 import { openZip } from '@/services/net/zip.js';
 import { ERCOT_ZONE, ercotWall, readPricePage } from './ercot-page.js';
-import type { OperatorBudgets } from './operator-deps.js';
+import { holesInLoad, isMeasured, loadSource } from './load-rows.js';
+import { noFeed, type OperatorBudgets } from './operator-deps.js';
 import { postedBeforeMs } from './price-days.js';
-import { notATime, sourceRef } from './reply.js';
+import { notATime, readJson, sourceRef, tryRead } from './reply.js';
 
 const SITE = 'https://www.ercot.com/';
 /** The one region ERCOT has feeds for, by its EIA code. */
@@ -91,13 +90,6 @@ const SMALL_FILE_COST_MS = 1_000;
 const LIVE_TTL_MS = MINUTE_MS;
 const RECENT_TTL_MS = 5 * MINUTE_MS;
 const SETTLED_TTL_MS = 7 * DAY_MS;
-
-/** One read, with a failure turned into the reason a gap gives. */
-async function attempt<T>(call: CallScope, read: () => Promise<T>): Promise<UnitResult<T>> {
-  const [result] = await readUnits(call, [read], 1, (run) => run());
-  if (!result) throw internalError('A read ended without a result.');
-  return result;
-}
 
 /* ── Price grids ────────────────────────────────────────────────────── */
 
@@ -227,36 +219,25 @@ function priceSeries(
   horizon: Horizon,
   lengthMs: number,
 ): Series<PriceRow> {
-  const rows: PriceRow[] = [];
-  const gaps: Gap[] = [];
-  const used = new Map<string, { firstMs: number; lastMs: number; source: SourceRef }>();
-  for (const { grid, why, ...whole } of pieces) {
-    const span = cut(whole, window);
-    if (span.endMs <= span.startMs) continue;
-    if (why?.reason === 'time_budget' || why?.reason === 'row_ceiling') {
-      // Reading stopped here, whatever a later piece holds.
-      addGap(gaps, { startMs: span.startMs, endMs: window.endMs }, why);
-      break;
-    }
-    if (why) {
-      addGap(gaps, span, why);
-      continue;
-    }
-    const found = grid ? gridRows(grid, point, span) : [];
-    explainHoles(gaps, found, span, horizon);
-    const [first] = found;
-    const last = found.at(-1);
-    if (!grid || !first || !last) continue;
-    const { source } = grid;
-    const firstMs = used.get(source.url)?.firstMs ?? first.startMs;
-    used.set(source.url, { firstMs, lastMs: last.startMs, source });
-    rows.push(...found);
-  }
-  const sources = Array.from(used.values(), ({ firstMs, lastMs, source }) => {
-    const dates = new Set([localDate(firstMs, ERCOT_ZONE), localDate(lastMs, ERCOT_ZONE)]);
-    return { ...source, report: `${source.report}, ${[...dates].join(' to ')}` };
-  });
-  return { gaps, segments: toSegments(rows, 'market_result', lengthMs / 1000, sources) };
+  const read = pieces.map(({ grid, ...piece }) => ({
+    ...piece,
+    rows: grid ? gridRows(grid, point, cut(piece, window)) : [],
+    ...(grid && { source: grid.source }),
+  }));
+  const shape = { basis: 'market_result', lengthMs } as const;
+  const { gaps, segments } = toSeries<PriceRow>(read, window, shape, horizon);
+  /** A file can hold a year, so each is named with the days that it gave. */
+  const withDays = (source: SourceRef): SourceRef => {
+    const given = read.flatMap(({ rows, source: own }) => (own?.url === source.url ? rows : []));
+    const ends = [given[0], given.at(-1)].flatMap((row) =>
+      row ? localDate(row.startMs, ERCOT_ZONE) : [],
+    );
+    return { ...source, report: `${source.report}, ${[...new Set(ends)].join(' to ')}` };
+  };
+  return {
+    gaps,
+    segments: segments.map((segment) => ({ ...segment, sources: segment.sources.map(withDays) })),
+  };
 }
 
 /** An interval is posted about two minutes after it ends. */
@@ -492,19 +473,6 @@ const ReportDocuments = z.object({
   }),
 });
 
-function parseJson<T>(text: string, schema: z.ZodType<T>, report: string): T {
-  let value: unknown;
-  try {
-    value = JSON.parse(text);
-  } catch {
-    throw unexpectedReply(report, 'the reply is not JSON');
-  }
-  const parsed = schema.safeParse(value);
-  if (parsed.success) return parsed.data;
-  const path = parsed.error.issues[0]?.path.join('.') ?? '';
-  throw unexpectedReply(report, `the reply is not as expected at "${path}"`);
-}
-
 const DASHBOARD_TIME = /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})([+-]\d{2})(\d{2})$/;
 
 /** `2026-12-23 22:47:00-0600`. */
@@ -589,10 +557,7 @@ interface DayLoad {
   readonly source: SourceRef;
 }
 
-/**
- * Adds the gaps of a load series: past time without demand, and time ahead without a forecast.
- * Demand trails the clock by minutes, so the end of the past counts only once it is an hour behind.
- */
+/** Adds the gaps of a load series. `failed` is why a dashboard has none of its rows. */
 function withLoadGaps(
   segments: readonly Segment<LoadRow>[],
   window: Span,
@@ -601,13 +566,8 @@ function withLoadGaps(
   failed: Why | undefined,
 ): Series<LoadRow> {
   const rows = segments.flatMap((segment) => segment.rows);
-  const measured = rows.filter((row) => row.demandMw !== undefined);
-  const hourMs = hourOf(nowMs);
-  const past = { startMs: window.startMs, endMs: Math.min(window.endMs, hourMs) };
-  const ahead = { startMs: Math.max(window.startMs, hourMs), endMs: window.endMs };
   const gaps: Gap[] = [];
-  for (const hole of [...holesIn(measured, past), ...holesIn(rows, ahead)]) {
-    if (hole.endMs === hourMs && hole.endMs - hole.startMs < HOUR_MS) continue;
+  for (const hole of holesInLoad(rows, window, nowMs)) {
     const inReach = cut(hole, known);
     addGap(gaps, cut(hole, { startMs: hole.startMs, endMs: known.startMs }), {
       reason: 'before_history',
@@ -625,7 +585,7 @@ function withLoadGaps(
       );
       return { gaps, segments: kept };
     }
-    const isRecent = hole.endMs >= hourMs;
+    const isRecent = hole.endMs >= hourOf(nowMs);
     addGap(
       gaps,
       inReach,
@@ -679,7 +639,7 @@ export function createErcot({ budgets, pacers }: ErcotDeps): OperatorModule {
     };
     return (call) =>
       readCached(call, cache, upstream, unit, async (reply) => {
-        const data = parseJson(await reply.text(), schema, report);
+        const data = await readJson(reply, schema, report);
         const publishedAtMs = dashboardTime(data.lastUpdated, report);
         const source = sourceRef('ERCOT', { report, url }, publishedAtMs);
         return parse(data, source, call);
@@ -792,12 +752,7 @@ export function createErcot({ budgets, pacers }: ErcotDeps): OperatorModule {
         .filter((row) => Object.keys(row.mw).length > 0)
         .sort((a, b) => a.startMs - b.startMs);
       requireValues(report, read.length, rows.length);
-      if (unknown.size > 0) {
-        logger.warning(
-          `${report}: fuels not recognized, counted as unknown: ${[...unknown].join(', ')}.`,
-          withExtra(call.ctx, { report }),
-        );
-      }
+      warnOfFuels(call, report, unknown);
       return { rows, source };
     },
   );
@@ -869,7 +824,7 @@ export function createErcot({ budgets, pacers }: ErcotDeps): OperatorModule {
         bytes: (files) => 1_000 + files.length * 300,
       },
       async (reply): Promise<readonly ReportFile[]> => {
-        const { ListDocsByRptTypeRes } = parseJson(await reply.text(), ReportDocuments, report);
+        const { ListDocsByRptTypeRes } = await readJson(reply, ReportDocuments, report);
         return ListDocsByRptTypeRes.DocumentList.map(({ Document }) => ({
           id: Document.DocID,
           name: Document.ConstructedName,
@@ -1133,7 +1088,7 @@ export function createErcot({ budgets, pacers }: ErcotDeps): OperatorModule {
     call: CallScope,
   ): Promise<ReadonlyMap<string, Series<PriceRow>>> => {
     const { lengthMs } = MARKETS[type];
-    const listed = await attempt(call, () => listNodeFiles(type, call));
+    const listed = await tryRead(call, () => listNodeFiles(type, call));
     if (!listed.ok) {
       const gaps = [{ ...(asked ?? currentInterval(lengthMs)), ...listed.failed }];
       return new Map(points.map((point) => [point, { gaps, segments: [] }]));
@@ -1188,8 +1143,8 @@ export function createErcot({ budgets, pacers }: ErcotDeps): OperatorModule {
     const span = isLatest ? { startMs: known.startMs, endMs: nowMs } : cut(window, window);
     const todayMs = dayBounds(localDate(nowMs, ERCOT_ZONE), ERCOT_ZONE).startMs;
     const [hourly, daily] = await Promise.all([
-      attempt(call, () => hourlyLoad(call)),
-      span.endMs > todayMs ? attempt(call, () => dayLoad(call)) : undefined,
+      tryRead(call, hourlyLoad),
+      span.endMs > todayMs ? tryRead(call, dayLoad) : undefined,
     ]);
     const near = hourly.ok ? hourly.value : undefined;
     const day = daily?.ok ? daily.value : undefined;
@@ -1200,13 +1155,13 @@ export function createErcot({ budgets, pacers }: ErcotDeps): OperatorModule {
       const farRows = day
         ? loadRows(day.ahead, HOUR_SEC, part).filter(({ startMs }) => !near?.hours.has(startMs))
         : [];
+      const nearPart = farRows.length > 0 && { supplies: 'hours through tomorrow' };
+      const farPart = nearRows.length > 0 && { supplies: 'hours after tomorrow' };
       const sources = [
         ...(near && nearRows.length > 0
-          ? [{ ...near.source, ...(farRows.length > 0 && { supplies: 'hours through tomorrow' }) }]
+          ? [loadSource({ ...near.source, ...nearPart }, nearRows)]
           : []),
-        ...(day && farRows.length > 0
-          ? [{ ...day.source, ...(nearRows.length > 0 && { supplies: 'hours after tomorrow' }) }]
-          : []),
+        ...(day && farRows.length > 0 ? [loadSource({ ...day.source, ...farPart }, farRows)] : []),
       ];
       const rows = [...nearRows, ...farRows].sort((a, b) => a.startMs - b.startMs);
       return toSegments(rows, 'telemetry', HOUR_SEC, sources);
@@ -1216,12 +1171,16 @@ export function createErcot({ budgets, pacers }: ErcotDeps): OperatorModule {
         const { demandMw: _, ...forecasts } = near?.hours.get(hourOf(row.startMs)) ?? {};
         return { ...forecasts, ...row };
       });
-      const sources = near
+      // Hours to come have the forecast of this dashboard, and only the day-ahead one of the other.
+      const [here, beside] = rows.some(isMeasured)
+        ? ['demand', 'forecast']
+        : ['latest forecast', 'day-ahead forecast'];
+      const sources: SourceRef[] = near
         ? [
-            { ...source, supplies: 'demand' },
-            { ...near.source, supplies: 'forecast' },
+            loadSource({ ...source, supplies: here }, rows),
+            { ...near.source, basis: 'forecast', supplies: beside },
           ]
-        : [source];
+        : [loadSource(source, rows)];
       return toSegments(rows, 'telemetry', SAMPLE_SEC, sources);
     };
     const segments = day
@@ -1240,7 +1199,7 @@ export function createErcot({ budgets, pacers }: ErcotDeps): OperatorModule {
     if (!isLatest) return withLoadGaps(segments, span, known, nowMs, why);
     const measured = segments.flatMap((segment) =>
       toSegments(
-        segment.rows.filter((row) => row.demandMw !== undefined),
+        segment.rows.filter(isMeasured),
         segment.basis,
         segment.nativeLengthSec,
         segment.sources,
@@ -1259,7 +1218,7 @@ export function createErcot({ budgets, pacers }: ErcotDeps): OperatorModule {
     call: CallScope,
   ): Promise<Series<Row>> => {
     const span = window.kind === 'latest' ? currentInterval(lengthSec * 1000) : cut(window, window);
-    const result = await attempt(call, () => dashboardRows(call));
+    const result = await tryRead(call, dashboardRows);
     if (!result.ok) return { gaps: [{ ...span, ...result.failed }], segments: [] };
     const { rows, source } = result.value;
     if (window.kind === 'latest') {
@@ -1281,9 +1240,8 @@ export function createErcot({ budgets, pacers }: ErcotDeps): OperatorModule {
     return { gaps, segments: toSegments(kept, basis, lengthSec, [source]) };
   };
 
-  /** @throws {McpError} `InternalError` for a region `coverage` doesn't answer for. */
-  const requireErcot = ({ key }: RegionRef): void => {
-    if (key !== REGION) throw internalError(`ERCOT has no feed for ${key}.`);
+  const requireErcot = (region: RegionRef): void => {
+    if (region.key !== REGION) throw noFeed('ERCOT', region);
   };
 
   const locationLists = new UnitCache<readonly LocationRecord[]>(budgets.locations);

@@ -62,6 +62,8 @@ export type Fuel =
   | 'unknown';
 
 export interface GenerationRow extends Interval {
+  /** EIA's own total for a whole hour, set only where it and the sum of `mw` are far apart. */
+  eiaTotalMw?: number;
   estimatedFuels?: Fuel[];
   /** CAISO and MISO list imports beside generation. Never part of `mw`. */
   importsMw?: number;
@@ -78,11 +80,14 @@ export interface RenewableForecastRow extends Interval {
 export type Revision = 'preliminary' | 'final' | 'not_stated';
 /**
  * What kind of number a segment holds. Two bases are never merged into one segment.
- * On load rows it describes the demand; `forecast` is for wind and solar forecast series.
+ * On load rows it describes the demand. A segment is `forecast` for wind and solar forecasts, and a
+ * report of a load segment is one by its own `SourceRef.basis`.
  */
 export type Basis = 'market_result' | 'telemetry' | 'forecast' | 'eia_adjusted' | 'eia_as_reported';
 
 export interface SourceRef {
+  /** Set where what this report gave is forecasts alone, and its segment has another basis. */
+  basis?: 'forecast';
   publishedAtMs?: number; // stated by the source, else Last-Modified, else absent
   report: string;
   retrievedAtMs: number;
@@ -104,7 +109,8 @@ export type GapReason =
 
 export interface Gap extends Span {
   availableFromMs?: number; // when the source is expected to publish it
-  availableThroughMs?: number; // needs_eia_key: how far the keyless data runs
+  /** `needs_eia_key`: how far the keyless data runs. Beside a flow not published yet, how far flows do. */
+  availableThroughMs?: number;
   /** EIA's hourly rows stand in for the failed operator read. */
   filledBy?: 'EIA';
   reason: GapReason;
@@ -147,6 +153,28 @@ export interface RegionRef {
   authority: string;
   key: string;
   subRegion?: string;
+}
+
+/** A region, and the time that is asked of it. */
+export interface RegionSpan extends RegionRef, Span {}
+
+/** Flows with one neighbor. The span is the hours that EIA lists the two as neighbors for. */
+export interface NeighborFlows extends Span {
+  /** EIA's code. It can be a neighbor in Canada or Mexico, which is no region here. */
+  id: string;
+  /**
+   * MW by hour of the series, `NaN` where there is no figure. Positive is an export to the neighbor,
+   * as in `netInterchangeMw`.
+   */
+  mw: Float32Array;
+}
+
+/** Hourly flows between a region and its neighbors. The rows are the hours with any flow. */
+export interface FlowSeries extends Series<Interval> {
+  /** The start of hour 0 in every `mw`. */
+  baseMs: number;
+  /** Every neighbor that EIA lists in the window, with or without a figure. */
+  neighbors: readonly NeighborFlows[];
 }
 
 /** Per-call budget. Passed explicitly to every service method. */
@@ -196,6 +224,11 @@ export interface OperatorStatus {
 
 /** Takes every region the call needs at once, so one pass over a file serves them all. Keyed by `RegionRef.key`. */
 export interface EiaService {
+  /**
+   * Flows to and from neighbors, each region over its own window. For whole authorities: EIA has none
+   * for a sub-region.
+   */
+  flows(regions: readonly RegionSpan[], call: CallScope): Promise<ReadonlyMap<string, FlowSeries>>;
   generation(
     regions: readonly RegionRef[],
     window: Window,

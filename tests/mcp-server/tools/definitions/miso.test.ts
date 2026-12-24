@@ -6,22 +6,32 @@
  * @module tests/mcp-server/tools/definitions/miso
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { findPriceSpikesTool } from '@/mcp-server/tools/definitions/find-price-spikes.tool.js';
 import { getPricesTool } from '@/mcp-server/tools/definitions/get-prices.tool.js';
+import { getGridService } from '@/services/grid/grid-service.js';
 import { restoreClockAfterEach, utc, withoutZeroSeconds } from '../../../helpers/clock.js';
 import { fixtureBytes } from '../../../helpers/fixtures.js';
 import { steps } from '../../../helpers/market.js';
 import {
   type Answers,
+  dailyName,
+  demandAt,
   FIVE_MIN,
   HOUR,
+  instants,
+  labelsUntil,
   misoSite,
+  POSTED,
   type Posted,
+  type PriceOf,
   priceAt,
+  reportFile,
+  sent,
   sentFixture,
+  tuples,
 } from '../../../helpers/miso.js';
-import { checkedData, nyisoSite } from '../../../helpers/tool-sites.js';
+import { checkedData, flatOasis, nyisoSite, oasisHost } from '../../../helpers/tool-sites.js';
 import { balanceFile, eiaDemand, eiaHost, HOSTS, openGrid } from '../../../helpers/whole-grid.js';
 
 restoreClockAfterEach();
@@ -42,6 +52,13 @@ interface Prices {
   notice?: string;
   results: {
     candidates?: { id: string }[];
+    days?: {
+      date: string;
+      mean_spread?: number;
+      minutes_covered: number;
+      minutes_in_day: number;
+      spread_minutes?: number;
+    }[];
     gaps?: { end: string; reason: string; start: string }[];
     guidance?: string;
     location?: { id: string; market: string; timezone: string };
@@ -258,6 +275,43 @@ describe('today', () => {
       startsOf(result?.rows).map((start) => priceAt(utc(start))),
     );
   });
+
+  it('is compared with day ahead by five minutes, and the days before it by the hour', async () => {
+    const { results } = checkedData<Prices>(
+      await openMidwest(NOON).run(getPricesTool, {
+        locations: ['MINN.HUB'],
+        start: '2026-12-22',
+        end: '2026-12-24',
+        include_days: true,
+      }),
+    );
+    const [realTime, dayAhead] = results.map(({ days }) => days);
+    expect(realTime).toMatchObject([
+      // Day ahead is 0.07 above what real time has for the start of the hour.
+      {
+        date: '2026-12-22',
+        minutes_covered: 1440,
+        minutes_in_day: 1440,
+        mean_spread: -0.07,
+        spread_minutes: 1440,
+      },
+      // Yesterday's report isn't out. Today, prices go up by 0.01 each five minutes, so the mean of
+      // an hour is 0.055 above its start.
+      {
+        date: '2026-12-24',
+        minutes_covered: 720,
+        minutes_in_day: 1440,
+        mean_spread: -0.015,
+        spread_minutes: 720,
+      },
+    ]);
+    expect(realTime).toHaveLength(2);
+    expect(dayAhead?.map(({ date, minutes_covered }) => [date, minutes_covered])).toEqual([
+      ['2026-12-22', 1440],
+      ['2026-12-23', 1440],
+      ['2026-12-24', 1440],
+    ]);
+  });
 });
 
 /* ── The clock ──────────────────────────────────────────────────────── */
@@ -304,6 +358,39 @@ describe('MISO’s clock, five hours behind UTC all year', () => {
     expect(minnesota?.rows?.[13]?.price).toBe(
       priceAt(utc('2026-07-01T18:00Z'), 'MINN.HUB', 'day_ahead'),
     );
+  });
+
+  it('has 24 hours on the day that New York’s goes back, which has 25', async () => {
+    const site = misoSite();
+    const grid = openGrid(NOON, {
+      'docs.misoenergy.org': site,
+      'public-api.misoenergy.org': site,
+      [HOSTS.nyiso]: nyisoSite(NOON),
+    });
+    const { results } = checkedData<Prices>(
+      await grid.run(getPricesTool, {
+        locations: ['MINN.HUB', 'Zone J'],
+        start: '2026-11-01',
+        end: '2026-11-01',
+        include_days: true,
+      }),
+    );
+    expect(results.map(({ days }) => days?.length)).toEqual([1, 1, 1, 1]);
+    expect(
+      results.flatMap(({ days = [] }) =>
+        days.map(({ date, minutes_covered, minutes_in_day, spread_minutes }) => [
+          date,
+          minutes_covered,
+          minutes_in_day,
+          spread_minutes,
+        ]),
+      ),
+    ).toEqual([
+      ['2026-11-01', 1440, 1440, 1440],
+      ['2026-11-01', 1440, 1440, undefined],
+      ['2026-11-01', 1500, 1500, 1500],
+      ['2026-11-01', 1500, 1500, undefined],
+    ]);
   });
 
   it('dates the newest interval of a summer afternoon', async () => {
@@ -413,16 +500,28 @@ interface Spikes {
       context_region?: string;
       end: string;
       minutes: number;
-      peak: Record<string, unknown>;
+      peak: { interval_start: string; location_id: string; minutes: number; price: number };
       prices_at_peak: { congestion?: number; location_id: string; price: number }[];
       start: string;
     }[];
     events_total?: number;
+    gaps?: { end: string; reason: string; start: string }[];
+    guidance?: string;
     market?: string;
+    method?: { intervals_kept: number; rule: string; threshold_used?: number };
+    most_extreme?: { interval_start: string; minutes: number; price: number };
     outcome: string;
     requested: { location?: { id: string }; text: string }[];
-    scanned?: { locations: { id: string; minutes_covered: number }[]; minutes_covered: number };
+    scanned?: {
+      end: string;
+      locations: { id: string; minutes_covered: number }[];
+      minutes_covered: number;
+      minutes_expected: number;
+      start: string;
+    };
+    sources?: { native_minutes: number }[];
   }[];
+  next_offset?: number;
   notice?: string;
 }
 
@@ -531,5 +630,449 @@ describe('MISO’s spikes', () => {
         peak: { location_id: 'MINN.HUB', interval_start: '2026-12-24T05:55:00Z', price: 2.47 },
       },
     ]);
+  });
+});
+
+/* ── Spikes over past days and today ────────────────────────────────── */
+
+const HUBS = [
+  'ARKANSAS.HUB',
+  'ILLINOIS.HUB',
+  'INDIANA.HUB',
+  'LOUISIANA.HUB',
+  'MICHIGAN.HUB',
+  'MINN.HUB',
+  'MS.HUB',
+  'TEXAS.HUB',
+];
+
+/** By hub, then by hour: a price of the hour, or two that take turns every five minutes. */
+type Dips = Readonly<Record<string, Readonly<Record<string, number | readonly [number, number]>>>>;
+
+/** The lowest hours of a week, and calm prices of 40 to 48 beside them. */
+const DIPS: Dips = {
+  'MINN.HUB': {
+    '12-19T10': 5,
+    '12-21T19': 6,
+    '12-22T08': 3,
+    '12-22T09': 7,
+    '12-24T05': [2, 14],
+    '12-24T06': [1, 3],
+    '12-24T07': [2, 16],
+    '12-24T08': [5, 15],
+    '12-24T09': [1, 21],
+    '12-24T10': [0.5, 23.5],
+    '12-24T11': [0, 26],
+    // Under way at 12:22, and lower than anything before it.
+    '12-24T17': [-5, -5],
+  },
+  'TEXAS.HUB': { '12-19T11': 4.5, '12-24T06': [30, 10] },
+};
+
+/** `isHigh` turns every price around 100, so that the lowest hours become the highest. */
+const pricesWith =
+  (dips: Dips, isHigh = false): PriceOf =>
+  (startMs, hub) => {
+    const dip = dips[hub]?.[new Date(startMs).toISOString().slice(5, 13)];
+    const calm = 40 + HUBS.indexOf(hub) + (Math.floor(startMs / HOUR) % 24) / 100;
+    const usd = typeof dip === 'object' ? dip[(startMs / FIVE_MIN) % 2] : (dip ?? calm);
+    return isHigh ? 200 - (usd ?? 0) : (usd ?? 0);
+  };
+
+/** MISO's hourly report of each day before 2026-12-24, and that day's prices by five minutes. */
+function openWeek(
+  now: string,
+  priceOf: PriceOf,
+  { days = 5, edit = (text: string) => text, others = {} as Answers } = {},
+) {
+  const newestMs = Math.floor(utc(now) / FIVE_MIN) * FIVE_MIN;
+  const reports = instants(utc('2026-12-18'), utc('2026-12-18') + (days + 1) * 24 * HOUR, 24 * HOUR)
+    .map((ms) => new Date(ms).toISOString().slice(0, 10))
+    .map((date) => {
+      const kind = date <= POSTED.final ? 'rt_lmp_final' : 'rt_lmp_prelim';
+      return [dailyName(kind, date), sent(reportFile(kind, date, HUBS, priceOf))];
+    });
+  const rolling = edit(tuples(labelsUntil(newestMs), HUBS, priceOf));
+  return openMidwest(now, {
+    ...Object.fromEntries(reports),
+    Rolling: sent(rolling, 'application/json'),
+    ...others,
+  });
+}
+
+const oneMarket = ({ markets }: Spikes): Spikes['markets'][number] => {
+  const [market, ...others] = markets;
+  if (!market || others.length > 0) throw new Error(`${markets.length} markets.`);
+  return market;
+};
+const shortOf = ({ events = [] }: Spikes['markets'][number]): string[] =>
+  events.map(
+    ({ end, minutes, peak, start }) =>
+      `${start.slice(5, 16)}..${end.slice(5, 16)}, ${minutes} min, ${peak.price} for ${peak.minutes} at ${peak.location_id} ${peak.interval_start.slice(11, 16)}`,
+  );
+
+const BY_HOUR_NOTICE =
+  'MISO has hourly and 5-minute prices in this window, so they were ranked by clock hour. Only whole hours count, and an hour still running is left out. For current prices, call usgrid_get_prices.';
+const BY_LENGTH_NOTICE =
+  'MISO has hourly and 5-minute prices in this window, and the threshold was held against each as it is. A price past it for only part of an hour can be missing where prices are hourly.';
+
+describe('MISO’s spikes over past days and today', () => {
+  /** 12:22 on MISO's clock. */
+  const NOW = '2026-12-24T17:22Z';
+  const ASK = { where: ['MISO'], include_context: false, limit: 20 };
+
+  it.each([
+    ['low', 13, [2, 3, 4.5, 6]],
+    ['high', 187, [198, 197, 195.5, 194]],
+  ] as const)(
+    'are ranked by clock hour for %s, so that five minutes of today are no match for an hour of last week',
+    async (direction, line, peaks) => {
+      const grid = openWeek(NOW, pricesWith(DIPS, direction === 'high'));
+      const found = checkedData<Spikes>(await grid.run(findPriceSpikesTool, { ...ASK, direction }));
+      const market = oneMarket(found);
+      const [today, tuesday, saturday, monday] = peaks;
+      expect(shortOf(market)).toEqual([
+        `12-24T05:00..12-24T12:00, 420 min, ${today} for 60 at MINN.HUB 06:00`,
+        `12-22T08:00..12-22T10:00, 120 min, ${tuesday} for 60 at MINN.HUB 08:00`,
+        `12-19T10:00..12-19T12:00, 120 min, ${saturday} for 60 at TEXAS.HUB 11:00`,
+        `12-21T19:00..12-21T20:00, 60 min, ${monday} for 60 at MINN.HUB 19:00`,
+      ]);
+      expect(market.method).toEqual({
+        rule: `Averaged each location's prices to clock hours, and left out hours without all of their prices. Took the ${direction === 'low' ? 'lowest' : 'highest'} price among the scanned locations in each hour, and kept the 1% of hours where it was most extreme, at least 12, with ties. Intervals less than an hour apart are one event.`,
+        threshold_used: line,
+        intervals_kept: 12,
+      });
+      expect(market.most_extreme).toMatchObject({
+        price: today,
+        minutes: 60,
+        interval_start: '2026-12-24T06:00:00Z',
+      });
+      // Both hubs' own means of that hour, and the calm ones between them.
+      const atPeak = market.events?.[0]?.prices_at_peak ?? [];
+      expect(atPeak).toHaveLength(8);
+      expect(atPeak.slice(0, 2).map(({ location_id, price }) => [location_id, price])).toEqual([
+        ['MINN.HUB', direction === 'low' ? 2 : 198],
+        ['TEXAS.HUB', direction === 'low' ? 20 : 180],
+      ]);
+      // Six days, and 12 of today's 12 hours and 22 minutes.
+      expect(market).toMatchObject({
+        outcome: 'ok',
+        gaps: [
+          {
+            start: '2026-12-24T17:20:00Z',
+            end: NOW.replaceAll('Z', ':00Z'),
+            reason: 'not_published_yet',
+          },
+        ],
+        scanned: { minutes_covered: 9_360, minutes_expected: 9_382 },
+      });
+      expect(new Set(market.scanned?.locations.map((one) => one.minutes_covered))).toEqual(
+        new Set([9_360]),
+      );
+      expect(new Set(market.sources?.map(({ native_minutes }) => native_minutes))).toEqual(
+        new Set([60, 5]),
+      );
+      expect(found.notice).toContain(BY_HOUR_NOTICE);
+      expect(found.notice).not.toContain('threshold');
+    },
+  );
+
+  it('are held against a threshold as they are, with the length of each peak', async () => {
+    const found = checkedData<Spikes>(
+      await openWeek(NOW, pricesWith(DIPS)).run(findPriceSpikesTool, {
+        ...ASK,
+        direction: 'low',
+        threshold: 3,
+      }),
+    );
+    const market = oneMarket(found);
+    // Every second price of six hours of today is at most 3, all of those from 06:00 to 07:00, and
+    // none from 08:00 to 09:00.
+    expect(shortOf(market)).toEqual([
+      '12-24T17:00..12-24T17:20, 20 min, -5 for 5 at MINN.HUB 17:00',
+      '12-24T09:00..12-24T11:55, 90 min, 0 for 5 at MINN.HUB 11:00',
+      '12-24T05:00..12-24T07:55, 120 min, 1 for 5 at MINN.HUB 06:00',
+      '12-22T08:00..12-22T09:00, 60 min, 3 for 60 at MINN.HUB 08:00',
+    ]);
+    expect(market.most_extreme).toMatchObject({ price: -5, minutes: 5 });
+    expect(market.method?.rule).toBe(
+      'Took the lowest price among the scanned locations in each interval, and kept the intervals where it was at or below the threshold. Intervals less than an hour apart are one event.',
+    );
+    expect(market.scanned).toMatchObject({ minutes_covered: 9_380 });
+    expect(found.notice).toContain(BY_LENGTH_NOTICE);
+    expect(found.notice).not.toContain('clock hour');
+  });
+
+  it.each([
+    ['today alone', { start: '2026-12-24' }],
+    ['days gone by', { start: '2026-12-18', end: '2026-12-23' }],
+    ['day-ahead prices', { start: '2026-12-22', market_type: 'day_ahead' }],
+  ])('are ranked as they are for %s, where every price has one length', async (_, window) => {
+    const grid = openWeek(NOW, pricesWith(DIPS));
+    for (const threshold of [{}, { threshold: 60, direction: 'low' }]) {
+      const found = checkedData<Spikes>(
+        await grid.run(findPriceSpikesTool, { ...ASK, ...window, ...threshold }),
+      );
+      expect(oneMarket(found).method?.rule).toContain(
+        'price among the scanned locations in each interval',
+      );
+      expect(found.notice).not.toContain('prices in this window');
+    }
+  });
+
+  it('leave a hub out of an hour in which it lacks one price, and no gap for the hour', async () => {
+    const grid = openWeek(NOW, pricesWith(DIPS), {
+      edit: (text) => text.replace(/\["2026-12-24T01:25:00","MINN\.HUB"[^\]]*\],/, ''),
+    });
+    const market = oneMarket(
+      checkedData<Spikes>(await grid.run(findPriceSpikesTool, { ...ASK, direction: 'low' })),
+    );
+    const today = market.events?.find(({ start }) => start.startsWith('2026-12-24T05'));
+    // Minnesota's 2 for the hour from 06:00 is gone, and its 8 for the hour before leads.
+    expect(today?.peak).toMatchObject({ price: 8, interval_start: '2026-12-24T05:00:00Z' });
+    expect(market.scanned?.locations.map(({ minutes_covered }) => minutes_covered)).toEqual([
+      9_360, 9_360, 9_360, 9_360, 9_360, 9_300, 9_360, 9_360,
+    ]);
+    expect(market.scanned?.minutes_covered).toBe(9_360);
+    expect(market.gaps).toMatchObject([{ reason: 'not_published_yet' }]);
+    expect(market.outcome).toBe('ok');
+  });
+
+  it('have the gap of a price that every hub lacks, and not its hour', async () => {
+    const grid = openWeek(NOW, pricesWith(DIPS), {
+      edit: (text) => text.replace(/\["2026-12-24T01:25:00"[^\]]*\],/g, ''),
+    });
+    const market = oneMarket(
+      checkedData<Spikes>(await grid.run(findPriceSpikesTool, { ...ASK, direction: 'low' })),
+    );
+    expect(market).toMatchObject({
+      outcome: 'partial',
+      gaps: [
+        {
+          start: '2026-12-24T06:20:00Z',
+          end: '2026-12-24T06:25:00Z',
+          reason: 'missing_upstream',
+        },
+        { reason: 'not_published_yet' },
+      ],
+      scanned: { minutes_covered: 9_300 },
+    });
+  });
+
+  it('before the first hour of the day is over still lack a day that isn’t out', async () => {
+    // 00:22 on MISO's clock. The report of the 23rd comes in the morning.
+    const grid = openWeek('2026-12-24T05:22Z', pricesWith(DIPS), { days: 4 });
+    const [byHour, byLength] = [
+      checkedData<Spikes>(await grid.run(findPriceSpikesTool, { ...ASK, direction: 'low' })),
+      checkedData<Spikes>(
+        await grid.run(findPriceSpikesTool, { ...ASK, direction: 'low', threshold: 3 }),
+      ),
+    ];
+    for (const found of [byHour, byLength]) {
+      expect(oneMarket(found)).toMatchObject({
+        outcome: 'partial',
+        guidance: expect.stringContaining('MISO has not published 2026-12-23T05:00:00Z'),
+        gaps: [
+          { start: '2026-12-23T05:00:00Z', end: '2026-12-24T05:00:00Z' },
+          { start: '2026-12-24T05:20:00Z', end: '2026-12-24T05:22:00Z' },
+        ],
+      });
+    }
+    expect(oneMarket(byHour).scanned).toMatchObject({ minutes_covered: 7_200 });
+    expect(oneMarket(byLength).scanned).toMatchObject({ minutes_covered: 7_220 });
+    expect(byHour.notice).toContain(BY_HOUR_NOTICE);
+  });
+
+  it('say nothing of two lengths when today’s prices could not be read', async () => {
+    const grid = openWeek(NOW, pricesWith(DIPS), {
+      others: { Rolling: () => new Response('', { status: 500 }) },
+    });
+    const found = checkedData<Spikes>(
+      await grid.run(findPriceSpikesTool, { ...ASK, direction: 'low' }),
+    );
+    expect(oneMarket(found)).toMatchObject({
+      outcome: 'partial',
+      gaps: [{ start: '2026-12-24T05:00:00Z', reason: 'upstream_unavailable' }],
+      method: { rule: expect.stringContaining('in each interval') },
+    });
+    expect(found.notice).not.toContain('5-minute');
+  });
+
+  it.each([
+    ['low', undefined, 62],
+    ['high', undefined, 62],
+    ['low', undefined, 144],
+    ['high', undefined, 144],
+    ['low', 13, 144],
+  ] as const)(
+    'are the same read in two parts as read whole, for %s, a threshold of %s, and a first part of %i hours',
+    async (direction, threshold, firstHours) => {
+      const grid = openWeek(NOW, pricesWith(DIPS, direction === 'high'));
+      const ask = { ...ASK, direction, ...(threshold !== undefined && { threshold }) };
+      const whole = oneMarket(checkedData<Spikes>(await grid.run(findPriceSpikesTool, ask)));
+
+      const miso = getGridService().operators.get('MISO');
+      if (!miso) throw new Error('No module for MISO.');
+      const read = miso.prices;
+      // MISO's module sets a day of five minutes aside. After 144 hours, only today is left.
+      const spy = vi
+        .spyOn(miso, 'prices')
+        .mockImplementationOnce((points, type, window, call) =>
+          read(points, type, window, { ...call, rowsPerSeries: firstHours + 288 }),
+        );
+      const parts = oneMarket(checkedData<Spikes>(await grid.run(findPriceSpikesTool, ask)));
+      expect(spy.mock.calls.map(([, , window]) => window)).toEqual([
+        { kind: 'range', startMs: utc('2026-12-18T05:00Z'), endMs: utc(NOW) },
+        {
+          kind: 'range',
+          startMs: utc('2026-12-18T05:00Z') + firstHours * HOUR,
+          endMs: utc(NOW),
+        },
+      ]);
+      const { sources: _parts, ...fromParts } = parts;
+      const { sources: _whole, ...fromWhole } = whole;
+      expect(fromParts).toEqual(fromWhole);
+      expect(whole.events?.length).toBeGreaterThan(2);
+    },
+  );
+
+  it('have the conditions of the averaged hour, and of the one before', async () => {
+    const market = oneMarket(
+      checkedData<Spikes>(
+        await openWeek(NOW, pricesWith(DIPS)).run(findPriceSpikesTool, {
+          where: ['MISO'],
+          direction: 'low',
+          limit: 1,
+        }),
+      ),
+    );
+    const [event] = market.events ?? [];
+    expect(event?.context_region).toBe('MISO');
+    // The means of twelve intervals, each one MW above the last.
+    const meanFrom = (start: string) => demandAt(utc(start)) + 5.5;
+    expect(event?.context).toMatchObject([
+      { interval_start: '2026-12-24T05:00:00Z', demand_mw: meanFrom('2026-12-24T05:00Z') },
+      { interval_start: '2026-12-24T06:00:00Z', demand_mw: meanFrom('2026-12-24T06:00Z') },
+    ]);
+  });
+
+  it('keep the events of a page past the first when the dates in scanned are sent', async () => {
+    const grid = openWeek(NOW, pricesWith(DIPS));
+    const ask = { where: ['MISO'], direction: 'low', include_context: false, limit: 3 };
+    const first = checkedData<Spikes>(await grid.run(findPriceSpikesTool, ask));
+    const { end, start } = oneMarket(first).scanned ?? {};
+    const page = (offset: number) => grid.run(findPriceSpikesTool, { ...ask, start, end, offset });
+    expect(first.next_offset).toBe(3);
+    const second = checkedData<Spikes>(await page(3));
+    expect(shortOf(oneMarket(second))).toEqual([
+      '12-21T19:00..12-21T20:00, 60 min, 6 for 60 at MINN.HUB 19:00',
+    ]);
+    const past = checkedData<Spikes>(await page(4));
+    expect(oneMarket(past)).toMatchObject({ outcome: 'ok', events: [], events_total: 4 });
+    expect(past.notice).toContain('There are no events at offset 4: the longest list has 4.');
+    expect(past.notice).toContain(BY_HOUR_NOTICE);
+  });
+
+  it('say of a hub what whole hours it has', async () => {
+    const run = async (answers: Parameters<typeof openWeek>[2], ask: object) =>
+      checkedData<Spikes>(
+        await openWeek(NOW, pricesWith(DIPS), answers).run(findPriceSpikesTool, {
+          ...ASK,
+          only_named: true,
+          where: ['MINN.HUB', 'TEXAS.HUB'],
+          ...ask,
+        }),
+      );
+    // Minnesota's prices from 11:00 to 12:20 on MISO's clock are there but for one.
+    const holed = await run(
+      { edit: (text) => text.replace(/\["2026-12-24T11:25:00","MINN\.HUB"[^\]]*\],/, '') },
+      { direction: 'low' },
+    );
+    expect(holed.notice).toContain(
+      'MINN.HUB has whole hours of prices for 9300 of the 9360 minutes scanned, so an event there can be missing.',
+    );
+    // It isn't in yesterday's report, and has only the first quarter of an hour of today.
+    const yesterday = dailyName('rt_lmp_prelim', '2026-12-23');
+    const others = HUBS.filter((hub) => hub !== 'MINN.HUB');
+    const brief = {
+      edit: (text: string) =>
+        text.replace(/\["2026-12-24T(?!00:(?:05|10|15))[^"]*","MINN\.HUB"[^\]]*\],/g, ''),
+      others: {
+        [yesterday]: sent(reportFile('rt_lmp_prelim', '2026-12-23', others, pricesWith(DIPS))),
+      },
+    };
+    const byHour = await run(brief, { start: '2026-12-23' });
+    expect(byHour.notice).toContain('MINN.HUB has no whole hour of prices in this window.');
+    const byLength = await run(brief, { start: '2026-12-23', threshold: 60 });
+    expect(byLength.notice).toContain('MINN.HUB has prices for 15 of the 2180 minutes scanned');
+    expect(byLength.notice).not.toContain('no price');
+  });
+
+  it('stand beside markets of one length, each with its own rule and with what is true of it', async () => {
+    const grid = openWeek(NOW, pricesWith(DIPS));
+    grid.sites[HOSTS.nyiso] = nyisoSite(NOW);
+    grid.sites[HOSTS.caisoOasis] = oasisHost((ask) => flatOasis(ask, NOW));
+    const where = [
+      'MINN.HUB',
+      'Con Edison',
+      'Seattle',
+      'Minnesota hub',
+      'minn.hub',
+      'Zone J',
+      'SP15',
+      'Atlanta, GA',
+      'Zone K',
+      'MISO:TEXAS.HUB',
+      'NP15',
+      'Houston',
+    ];
+    const ask = { where, direction: 'low', include_context: false, limit: 50 } as const;
+    const named = checkedData<Spikes & { deferred?: string[] }>(
+      await grid.run(findPriceSpikesTool, {
+        ...ASK,
+        ...ask,
+        start: '2026-12-22',
+        only_named: true,
+      }),
+    );
+    const seen = ({ markets }: Spikes) =>
+      markets.map(({ market, method, scanned }) => [
+        market,
+        scanned?.locations.length,
+        method?.rule.split(' ')[0],
+      ]);
+    expect(seen(named)).toEqual([
+      ['MISO', 2, 'Averaged'],
+      ['NYISO', 4, 'Took'],
+      ['CAISO', 1, 'Took'],
+      ['CAISO', 2, 'Took'],
+      [undefined, undefined, undefined],
+    ]);
+    // Twelve texts, of which two are one but for their case.
+    expect(named.deferred).toEqual(['Houston']);
+    expect(named.markets[0]?.requested.map(({ text }) => text)).toEqual([
+      'MINN.HUB',
+      'Minnesota hub',
+      'MISO:TEXAS.HUB',
+    ]);
+    expect(named.markets[0]?.events?.[0]?.peak).toMatchObject({ price: 2, minutes: 60 });
+    expect(named.notice).toContain(`${BY_HOUR_NOTICE} "Con Edison" stands for 3 hubs or zones`);
+    expect(named.notice).not.toContain('a scan covers all of');
+
+    const all = checkedData<Spikes>(
+      await grid.run(findPriceSpikesTool, { ...ASK, ...ask, start: '2026-12-22', threshold: 3 }),
+    );
+    expect(seen(all)).toEqual([
+      ['MISO', 8, 'Took'],
+      ['NYISO', 11, 'Took'],
+      ['CAISO', 1, 'Took'],
+      ['CAISO', 7, 'Took'],
+      [undefined, undefined, undefined],
+    ]);
+    expect(all.notice).toContain(
+      'where named MINN.HUB and TEXAS.HUB, and a scan covers all of MISO',
+    );
+    expect(all.notice).toContain(BY_LENGTH_NOTICE);
+    expect(all.notice).not.toContain('stands for');
   });
 });

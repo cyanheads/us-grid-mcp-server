@@ -7,13 +7,14 @@ import { setImmediate as nextTurn } from 'node:timers/promises';
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { logger, withExtra } from '@cyanheads/mcp-ts-core/utils';
 import { addDays, localDate, wallOnDate, wallToUtc } from '@/services/grid/clock.js';
-import { type Block, endOf, type Why } from '@/services/grid/series.js';
+import { type Block, endOf, toSegments, type Why } from '@/services/grid/series.js';
 import type {
   CallScope,
   LocationRecord,
   OperatorId,
   PriceRow,
   Revision,
+  Series,
   SourceRef,
   Span,
 } from '@/services/grid/types.js';
@@ -26,7 +27,7 @@ import {
   type UnitResult,
 } from '@/services/net/unit-cache.js';
 import { bundledPoints } from '@/services/places/bundled-places.js';
-import { sourceRef } from './reply.js';
+import { sourceRef, tryRead } from './reply.js';
 
 const HOUR_SEC = 3600;
 const DAY_MS = 86_400_000;
@@ -250,6 +251,32 @@ export async function readDayLocations(
     if (found) return found;
   }
   return;
+}
+
+/** The newest price at every point, in one reply. */
+export interface NewestPrices {
+  rowAt(point: string): PriceRow | undefined;
+  readonly source: SourceRef;
+}
+
+/** Each point's newest price, or why there is none. `current` is the interval in progress. */
+export async function readNewestPrices(
+  call: CallScope,
+  points: readonly string[],
+  current: Span,
+  read: (call: CallScope) => Promise<NewestPrices>,
+): Promise<Map<string, Series<PriceRow>>> {
+  const result = await tryRead(call, read);
+  const why: Why = result.ok ? { reason: 'missing_upstream' } : result.failed;
+  const lengthSec = (current.endMs - current.startMs) / 1000;
+  return new Map(
+    points.map((point): [string, Series<PriceRow>] => {
+      const row = result.ok ? result.value.rowAt(point) : undefined;
+      if (!result.ok || !row) return [point, { gaps: [{ ...current, ...why }], segments: [] }];
+      const segments = toSegments([row], 'market_result', lengthSec, [result.value.source]);
+      return [point, { gaps: [], segments }];
+    }),
+  );
 }
 
 /**

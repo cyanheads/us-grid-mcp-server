@@ -12,10 +12,12 @@ import { createOperatorRegistry, type OperatorRegistry } from '@/services/operat
 import { createPlaceResolver } from '@/services/places/resolver.js';
 import type { PlaceResolver } from '@/services/places/types.js';
 import { createPlanner } from './planner.js';
-import type { Planner } from './types.js';
+import type { EiaService, Planner } from './types.js';
 
 export interface GridService extends Disposable {
   readonly config: ServerConfig;
+  /** Flows between neighbors, which no operator's feed has. */
+  readonly eia: Pick<EiaService, 'flows'>;
   /** Prices, status, and wind and solar forecasts are read from here. */
   readonly operators: OperatorRegistry;
   readonly places: PlaceResolver;
@@ -29,6 +31,7 @@ function createGridService(config: ServerConfig): GridService {
   const eia = createEiaService({ apiKey: config.eiaApiKey, budgets: createEiaBudgets(), pacers });
   return {
     config,
+    eia,
     operators,
     places: createPlaceResolver({ operators }),
     planner: createPlanner({ eia, operators }),

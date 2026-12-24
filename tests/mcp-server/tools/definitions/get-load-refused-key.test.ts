@@ -145,12 +145,12 @@ describe('a key that EIA refuses after its first answer', () => {
     });
     expectSame(surfaces);
     const [pjm] = surfaces.structured.results as [Result];
-    expect(pjm).toMatchObject({ outcome: 'partial', rows_total: 1_666 });
+    expect(pjm).toMatchObject({ outcome: 'partial', rows_total: 1_250 });
   });
 
   it('keeps the rows of the files when it is one region’s second page that is refused', async () => {
     const logged = catchLog();
-    // Half a year that its file can't give takes three pages of the API.
+    // Half a year that its file can't give takes four pages of the API.
     const grid = open({ BALANCE_2026_Jan_Jun: status(503) });
     const surfaces = await grid.run(getLoadTool, {
       regions: ['PJM'],
@@ -162,10 +162,10 @@ describe('a key that EIA refuses after its first answer', () => {
     expectSame(surfaces);
     const [pjm] = surfaces.structured.results as [Result & { guidance: string }];
     expect(pjm).toMatchObject({ outcome: 'partial' });
-    // The first page, 1,666 hours of three values each, was answered.
+    // The first page, 1,250 hours of four values each, was answered.
     expect(startsOf(pjm)[0]).toBe('2026-01-02T05:00Z');
     expect(pjm.gaps[0]).toMatchObject({
-      start: '2026-03-12T15:00:00Z',
+      start: '2026-02-23T07:00:00Z',
       end: '2026-07-01T04:00:00Z',
       reason: 'upstream_unavailable',
     });

@@ -15,8 +15,7 @@ import {
   wallTime,
   wallToUtc,
 } from '@/services/grid/clock.js';
-import { type FuelLabelMeaning, fuelForLabel } from '@/services/grid/fuels.js';
-import { holesIn } from '@/services/grid/intervals.js';
+import { type FuelLabelMeaning, fuelForLabel, warnOfFuels } from '@/services/grid/fuels.js';
 import {
   addGap,
   currentInterval,
@@ -26,12 +25,11 @@ import {
   explainHoles,
   type Horizon,
   hourOf,
+  inside,
   newestOnly,
   type Piece,
   readable,
-  toSegments,
   toSeries,
-  type Why,
 } from '@/services/grid/series.js';
 import type {
   CallScope,
@@ -60,6 +58,7 @@ import {
   splitRow,
 } from '@/services/net/csv.js';
 import {
+  type FailedRead,
   fetchFrom,
   lastModifiedMs,
   parseReply,
@@ -69,8 +68,9 @@ import {
 import type { Pacers } from '@/services/net/pacers.js';
 import { readCached, readUnits, UnitCache, type UnitResult } from '@/services/net/unit-cache.js';
 import { openZip } from '@/services/net/zip.js';
-import type { OperatorBudgets } from './operator-deps.js';
-import { postedBeforeMs } from './price-days.js';
+import { holesInLoad, isMeasured } from './load-rows.js';
+import { noFeed, type OperatorBudgets } from './operator-deps.js';
+import { postedBeforeMs, readNewestPrices } from './price-days.js';
 import { notATime, sourceRef } from './reply.js';
 
 const ZONE = 'America/Los_Angeles';
@@ -104,27 +104,20 @@ const RECENT_TTL_MS = 5 * MINUTE_MS;
 const DONE_TTL_MS = DAY_MS;
 const SETTLED_TTL_MS = 7 * DAY_MS;
 
-/**
- * The same for demand: past time without any, and time ahead without a forecast. Demand trails the
- * clock by minutes, so the end of the past counts only once it is an hour behind.
- */
+/** Says why demand is missing, in place of `explainHoles()`. */
 function explainDemandHoles(
   gaps: Gap[],
   rows: readonly LoadRow[],
   span: Span,
   { historyMs }: Horizon,
 ): void {
-  const hourMs = hourOf(Date.now());
-  const measured = rows.filter((row) => row.demandMw !== undefined);
-  const past = { startMs: span.startMs, endMs: Math.min(span.endMs, hourMs) };
-  const ahead = { startMs: Math.max(span.startMs, hourMs), endMs: span.endMs };
-  for (const hole of [...holesIn(measured, past), ...holesIn(rows, ahead)]) {
-    if (hole.endMs === hourMs && hole.endMs - hole.startMs < HOUR_MS) continue;
+  const nowMs = Date.now();
+  for (const hole of holesInLoad(rows, span, nowMs)) {
     addGap(gaps, cut(hole, { startMs: hole.startMs, endMs: historyMs }), {
       reason: 'before_history',
     });
     addGap(gaps, cut(hole, { startMs: historyMs, endMs: hole.endMs }), {
-      reason: hole.endMs >= hourMs ? 'not_published_yet' : 'missing_upstream',
+      reason: hole.endMs >= hourOf(nowMs) ? 'not_published_yet' : 'missing_upstream',
     });
   }
 }
@@ -248,6 +241,8 @@ type PointDay = Partial<Record<Component, Float64Array>>;
 
 /** One local day of prices. */
 interface PriceDay {
+  /** Why the points that aren't in `points` couldn't be added to a day that was held. */
+  readonly missed?: FailedRead;
   /** Every point that was asked for. One without prices that day has an empty entry. */
   readonly points: ReadonlyMap<string, PointDay>;
   readonly retrievedAtMs: number;
@@ -549,7 +544,7 @@ function readSamples<Row>(
 const DEMAND: OutlookReport<LoadRow> = {
   file: 'demand',
   report: 'Outlook demand',
-  isMeasured: (row) => row.demandMw !== undefined,
+  isMeasured,
   reader(header) {
     const columns = findColumns(header, DEMAND.report, {
       dayAhead: 'Day ahead forecast',
@@ -579,20 +574,15 @@ const FUEL: OutlookReport<GenerationRow> = {
   reader(header, call) {
     const { report } = FUEL;
     const fuels: { column: number; meaning: FuelLabelMeaning }[] = [];
-    const unknown: string[] = [];
+    const unknown = new Set<string>();
     for (const [column, label] of header.entries()) {
       if (label.trim() === 'Time') continue;
       const meaning = fuelForLabel('CAISO', label);
-      if (!meaning) unknown.push(label);
+      if (!meaning) unknown.add(label);
       fuels.push({ column, meaning: meaning ?? 'unknown' });
     }
-    if (unknown.length === fuels.length) throw unexpectedReply(report, 'no column is a known fuel');
-    if (unknown.length > 0) {
-      logger.warning(
-        `${report}: fuels not recognized, counted as unknown: ${unknown.join(', ')}.`,
-        withExtra(call.ctx, { report }),
-      );
-    }
+    if (unknown.size === fuels.length) throw unexpectedReply(report, 'no column is a known fuel');
+    warnOfFuels(call, report, unknown);
     return (cells, startMs) => {
       const mw: Partial<Record<Fuel, number>> = {};
       let importsMw: number | undefined;
@@ -738,16 +728,17 @@ export function createCaiso({ budgets, pacers }: CaisoDeps): OperatorModule {
     for (const [index, { dates: asked }] of requests.entries()) {
       const reply = replies[index];
       for (const [at, date] of asked.entries()) {
-        if (!reply?.ok) {
-          if (reply) results.set(date, reply);
+        if (!reply) continue;
+        const known = results.get(date);
+        const held = known?.ok ? known.value : undefined;
+        if (!reply.ok) {
+          const { failed } = reply;
+          results.set(date, held ? { ok: true, value: { ...held, missed: failed } } : reply);
           continue;
         }
         const day = reply.value[at];
-        const held = results.get(date);
         if (!day) continue;
-        const value = held?.ok
-          ? { ...day, points: new Map([...held.value.points, ...day.points]) }
-          : day;
+        const value = held ? { ...day, points: new Map([...held.points, ...day.points]) } : day;
         results.set(date, { ok: true, value });
       }
     }
@@ -783,10 +774,12 @@ export function createCaiso({ budgets, pacers }: CaisoDeps): OperatorModule {
             const day = days.get(date);
             if (!day) return span;
             if (!day.ok) return { ...span, why: day.failed };
+            const { missed, points: found, retrievedAtMs } = day.value;
+            if (missed && !found.has(point)) return { ...span, why: missed };
             return {
               ...span,
-              rows: priceRows(day.value.points.get(point), startMs, lengthMs),
-              source: oasisSource(MARKETS[type], day.value.retrievedAtMs),
+              rows: priceRows(found.get(point), startMs, lengthMs),
+              source: oasisSource(MARKETS[type], retrievedAtMs),
             };
           }),
         ]),
@@ -820,7 +813,7 @@ export function createCaiso({ budgets, pacers }: CaisoDeps): OperatorModule {
   }>(budgets.latest);
 
   /** The newest real-time price that has started, over the last half hour. */
-  const latestRealTime = async (
+  const latestRealTime = (
     points: readonly string[],
     call: CallScope,
   ): Promise<ReadonlyMap<string, Series<PriceRow>>> => {
@@ -828,8 +821,8 @@ export function createCaiso({ budgets, pacers }: CaisoDeps): OperatorModule {
     const current = currentInterval(lengthMs);
     const groups = Math.ceil(points.length / MAX_POINTS);
     const costMs = costOf(1);
-    const [result] = await readUnits(call, [points], 1, () =>
-      latestPrices.read(call, {
+    return readNewestPrices(call, points, current, async () => {
+      const newest = await latestPrices.read(call, {
         key: 'CAISO:latest:real_time',
         costMs: groups * costMs,
         bytes: ({ rows }) => 500 + rows.size * 200,
@@ -860,23 +853,12 @@ export function createCaiso({ budgets, pacers }: CaisoDeps): OperatorModule {
           }
           return { retrievedAtMs: held?.isFresh ? held.value.retrievedAtMs : Date.now(), rows };
         },
-      }),
-    );
-    const read = result?.ok ? result.value : undefined;
-    const source = oasisSource(MARKETS.real_time, read?.retrievedAtMs ?? 0);
-    return new Map(
-      points.map((point) => {
-        const row = read?.rows.get(point);
-        const why: Why = result && !result.ok ? result.failed : { reason: 'missing_upstream' };
-        return [
-          point,
-          {
-            gaps: row ? [] : [{ ...current, ...why }],
-            segments: toSegments(row ? [row] : [], 'market_result', lengthMs / 1000, [source]),
-          },
-        ];
-      }),
-    );
+      });
+      return {
+        rowAt: (point) => newest.rows.get(point),
+        source: oasisSource(MARKETS.real_time, newest.retrievedAtMs),
+      };
+    });
   };
 
   /* ── Outlook files ── */
@@ -956,11 +938,17 @@ export function createCaiso({ budgets, pacers }: CaisoDeps): OperatorModule {
         const { rows, source } = result.value;
         const last = rows.at(-1);
         if (last) settledMs = Math.max(settledMs, endOf(last));
+        // The rest of today has only forecasts.
+        const isForecast = !inside(rows, span).some(isMeasured);
         return {
           ...span,
           rows,
           ...(source && {
-            source: { ...source, report: `${source.report}, ${date}` },
+            source: {
+              ...source,
+              report: `${source.report}, ${date}`,
+              ...(isForecast && { basis: 'forecast' }),
+            },
           }),
         };
       });
@@ -1104,9 +1092,8 @@ export function createCaiso({ budgets, pacers }: CaisoDeps): OperatorModule {
       },
     });
 
-  /** @throws {McpError} `InternalError` for a region `coverage` doesn't answer for. */
-  const requireCaiso = ({ key }: RegionRef): void => {
-    if (key !== REGION) throw internalError(`CAISO has no feed for ${key}.`);
+  const requireCaiso = (region: RegionRef): void => {
+    if (region.key !== REGION) throw noFeed('CAISO', region);
   };
 
   return {

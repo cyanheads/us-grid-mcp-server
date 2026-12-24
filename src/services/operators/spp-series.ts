@@ -1,6 +1,7 @@
 /**
  * @fileoverview Joins what was read from several SPP files into one series, and holds their numbers in
- * compact tables. SPP differs from the shared series rules in one way: a series can change row length.
+ * compact tables. The rules are those of `grid/series.ts` but for two things: a part can hold rows of
+ * two lengths, and a row can be there without settling its time, as a forecast is for an hour gone by.
  * @module services/operators/spp-series
  */
 
@@ -20,6 +21,10 @@ import type { UnitResult } from '@/services/net/unit-cache.js';
 
 export const NOT_YET: Why = { reason: 'not_published_yet' };
 export const MISSING: Why = { reason: 'missing_upstream' };
+
+/** `NOT_YET`, with the time that SPP should have it, unless that has passed. */
+export const expectedAt = (ms: number): Why =>
+  ms > Date.now() ? { ...NOT_YET, availableFromMs: ms } : NOT_YET;
 
 /** A stretch of a series: its rows, and why the rest of it has none. */
 export interface Part<Row> {

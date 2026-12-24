@@ -216,7 +216,7 @@ describe('regions and trading points', () => {
 
   it('have points whose ids and aliases have a price to find', async () => {
     const { entries } = await server.list({ topic: 'trading_points' });
-    expect(entries).toHaveLength(111);
+    expect(entries).toHaveLength(113);
     const typed = entries.flatMap(({ aliases = [], id, market }) => {
       const bare = id.startsWith(`${market}:`) ? id.slice(`${market}:`.length) : id;
       return [id, ...aliases].map((text) => ({ text, want: `${market}:${bare}` }));
@@ -452,6 +452,7 @@ describe('history', () => {
       pjm_real_time_price: [undefined, 5],
       eia_demand_balancing_authorities: ['2015-07-01', 60],
       'eia_demand_sub-regions': ['2018-07-01', 60],
+      eia_neighbor_flows: ['2015-07-01', 60],
       eia_generation: ['2018-07-01', 60],
     });
     // Both kinds of price for each of the seven markets, and ERCOT's nodes apart from its hubs.

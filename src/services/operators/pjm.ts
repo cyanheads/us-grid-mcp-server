@@ -31,7 +31,7 @@ import type { Pacers } from '@/services/net/pacers.js';
 import { readUnits, UnitCache } from '@/services/net/unit-cache.js';
 import type { OperatorBudgets } from './operator-deps.js';
 import { lastEndMs, type PriceDay, postedBeforeMs, priceBlock } from './price-days.js';
-import { sourceRef } from './reply.js';
+import { readJson, sourceRef } from './reply.js';
 
 export interface PjmDeps {
   readonly apiKey: string;
@@ -82,11 +82,6 @@ const FEEDS = {
 type Feed = (typeof FEEDS)[keyof typeof FEEDS];
 
 const reportOf = (name: string): string => `PJM ${name} (unverified against the live API)`;
-
-/** Text that isn't JSON has no shape to check. A body that breaks off is thrown, and read again. */
-function notJson(error: unknown): undefined {
-  if (!(error instanceof SyntaxError)) throw error;
-}
 
 const Page = z.object({ items: z.array(z.record(z.string(), z.unknown())), totalRows: z.number() });
 type Item = z.infer<typeof Page>['items'][number];
@@ -231,12 +226,7 @@ export function createPjm({ apiKey, budgets, pacers: { pjm } }: PjmDeps): Operat
           omitErrorBody: true,
           redirect: 'error',
         },
-        async (reply) => {
-          if (!reply.ok) return REFUSED;
-          const { data } = Page.safeParse(await reply.json().catch(notJson));
-          if (!data) throw unexpectedReply(report, 'the reply has another shape');
-          return data;
-        },
+        async (reply) => (reply.ok ? readJson(reply, Page, report) : REFUSED),
       );
       if (page === REFUSED) {
         if (!hasLoggedRefusal) {

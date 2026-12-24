@@ -4,7 +4,6 @@
  * @module services/operators/spp-mix
  */
 
-import { logger, withExtra } from '@cyanheads/mcp-ts-core/utils';
 import {
   addDays,
   dayBounds,
@@ -14,7 +13,7 @@ import {
   wallTime,
   wallToUtc,
 } from '@/services/grid/clock.js';
-import { fuelForLabel, isFuel } from '@/services/grid/fuels.js';
+import { fuelForLabel, isFuel, warnOfFuels } from '@/services/grid/fuels.js';
 import { cut } from '@/services/grid/series.js';
 import type {
   CallScope,
@@ -115,7 +114,7 @@ function readMixHeader(cells: readonly string[], report: string, call: CallScope
     { area: 'BAA', load: ['Load', 'Average Actual Load'] },
   );
   const known = new Set([columns.label, columns.area, columns.load]);
-  const unrecognized: string[] = [];
+  const unknown = new Set<string>();
   const fuels = cells.flatMap((text, column) => {
     if (known.has(column)) return [];
     const name = text.trim();
@@ -125,15 +124,10 @@ function readMixHeader(cells: readonly string[], report: string, call: CallScope
     );
     const meaning = fuelForLabel('SPP', fuelName);
     const fuel = meaning && isFuel(meaning) ? meaning : undefined;
-    if (!fuel) unrecognized.push(name);
+    if (!fuel) unknown.add(name);
     return [{ column, fuel: fuel ?? ('unknown' as const) }];
   });
-  if (unrecognized.length > 0) {
-    logger.warning(
-      `${report}: fuels not recognized, counted as unknown: ${unrecognized.join(', ')}.`,
-      withExtra(call.ctx, { report }),
-    );
-  }
+  warnOfFuels(call, report, unknown);
   return { ...columns, fuels };
 }
 

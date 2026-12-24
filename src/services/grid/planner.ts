@@ -66,7 +66,10 @@ const MAX_DAYS: ReadonlyMap<OperatorId, { readonly [Kind in DataKind]?: number }
   ['SPP', { load: SPP_LOAD_DAYS }],
 ]);
 
-/** The instant from which an operator's own feed serves a window. EIA serves the hours before it. */
+/**
+ * The instant from which an operator's own feed serves a window. EIA serves the hours before it, as far
+ * as its files go by then.
+ */
 function switchMs(
   kind: DataKind,
   { covered, operator: { id, timeZone } }: { covered: Span; operator: OperatorModule },
@@ -82,6 +85,17 @@ function switchMs(
   return Math.max(covered.startMs, dayBounds(addDays(today, -2), timeZone).startMs);
 }
 
+/** The end of EIA's part that its files haven't reached, when a rewrite of them is late. */
+function lateSpan({ gaps }: Series<Interval>, endMs: number): Span {
+  let startMs = endMs;
+  for (const gap of gaps.toReversed()) {
+    const isLate = gap.reason === 'needs_eia_key' || gap.reason === 'not_published_yet';
+    if (!isLate || gap.endMs !== startMs) break;
+    startMs = gap.startMs;
+  }
+  return { startMs, endMs };
+}
+
 /* ── Series ─────────────────────────────────────────────────────────── */
 
 const isEmpty = ({ endMs, startMs }: Span): boolean => endMs <= startMs;
@@ -89,6 +103,9 @@ const isEmpty = ({ endMs, startMs }: Span): boolean => endMs <= startMs;
 const overlaps = (a: Span, b: Span): boolean => a.startMs < b.endMs && b.startMs < a.endMs;
 
 const spanOf = (row: Interval): Span => ({ startMs: row.startMs, endMs: endOf(row) });
+
+const countRows = ({ segments }: Series<Interval>): number =>
+  segments.reduce((total, { rows }) => total + rows.length, 0);
 
 const withSource = <Row extends Interval>(
   { gaps, segments }: Series<Row>,
@@ -391,25 +408,34 @@ function planKind<Row extends Interval>(
   ): Promise<Series<Row>> => {
     const feed = source === 'auto' ? ownFeed(operators, kind, region, nowMs) : undefined;
     if (!feed) return eiaPart(region, window, call);
-    const { operator } = feed;
+    const { covered, operator } = feed;
     const fromMs = switchMs(kind, feed, window, nowMs);
     const before = { startMs: window.startMs, endMs: Math.min(window.endMs, fromMs) };
     const after = { startMs: Math.max(window.startMs, fromMs), endMs: window.endMs };
-    if (isEmpty(after)) return eiaPart(region, before, call);
     if (isEmpty(before)) return ownPart(operator, region, after, call);
-    // Both parts share the series' rows. EIA's come first, one an hour.
+
+    /** A later part of the operator's, with the rows of the series that the parts before it leave. */
+    const ownRest = (span: Span, rowsPerSeries: number): Promise<Series<Row>> | Series<Row> => {
+      if (isEmpty(span)) return { gaps: [], segments: [] };
+      if (rowsPerSeries > 0) return ownPart(operator, region, span, { ...call, rowsPerSeries });
+      return { gaps: [{ ...span, reason: 'row_ceiling', source: operator.id }], segments: [] };
+    };
+    // EIA's rows come first, one an hour.
     const eiaRows = Math.ceil((before.endMs - hourOf(before.startMs)) / HOUR_MS);
-    const rowsPerSeries = call.rowsPerSeries - eiaRows;
     const [earlier, later] = await Promise.all([
       eiaPart(region, before, call),
-      rowsPerSeries > 0
-        ? ownPart(operator, region, after, { ...call, rowsPerSeries })
-        : {
-            gaps: [{ ...after, reason: 'row_ceiling' as const, source: operator.id }],
-            segments: [],
-          },
+      ownRest(after, call.rowsPerSeries - eiaRows),
     ]);
-    return follow(earlier, later, window.endMs);
+    const late = cut(lateSpan(earlier, before.endMs), covered);
+    const lateDays = localDates(late, operator.timeZone).length;
+    if (lateDays === 0 || lateDays > (MAX_DAYS.get(operator.id)?.[kind] ?? 0)) {
+      return follow(earlier, later, window.endMs);
+    }
+    // EIA's file has the forecast for hours whose demand it lacks. The operator has both.
+    const known = partOf(earlier, { startMs: window.startMs, endMs: late.startMs });
+    const rowsLeft = call.rowsPerSeries - countRows(known) - countRows(later);
+    const between = await ownRest(late, rowsLeft);
+    return follow(follow(known, between, late.endMs), later, window.endMs);
   };
 
   const readLatest = async (

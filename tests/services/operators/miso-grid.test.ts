@@ -8,7 +8,15 @@ import { logger } from '@cyanheads/mcp-ts-core/utils';
 import { describe, expect, it, vi } from 'vitest';
 import type { LoadRow } from '@/services/grid/types.js';
 import { restoreClockAfterEach, utc } from '../../helpers/clock.js';
-import { gapsOf, isoMinute, LATEST, range, rowsOf, startsOf } from '../../helpers/market.js';
+import {
+  basesOf,
+  gapsOf,
+  isoMinute,
+  LATEST,
+  range,
+  rowsOf,
+  startsOf,
+} from '../../helpers/market.js';
 import {
   askedFor,
   dayOf,
@@ -131,6 +139,7 @@ describe('demand', () => {
       { basis: 'telemetry', nativeLengthSec: 300, revision: 'not_stated' },
       { basis: 'telemetry', nativeLengthSec: 3600, revision: 'not_stated' },
     ]);
+    expect(basesOf(series)).toEqual([['all: telemetry'], ['all: forecast']]);
     expect(series.segments[0]?.sources).toEqual([
       {
         source: 'MISO',

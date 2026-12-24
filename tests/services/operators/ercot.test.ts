@@ -31,6 +31,7 @@ import {
 import { fixtureBytes, fixtureRows } from '../../helpers/fixtures.js';
 import { CENTRAL, dateAfter, dayStart, localTime, two } from '../../helpers/local-time.js';
 import {
+  basesOf,
   after as delayed,
   gapsOf,
   isoMinute,
@@ -1463,11 +1464,22 @@ describe('ERCOT’s demand', () => {
       'before_history 2026-12-20T06:00Z..2026-12-22T06:00Z',
       'not_published_yet 2026-12-30T06:00Z..2026-12-31T06:00Z',
     ]);
-    expect(series.segments.map(({ sources }) => sources.map(({ supplies }) => supplies))).toEqual([
-      [undefined],
-      ['demand', 'forecast'],
-      ['hours through tomorrow', 'hours after tomorrow'],
+    expect(basesOf(series)).toEqual([
+      ['all: telemetry'],
+      ['demand: telemetry', 'forecast: forecast'],
+      ['hours through tomorrow: forecast', 'hours after tomorrow: forecast'],
     ]);
+  });
+
+  it('is called a forecast where a window holds nothing else', async () => {
+    const market = openMarket(createErcot, NOW, ercot(files));
+    const basesIn = async (start: string, end: string) =>
+      basesOf(await market.call(askLoad(range(start, end))));
+    expect(await basesIn('2026-12-24T05:00Z', '2026-12-24T06:00Z')).toEqual([
+      ['latest forecast: forecast', 'day-ahead forecast: forecast'],
+    ]);
+    expect(await basesIn('2026-12-24T06:00Z', '2026-12-25T06:00Z')).toEqual([['all: forecast']]);
+    expect(await basesIn('2026-12-26T06:00Z', '2026-12-27T06:00Z')).toEqual([['all: forecast']]);
   });
 
   it('is now the newest measured value, with that hour’s forecasts', async () => {

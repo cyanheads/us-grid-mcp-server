@@ -27,7 +27,7 @@ import {
   unpackFile,
   type ZipFile,
 } from '@/services/net/zip.js';
-import { sourceRef } from './reply.js';
+import { readJson, sourceRef } from './reply.js';
 import {
   FIVE_MIN_MS,
   fileUrl,
@@ -312,15 +312,8 @@ export function createArchives({ budgets, pacers: { spp } }: SppDeps): Archives 
         bytes: () => 500,
         load: (scope) =>
           fetchFrom(spp, scope, request, async (reply) => {
-            const body: unknown = await reply.json().catch((error: unknown) => {
-              if (!(error instanceof SyntaxError)) throw error;
-              throw unexpectedReply(request.report, 'the reply is not JSON');
-            });
-            const listing = FolderListing.safeParse(body);
-            if (!listing.success) {
-              throw unexpectedReply(request.report, 'the reply is not a list of files');
-            }
-            const zip = listing.data.find((item) => item.name === `${year}.zip`);
+            const items = await readJson(reply, FolderListing, request.report);
+            const zip = items.find((item) => item.name === `${year}.zip`);
             return {
               ...(zip?.size && {
                 archive: {
@@ -330,7 +323,7 @@ export function createArchives({ budgets, pacers: { spp } }: SppDeps): Archives 
                   sizeBytes: zip.size,
                 },
               }),
-              hasDayFiles: listing.data.some((item) => /^\d{2}$/.test(item.name)),
+              hasDayFiles: items.some((item) => /^\d{2}$/.test(item.name)),
             };
           }),
       });

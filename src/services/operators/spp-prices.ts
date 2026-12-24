@@ -45,6 +45,7 @@ import {
   unexpectedReply,
 } from '@/services/net/fetch.js';
 import { readUnits, UnitCache } from '@/services/net/unit-cache.js';
+import { postedBeforeMs, readNewestPrices } from './price-days.js';
 import { sourceRef } from './reply.js';
 import { createArchives, PRICES } from './spp-archive.js';
 import {
@@ -68,9 +69,9 @@ import {
 import {
   emptyPart,
   endParts,
+  expectedAt,
   isEmpty,
   MISSING,
-  NOT_YET,
   type Part,
   readableSpan,
   stoppedAt,
@@ -210,6 +211,9 @@ const TREND_HUBS: ReadonlyMap<string, string> = new Map([
   ['SPPNORTH_HUB', 'SPP North'],
   ['SPPSOUTH_HUB', 'SPP South'],
 ]);
+
+/** Day-ahead prices are posted from 13:10 to 13:30 Central on the day before, rarely later. */
+const DAY_AHEAD_POSTED_MINUTE = 13 * 60 + 30;
 
 /** A full real-time day is posted five days later at 18:00 Central, within a minute. */
 const dailyFilePostedMs = (date: string): number =>
@@ -483,13 +487,14 @@ export function createPrices(deps: SppDeps) {
     const today = localDate(nowMs, ZONE);
     return localDates(span, ZONE).map((date) => {
       const day = cut(dayBounds(date, ZONE), span);
+      const notYet = expectedAt(postedBeforeMs(day.startMs, ZONE, DAY_AHEAD_POSTED_MINUTE));
       // The market runs once a day, for the next day.
-      if (date > addDays(today, 1)) return nothing(day, NOT_YET);
+      if (date > addDays(today, 1)) return nothing(day, notYet);
       return {
         span: day,
         read: async () => {
           const block = await readDay(call, 'day_ahead', date, points);
-          const why = !block && date > today ? NOT_YET : MISSING;
+          const why = !block && date > today ? notYet : MISSING;
           return (point) => [dayPart(block, point, day, why)];
         },
       };
@@ -538,7 +543,7 @@ export function createPrices(deps: SppDeps) {
                 span: { startMs: within.startMs, endMs: readTo },
                 why: MISSING,
               },
-              emptyPart({ startMs: readTo, endMs: within.endMs }, NOT_YET),
+              emptyPart({ startMs: readTo, endMs: within.endMs }, expectedAt(readTo + FIVE_MIN_MS)),
             ];
           },
         });
@@ -583,7 +588,7 @@ export function createPrices(deps: SppDeps) {
                   span: { startMs: live.startMs, endMs: readTo },
                   why: MISSING,
                 },
-                emptyPart({ startMs: readTo, endMs: live.endMs }, NOT_YET),
+                emptyPart({ startMs: readTo, endMs: live.endMs }, expectedAt(readTo + FIVE_MIN_MS)),
               ];
             };
           },
@@ -591,7 +596,7 @@ export function createPrices(deps: SppDeps) {
       } else addHours(live);
     }
     const future = cut(span, { startMs: futureMs, endMs: span.endMs });
-    if (!isEmpty(future)) units.push(nothing(future, NOT_YET));
+    if (!isEmpty(future)) units.push(nothing(future, expectedAt(future.startMs + FIVE_MIN_MS)));
     return units;
   };
 
@@ -661,7 +666,7 @@ export function createPrices(deps: SppDeps) {
   };
 
   return {
-    prices: async (
+    prices: (
       points: readonly string[],
       type: MarketType,
       window: Window,
@@ -669,23 +674,10 @@ export function createPrices(deps: SppDeps) {
     ): Promise<ReadonlyMap<string, Series<PriceRow>>> => {
       if (window.kind === 'range') return readRange(points, type, window, call);
       if (type === 'day_ahead') return readRange(points, type, currentInterval(HOUR_MS), call);
-      const nowMs = Date.now();
-      const [result] = await readUnits(call, [readNewest], 1, (read) => read(call));
-      const startMs = floorTo(nowMs, FIVE_MIN_MS);
-      const current = { startMs, endMs: startMs + FIVE_MIN_MS };
-      return new Map(
-        points.map((point) => {
-          if (!result?.ok) {
-            const part = emptyPart(current, result?.failed ?? MISSING);
-            return [point, toSeries('market_result', [part], current)];
-          }
-          const rows = result.value.rows.get(point) ?? [];
-          const [row] = rows;
-          const span = row ? { startMs: row.startMs, endMs: endOf(row) } : current;
-          const part = { rows, sources: [result.value.source], span, why: MISSING };
-          return [point, toSeries('market_result', [part], span)];
-        }),
-      );
+      return readNewestPrices(call, points, currentInterval(FIVE_MIN_MS), async () => {
+        const { rows, source } = await readNewest(call);
+        return { rowAt: (point) => rows.get(point)?.at(-1), source };
+      });
     },
 
     /** @throws As `UnitCache.read`. */

@@ -39,8 +39,19 @@ interface Row {
   minutes: number;
   price: number;
 }
+interface Day {
+  date: string;
+  max: { interval_start_local: string; price: number };
+  mean: number;
+  mean_spread?: number;
+  min: { interval_start_local: string; price: number };
+  minutes_covered: number;
+  minutes_in_day: number;
+  spread_minutes?: number;
+}
 interface Result {
   candidates?: { id: string }[];
+  days?: Day[];
   gaps?: { available_from?: string; end: string; reason: string; start: string }[];
   guidance?: string;
   location?: { id: string; matched_on: string };
@@ -331,6 +342,316 @@ describe('a window', () => {
   });
 });
 
+/* ── Days ───────────────────────────────────────────────────────────── */
+
+describe('include_days', () => {
+  // Zone J is at 38 in real time and Zone K at 35. Day ahead, both go up by 0.60 each hour, from
+  // 4,365.60 at the start of 2026-10-31, so a day's mean is that of its middle.
+  const ASK = { locations: ['Zone J'], start: '2026-10-31', end: '2026-11-02', include_days: true };
+  const SIGN = 'mean_spread is the real-time price minus the day-ahead price.';
+  const PART = 'A day with fewer minutes_covered than minutes_in_day is only part of that day.';
+  const minutesOf = ({ days }: Result) =>
+    days?.map(({ date, minutes_covered, minutes_in_day, spread_minutes }) => [
+      date,
+      minutes_covered,
+      minutes_in_day,
+      spread_minutes,
+    ]);
+  const spreadsOf = ({ days }: Result) => days?.map(({ mean_spread }) => mean_spread);
+
+  it('sums up each local day in both markets, with 25 hours where clocks go back', async () => {
+    const grid = openNewYork({ '2026-11-01T14:20Z': { 'N.Y.C.': 398 } });
+    const { notice, results } = pricesIn(
+      await grid.run(getPricesTool, { ...ASK, locations: ['Zone J', 'Zone K'] }),
+    );
+    const [realTime, dayAhead, ...zoneK] = results;
+    expect(realTime?.days).toEqual([
+      {
+        date: '2026-10-31',
+        minutes_covered: 1440,
+        minutes_in_day: 1440,
+        mean: 38,
+        min: { price: 38, interval_start_local: '2026-10-31T00:00:00-04:00' },
+        max: { price: 38, interval_start_local: '2026-10-31T00:00:00-04:00' },
+        mean_spread: -4334.5,
+        spread_minutes: 1440,
+      },
+      {
+        date: '2026-11-01',
+        minutes_covered: 1500,
+        minutes_in_day: 1500,
+        // (299 × 38 + 398) / 300
+        mean: 39.2,
+        min: { price: 38, interval_start_local: '2026-11-01T00:00:00-04:00' },
+        max: { price: 398, interval_start_local: '2026-11-01T09:20:00-05:00' },
+        mean_spread: -4348,
+        spread_minutes: 1500,
+      },
+      {
+        date: '2026-11-02',
+        minutes_covered: 1440,
+        minutes_in_day: 1440,
+        mean: 38,
+        min: { price: 38, interval_start_local: '2026-11-02T00:00:00-05:00' },
+        max: { price: 38, interval_start_local: '2026-11-02T00:00:00-05:00' },
+        mean_spread: -4363.9,
+        spread_minutes: 1440,
+      },
+    ]);
+    // The spread is on the real-time side alone.
+    expect(dayAhead?.days).toEqual([
+      {
+        date: '2026-10-31',
+        minutes_covered: 1440,
+        minutes_in_day: 1440,
+        mean: 4372.5,
+        min: { price: 4365.6, interval_start_local: '2026-10-31T00:00:00-04:00' },
+        max: { price: 4379.4, interval_start_local: '2026-10-31T23:00:00-04:00' },
+      },
+      {
+        date: '2026-11-01',
+        minutes_covered: 1500,
+        minutes_in_day: 1500,
+        mean: 4387.2,
+        min: { price: 4380, interval_start_local: '2026-11-01T00:00:00-04:00' },
+        max: { price: 4394.4, interval_start_local: '2026-11-01T23:00:00-05:00' },
+      },
+      {
+        date: '2026-11-02',
+        minutes_covered: 1440,
+        minutes_in_day: 1440,
+        mean: 4401.9,
+        min: { price: 4395, interval_start_local: '2026-11-02T00:00:00-05:00' },
+        max: { price: 4408.8, interval_start_local: '2026-11-02T23:00:00-05:00' },
+      },
+    ]);
+    expect(zoneK.map(spreadsOf)).toEqual([
+      [-4337.5, -4352.2, -4366.9],
+      [undefined, undefined, undefined],
+    ]);
+    expect(notice).toBe(
+      `Means are weighted by time, not by load. ${SIGN} NYISO publishes no energy component: it is price minus congestion minus loss.`,
+    );
+  });
+
+  it('gives a day’s spread as the mean of its hourly differences', async () => {
+    const { results } = pricesIn(
+      await openNewYork({
+        '2026-11-01T14:20Z': { LONGIL: 398 },
+        '2026-11-02T20:05Z': { LONGIL: -40 },
+      }).run(getPricesTool, { ...ASK, locations: ['Zone K'], limit: 73 }),
+    );
+    const [realTime, dayAhead] = results;
+    const byDate = Map.groupBy(
+      (realTime?.rows ?? []).map(({ interval_start_local, price }, hour) => ({
+        date: interval_start_local.slice(0, 10),
+        above: price - (dayAhead?.rows?.[hour]?.price ?? Number.NaN),
+      })),
+      ({ date }) => date,
+    );
+    expect([...byDate.values()].map((hours) => hours.length)).toEqual([24, 25, 24]);
+    for (const { date, mean_spread } of realTime?.days ?? []) {
+      const hours = byDate.get(date) ?? [];
+      const mean = hours.reduce((sum, { above }) => sum + above, 0) / hours.length;
+      expect(mean_spread).toBeCloseTo(mean, 4);
+    }
+    expect(realTime?.days).toHaveLength(3);
+  });
+
+  it('has a day of 23 hours where clocks go ahead', async () => {
+    const { results } = pricesIn(
+      await openNewYork().run(getPricesTool, { ...ASK, start: '2026-03-08', end: '2026-03-08' }),
+    );
+    expect(results.map(minutesOf)).toEqual([
+      [['2026-03-08', 1380, 1380, 1380]],
+      [['2026-03-08', 1380, 1380, undefined]],
+    ]);
+    // 38 below the mean of 953.40 to 966.60.
+    expect(results.map(spreadsOf)).toEqual([[-922], [undefined]]);
+  });
+
+  it('shows a day still running as a part, compared over the same minutes', async () => {
+    const { notice, results } = pricesIn(
+      await openNewYork().run(getPricesTool, { ...ASK, start: '2026-12-23', end: undefined }),
+    );
+    expect(results.map(minutesOf)).toEqual([
+      [['2026-12-23', 1035, 1440, 1035]],
+      // Tomorrow's prices are out.
+      [
+        ['2026-12-23', 1440, 1440, undefined],
+        ['2026-12-24', 1440, 1440, undefined],
+      ],
+    ]);
+    // 17 hours from 5,129.40, and 15 minutes at 5,139.60. The whole day ahead is at 5,136.30.
+    expect(results.map(spreadsOf)).toEqual([[-5096.27826], [undefined, undefined]]);
+    expect(notice).toContain(`${SIGN} ${PART}`);
+  });
+
+  it('shows a day that the window cuts as a part, in either market', async () => {
+    const { notice, results } = pricesIn(
+      await openNewYork().run(getPricesTool, {
+        ...ASK,
+        start: '2026-12-21T22:30',
+        end: '2026-12-22T01:10',
+      }),
+    );
+    expect(results.map(minutesOf)).toEqual([
+      [
+        ['2026-12-21', 90, 1440, 90],
+        ['2026-12-22', 70, 1440, 70],
+      ],
+      [
+        ['2026-12-21', 90, 1440, undefined],
+        ['2026-12-22', 70, 1440, undefined],
+      ],
+    ]);
+    expect(notice).toContain(PART);
+  });
+
+  it('has the one day of a window of one interval, which has no summary', async () => {
+    const { results } = pricesIn(
+      await openNewYork().run(getPricesTool, {
+        ...ASK,
+        start: '2026-12-22T09:20',
+        end: '2026-12-22T09:25',
+        interval: 'native',
+      }),
+    );
+    for (const result of results) expect(result).not.toHaveProperty('summary');
+    // 14:00Z is 5,120.40 day ahead: 14.4 a day and 0.6 an hour since the year began.
+    expect(results.map(minutesOf)).toEqual([
+      [['2026-12-22', 5, 1440, 5]],
+      [['2026-12-22', 5, 1440, undefined]],
+    ]);
+    expect(results.map(spreadsOf)).toEqual([[-5082.4], [undefined]]);
+  });
+
+  it('is the same at every page and interval, and changes nothing else', async () => {
+    const grid = openNewYork({ '2026-11-01T14:20Z': { 'N.Y.C.': 398 } });
+    const read = async (changes: Record<string, unknown>) =>
+      pricesIn(await grid.run(getPricesTool, { ...ASK, ...changes }));
+    const { notice, ...given } = await read({});
+    const days = given.results.map((result) => result.days);
+    expect(days.map((list) => list?.length)).toEqual([3, 3]);
+    for (const changes of [
+      { limit: 1 },
+      { offset: 48 },
+      { offset: 5000 },
+      { interval: 'native', limit: 5, offset: 300 },
+    ]) {
+      expect((await read(changes)).results.map((result) => result.days)).toEqual(days);
+    }
+    const { notice: plainNotice, ...plain } = await read({ include_days: undefined });
+    expect(plain.results.some((result) => 'days' in result)).toBe(false);
+    expect({ ...given, results: given.results.map(({ days: _, ...rest }) => rest) }).toEqual(plain);
+    expect(notice?.replace(`${SIGN} `, '')).toBe(plainNotice);
+  });
+
+  it.each([
+    ['real_time', [38, 38, 38]],
+    ['day_ahead', [4372.5, 4387.2, 4401.9]],
+  ])('for %s alone has nothing to compare, and doesn’t say that it has', async (type, means) => {
+    const result = pricesIn(await openNewYork().run(getPricesTool, { ...ASK, market_type: type }));
+    const { days } = only(result);
+    expect(days?.map(({ mean }) => mean)).toEqual(means);
+    for (const day of days ?? []) {
+      expect(day).not.toHaveProperty('mean_spread');
+      expect(day).not.toHaveProperty('spread_minutes');
+    }
+    expect(result.notice).not.toContain('mean_spread');
+  });
+
+  it('compares nothing on a day that one market lacks', async () => {
+    const others = {
+      '20261220realtime_zone.csv': status(503),
+      '20261221damlbmp_zone.csv': status(503),
+    };
+    const grid = openGrid(NOW, { [HOSTS.nyiso]: nyisoSite(NOW, { others }) });
+    const { results } = pricesIn(
+      await grid.run(getPricesTool, { ...ASK, start: '2026-12-19', end: '2026-12-21' }),
+    );
+    expect(results.map(minutesOf)).toEqual([
+      [
+        ['2026-12-19', 1440, 1440, 1440],
+        ['2026-12-21', 1440, 1440, undefined],
+      ],
+      [
+        ['2026-12-19', 1440, 1440, undefined],
+        ['2026-12-20', 1440, 1440, undefined],
+      ],
+    ]);
+    // The day that isn't listed is in gaps, with why.
+    expect(results.map(({ gaps }) => gaps?.map(({ reason, start }) => [reason, start]))).toEqual([
+      [['upstream_unavailable', '2026-12-20T05:00:00Z']],
+      [['upstream_unavailable', '2026-12-21T05:00:00Z']],
+    ]);
+  });
+
+  it('of a point with real-time prices only has its days on Pacific time, and no spread', async () => {
+    const grid = openGrid(NOW, { [HOSTS.caisoOasis]: oasisHost((ask) => flatOasis(ask, NOW)) });
+    const { notice, results } = pricesIn(
+      await grid.run(getPricesTool, { ...ASK, locations: ['Seattle'] }),
+    );
+    const [realTime, dayAhead] = results;
+    expect(realTime?.location?.id).toBe('ELAP_SCL-APND');
+    expect(realTime && minutesOf(realTime)).toEqual([
+      ['2026-10-31', 1440, 1440, undefined],
+      ['2026-11-01', 1500, 1500, undefined],
+      ['2026-11-02', 1440, 1440, undefined],
+    ]);
+    expect(realTime?.days?.[2]?.min).toEqual({
+      price: 41.5,
+      interval_start_local: '2026-11-02T00:00:00-08:00',
+    });
+    expect(dayAhead).toMatchObject({ outcome: 'no_data' });
+    expect(dayAhead).not.toHaveProperty('days');
+    expect(notice).not.toContain('mean_spread');
+  });
+
+  it('is the same for two texts of one point, and absent for a text of none', async () => {
+    const { results } = pricesIn(
+      await openNewYork().run(getPricesTool, {
+        ...ASK,
+        locations: ['Zone J', 'Portland', 'New York City', ' zone  j '],
+      }),
+    );
+    expect(results.map(({ outcome, requested }) => [requested, outcome])).toEqual([
+      ['Zone J', 'ok'],
+      ['Zone J', 'ok'],
+      ['Portland', 'ambiguous'],
+      ['New York City', 'ok'],
+      ['New York City', 'ok'],
+    ]);
+    const [realTime, dayAhead, ambiguous, realTimeAgain, dayAheadAgain] = results;
+    expect(realTime && spreadsOf(realTime)).toEqual([-4334.5, -4349.2, -4363.9]);
+    expect(realTimeAgain?.days).toEqual(realTime?.days);
+    expect(dayAheadAgain?.days).toEqual(dayAhead?.days);
+    expect(ambiguous).not.toHaveProperty('days');
+  });
+
+  it('is an empty list where the window has no price', async () => {
+    const { notice, results } = pricesIn(
+      await openNewYork().run(getPricesTool, { ...ASK, start: '1998-03-01', end: '1998-03-02' }),
+    );
+    expect(results).toMatchObject([
+      { outcome: 'no_data', days: [], gaps: [{ reason: 'before_history' }] },
+      { outcome: 'no_data', days: [], gaps: [{ reason: 'before_history' }] },
+    ]);
+    expect(notice).toBeUndefined();
+  });
+
+  it('without start has no days, and says why', async () => {
+    const { notice, results } = pricesIn(
+      await openNewYork().run(getPricesTool, { locations: ['Zone J'], include_days: true }),
+    );
+    expect(results).toHaveLength(2);
+    for (const result of results) expect(result).not.toHaveProperty('days');
+    expect(notice).toBe(
+      'include_days needs start, so there are no days here. NYISO publishes no energy component: it is price minus congestion minus loss.',
+    );
+  });
+});
+
 /* ── Pages ──────────────────────────────────────────────────────────── */
 
 describe('pages', () => {
@@ -439,13 +760,16 @@ describe('pages', () => {
 });
 
 describe('a window that takes longer to read than a call has', () => {
-  it('stops with where to go on, and the next call has exactly the rest', async () => {
-    // Each request takes 15 of the 45 seconds that a call has.
-    const slow = oasisHost((ask) => flatOasis(ask, NOW));
-    const grid = openGrid(NOW, {
+  const prices = oasisHost((ask) => flatOasis(ask, NOW));
+  /** Each request takes 15 of the 45 seconds that a call has. */
+  const openSlow = () =>
+    openGrid(NOW, {
       [HOSTS.caisoOasis]: async (url, request) =>
-        delayed(15_000, await slow(url, request), request),
+        delayed(15_000, await prices(url, request), request),
     });
+
+  it('stops with where to go on, and the next call has exactly the rest', async () => {
+    const grid = openSlow();
     const ask = {
       locations: ['SP15'],
       market_type: 'real_time',
@@ -476,6 +800,25 @@ describe('a window that takes longer to read than a call has', () => {
     expect(starts).toHaveLength(29 * 24 + 1);
     expect(new Set(starts).size).toBe(starts.length);
     expect(starts.toSorted()).toEqual(starts);
+  });
+
+  it('has the days it read, and leaves the others to the next call', async () => {
+    const grid = openSlow();
+    const ask = {
+      locations: ['SP15'],
+      market_type: 'real_time',
+      start: '2026-10-18',
+      end: '2026-11-15',
+      include_days: true,
+    };
+    const stopped = only(pricesIn(await grid.run(getPricesTool, ask)));
+    expect(stopped).toMatchObject({ outcome: 'partial', next_start: '2026-11-01T07:00:00Z' });
+    expect(stopped.days).toHaveLength(14);
+    expect(stopped.days?.at(-1)).toMatchObject({ date: '2026-10-31', minutes_covered: 1440 });
+    const rest = only(
+      pricesIn(await grid.run(getPricesTool, { ...ask, start: stopped.next_start })),
+    );
+    expect(rest.days?.[0]).toMatchObject({ date: '2026-11-01', minutes_covered: 1500 });
   });
 });
 
@@ -757,6 +1100,22 @@ describe('a table stored beside the prices', () => {
     expect(notice).not.toContain('table');
     const [text] = result.content as { text: string }[];
     expect(text?.text.replaceAll('\\', '')).toContain(dataset?.name);
+  });
+
+  it('has the same rows with include_days, whose days are in the result alone', async () => {
+    const grid = openNewYork();
+    await grid.run(getPricesTool, { ...ASK, stage: false });
+    const store = openTableStore();
+    setCalendar(NOW);
+    const result = await store.run(getPricesTool, { ...ASK, include_days: true });
+    const { dataset, results } = result.structuredContent as unknown as Prices;
+    expect(dataset).toMatchObject({ row_count: 96 });
+    expect(results.map(({ days }) => days?.map(({ minutes_covered }) => minutes_covered))).toEqual([
+      [1440],
+      [1440],
+      [1440],
+      [1440],
+    ]);
   });
 
   it('that can’t be stored leaves the prices, and a notice in its place', async () => {

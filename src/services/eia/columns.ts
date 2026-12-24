@@ -26,6 +26,8 @@ export interface FileColumns {
   fuels: readonly FuelColumn[];
   interchange?: number;
   localEnd: number;
+  /** EIA's own total, which the fuels don't always add up to. */
+  netGeneration?: number;
   /** Absent when the file has only one demand column, so nothing in it can be marked estimated. */
   reportedDemand?: number;
   subRegion?: number;
@@ -93,12 +95,31 @@ export function readFileHeader(
       {
         forecast: 'Demand Forecast (MW)',
         interchange: 'Total Interchange (MW) (Adjusted)',
+        netGeneration: 'Net Generation (MW) (Adjusted)',
         reportedDemand: 'Demand (MW)',
       },
     ),
     ...fuelColumns(header),
   };
 }
+
+/** Positions in a row of a file of flows, which has one for each hour of each pair of neighbors. */
+export interface FlowColumns {
+  authority: number;
+  /** Above zero is an export of the authority's to the neighbor. */
+  mw: number;
+  neighbor: number;
+  utcEnd: number;
+}
+
+/** @throws {McpError} `reason: 'missing_columns'` when one is missing. */
+export const readFlowHeader = (header: readonly string[], report: string): FlowColumns =>
+  findColumns(header, report, {
+    authority: ROW_KEYS.authority,
+    mw: 'Interchange (MW)',
+    neighbor: 'Directly Interconnected Balancing Authority',
+    utcEnd: ROW_KEYS.utcEnd,
+  });
 
 /** EIA has a 0 where an authority of any size sent no forecast. Below zero is what one did send. */
 export const forecastMw = (mw: number | undefined): number | undefined =>

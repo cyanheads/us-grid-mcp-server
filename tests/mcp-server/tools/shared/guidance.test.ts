@@ -8,7 +8,6 @@ import { describe, expect, it } from 'vitest';
 import {
   type Asked,
   forecastNotPublishedGuidance,
-  GENERATION_ONLY_AUTHORITIES,
   needsEiaKeyGuidance,
   noMarketGuidance,
   notAskedGuidance,
@@ -18,6 +17,7 @@ import {
   seriesGuidance,
   upstreamUnavailableGuidance,
 } from '@/mcp-server/tools/shared/guidance.js';
+import { GENERATION_ONLY_AUTHORITIES } from '@/services/eia/authorities.js';
 import type { Gap, GapReason, OperatorId, SourceId } from '@/services/grid/types.js';
 import { REGIONS } from '@/services/places/data/regions.data.js';
 import { restoreClockAfterEach, stopClock, utc } from '../../../helpers/clock.js';
@@ -282,7 +282,7 @@ describe('a window the source has nothing for', () => {
     const gaps = nothing.map((hole) => ({ ...hole, source: 'EIA' as const }));
     // A region has one ID, so there is no other to look for.
     expect(guide({ source: 'NYISO', asked: 'demand', id: 'NYIS', gaps })).toBe(
-      `EIA has nothing for NYIS in this window. Try another window; ${HISTORY}`,
+      `EIA has no usable figures for NYIS in this window. Try another window; ${HISTORY}`,
     );
   });
 
@@ -324,7 +324,7 @@ describe('a window the source has nothing for', () => {
     }
     // Its generation can be missing like any other's.
     expect(guide({ source: 'EIA', asked: 'generation', id: 'SEPA', gaps: nothing })).toContain(
-      'EIA has nothing for SEPA in this window.',
+      'EIA has no usable figures for SEPA in this window.',
     );
   });
 });
@@ -381,7 +381,7 @@ describe('several holes', () => {
         'Reading stopped at 2026-12-23T12:00:00Z. For the rest, call again for this item with start set to that time and the same end.',
         'ERCOT did not answer for 2026-12-23T06:00:00Z to 2026-12-23T08:00:00Z. Ask for that window again in a few minutes.',
         "EIA's keyless files run through 2026-12-22T06:00:00Z. Ask for a window ending by then, or have the operator of this server set a working EIA_API_KEY to add later hours.",
-        'EIA has nothing for ERCO from 2009-01-01T06:00:00Z to 2009-01-02T06:00:00Z. Asking again will not add it.',
+        'EIA has no usable figures for ERCO from 2009-01-01T06:00:00Z to 2009-01-02T06:00:00Z. Asking again will not add them.',
       ].join(' '),
     );
   });
@@ -455,7 +455,7 @@ describe('prices this server does not have', () => {
     expect(noMarketGuidance({ key: 'SOCO', name: 'Southern Company' })).toBe(
       'Southern Company (SOCO) has no locational market price. For its demand and fuel mix, call usgrid_get_load or usgrid_get_generation with regions ["SOCO"].',
     );
-    expect(realTimeOnlyGuidance()).toBe(
+    expect(realTimeOnlyGuidance({ hasRealTime: false })).toBe(
       'This point has real-time prices only. Call again with market_type "real_time".',
     );
   });
@@ -506,7 +506,7 @@ describe('every reason, for every kind of series', () => {
     'time_budget',
     'row_ceiling',
   ];
-  const ASKED: Asked[] = ['real_time', 'day_ahead', 'demand', 'generation'];
+  const ASKED: Asked[] = ['real_time', 'day_ahead', 'demand', 'flows', 'generation'];
   const SOURCES: SourceId[] = ['CAISO', 'ERCOT', 'MISO', 'NYISO', 'ISO-NE', 'SPP', 'PJM', 'EIA'];
 
   it('has a text of whole sentences with nothing left blank', () => {
@@ -528,6 +528,35 @@ describe('every reason, for every kind of series', () => {
         }
       }
     }
-    expect(texts).toBe(8 * 4 * 8 * 2 * 2);
+    expect(texts).toBe(8 * 5 * 8 * 2 * 2);
+  });
+});
+
+describe('flows between a region and its neighbors', () => {
+  const flows = { source: 'EIA', asked: 'flows', id: 'BPAT', gapsIn: 'neighbor_gaps' } as const;
+
+  it('are named as such, so that nothing said of them is taken for the demand', () => {
+    const gaps = [gap('2024-06-30T05:00Z', '2024-06-30T06:00Z', 'missing_upstream')];
+    expect(guide({ ...flows, gaps })).toBe(
+      `EIA has no usable figures for flows between BPAT and its neighbors in this window. Try another window; ${HISTORY}`,
+    );
+    expect(guide({ ...flows, gaps, hasRows: true })).toBe(
+      'EIA has no usable figures for flows between BPAT and its neighbors from 2024-06-30T05:00:00Z to 2024-06-30T06:00:00Z. Asking again will not add them.',
+    );
+  });
+
+  it('begin with the demand of authorities, and run to where the gap says', () => {
+    const old = [gap('2014-01-01T08:00Z', '2014-01-02T08:00Z', 'before_history')];
+    expect(guide({ ...flows, gaps: old })).toBe(
+      `EIA starts at 2015-07-01. Ask for a later window; ${HISTORY}`,
+    );
+    const later = [
+      gap('2026-12-24T08:00Z', '2026-12-25T08:00Z', 'not_published_yet', {
+        availableThroughMs: utc('2026-12-23T08:00Z'),
+      }),
+    ];
+    expect(guide({ ...flows, gaps: later })).toBe(
+      "EIA's flows between BPAT and its neighbors run through 2026-12-23T08:00:00Z. Ask for a window that ends by then.",
+    );
   });
 });

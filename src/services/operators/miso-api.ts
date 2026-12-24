@@ -4,10 +4,8 @@
  * @module services/operators/miso-api
  */
 
-import type { z } from '@cyanheads/mcp-ts-core';
 import { wallTime, wallToUtc } from '@/services/grid/clock.js';
 import { numberAt } from '@/services/net/csv.js';
-import { unexpectedReply } from '@/services/net/fetch.js';
 import type { Pacers } from '@/services/net/pacers.js';
 import type { OperatorBudgets } from './operator-deps.js';
 import { notATime } from './reply.js';
@@ -30,23 +28,6 @@ export const HOUR_SEC = HOUR_MS / 1000;
 
 /** How long a daily file or a short reply of the API usually takes. */
 export const FILE_COST_MS = 1_000;
-
-export async function parseJson<T>(
-  reply: Response,
-  schema: z.ZodType<T>,
-  report: string,
-): Promise<T> {
-  let value: unknown;
-  try {
-    value = JSON.parse(await reply.text());
-  } catch (error) {
-    if (error instanceof SyntaxError) throw unexpectedReply(report, 'the reply is not JSON');
-    throw error;
-  }
-  const { data, success } = schema.safeParse(value);
-  if (!success) throw unexpectedReply(report, 'the reply has another shape');
-  return data;
-}
 
 /** The number in a string. `undefined` when it is blank. */
 export const numberIn = (text: string): number | undefined => numberAt([text], 0);

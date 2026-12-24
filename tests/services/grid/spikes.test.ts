@@ -9,6 +9,7 @@ import {
   type Direction,
   findSpikes,
   joinScans,
+  lengthsOf,
   type MarketInterval,
   type PriceScan,
   scanPrices,
@@ -16,7 +17,7 @@ import {
 import type { Gap, PriceRow, Series } from '@/services/grid/types.js';
 import { utc } from '../../helpers/clock.js';
 import { isoMinute } from '../../helpers/market.js';
-import { gap, price, series, span } from '../../helpers/series.js';
+import { gap, price, segment, series, span } from '../../helpers/series.js';
 
 const DAY = '2026-12-10';
 const at = (clock: string): string => `${DAY}T${clock}Z`;
@@ -34,13 +35,25 @@ const fives = (prices: Record<string, number>): PriceRow[] =>
 function scan(
   found: Record<string, Series<PriceRow>>,
   {
+    byHour,
     direction = 'high',
     end = `2026-12-11T00:00Z`,
     leads = Object.keys(found),
     start = at('00:00'),
-  }: { direction?: Direction; end?: string; leads?: string[]; start?: string } = {},
+  }: {
+    byHour?: boolean;
+    direction?: Direction;
+    end?: string;
+    leads?: string[];
+    start?: string;
+  } = {},
 ): PriceScan {
-  return scanPrices(new Map(Object.entries(found)), { direction, leads, window: span(start, end) });
+  return scanPrices(new Map(Object.entries(found)), {
+    ...(byHour !== undefined && { byHour }),
+    direction,
+    leads,
+    window: span(start, end),
+  });
 }
 
 /** The scan of one location that has only rows. */
@@ -461,5 +474,222 @@ describe('two scans of one market', () => {
     );
     expect(both.gaps).toEqual([stop]);
     expect(both.intervals).toHaveLength(5);
+  });
+});
+
+/* ── Prices of several lengths ──────────────────────────────────────── */
+
+/** The twelve five-minute rows of an hour, one price each. `undefined` leaves one out. */
+const fivesOf = (hour: string, ...prices: (number | undefined)[]): PriceRow[] =>
+  prices.flatMap((usd, step) =>
+    usd === undefined ? [] : [price(at(`${hour}:${String(step * 5).padStart(2, '0')}`), 5, usd)],
+  );
+/** Twelve prices that take turns. */
+const turns = (one: number, other: number): number[] =>
+  Array.from({ length: 12 }, (_, step) => (step % 2 === 0 ? one : other));
+
+/** Hourly rows, then five-minute ones, as MISO and PJM have them for past days and for today. */
+const mixed = (
+  hourly: readonly PriceRow[],
+  short: readonly PriceRow[],
+  gaps: readonly Gap[] = [],
+): Series<PriceRow> => ({
+  gaps,
+  segments: [
+    ...(hourly.length > 0 ? [segment(hourly, { nativeLengthSec: 3_600 })] : []),
+    ...(short.length > 0 ? [segment(short)] : []),
+  ],
+});
+
+describe('the lengths of the prices read', () => {
+  it('are the nominal ones, each once and the longest first', () => {
+    const { segments } = mixed(hours(1, 2), fivesOf('02', 3, 4));
+    expect(lengthsOf([...segments].reverse())).toEqual([3_600, 300]);
+    expect(lengthsOf([...segments, ...segments])).toEqual([3_600, 300]);
+    expect(lengthsOf([])).toEqual([]);
+  });
+
+  it('are one where a source breaks its intervals early, or has preliminary prices beside final ones', () => {
+    const uneven = [
+      price(at('08:00'), 5, 1),
+      { ...price(at('08:05'), 5, 2), lengthSec: 105 },
+      { ...price(at('08:06'), 5, 3), startMs: utc(at('08:06')) + 45_000, lengthSec: 195 },
+    ];
+    expect(lengthsOf([segment(uneven)])).toEqual([300]);
+    expect(
+      lengthsOf([
+        segment(hours(1), { nativeLengthSec: 3_600, revision: 'final' }),
+        segment(hours(undefined, 2), { nativeLengthSec: 3_600, revision: 'preliminary' }),
+      ]),
+    ).toEqual([3_600]);
+  });
+});
+
+describe('a scan by clock hour', () => {
+  it.each([
+    ['high', 'HUB', 21],
+    ['low', 'ZONE', 20],
+  ] as const)(
+    'averages each location by itself before it takes the most extreme, for %s',
+    (direction, point, usd) => {
+      // At every five minutes one of the two is at 0 or 1 and the other at 40 or 41.
+      const found = {
+        HUB: mixed(hours(30), fivesOf('01', ...turns(1, 41))),
+        ZONE: mixed(hours(31), fivesOf('01', ...turns(40, 0))),
+      };
+      const { byHour, intervals } = scan(found, { byHour: true, direction });
+      expect(byHour).toBe(true);
+      expect(extremes(intervals)).toEqual([
+        ['00:00', direction === 'high' ? 'ZONE' : 'HUB', direction === 'high' ? 31 : 30],
+        ['01:00', point, usd],
+      ]);
+      expect(intervals.map(({ lengthSec }) => lengthSec)).toEqual([3_600, 3_600]);
+    },
+  );
+
+  it('has the hour’s mean of every location at a peak, parts included', () => {
+    const parts = (usd: number) => ({ congestion: usd - 30, loss: 1 });
+    const rows = fivesOf('01', ...turns(100, 300)).map((row) => ({ ...row, ...parts(row.price) }));
+    const { intervals } = scan(
+      { HUB: mixed(hours(30), rows), ZONE: mixed(hours(31), fivesOf('01', ...turns(50, 70))) },
+      { byHour: true },
+    );
+    const { events } = findSpikes(intervals, { direction: 'high', threshold: 150 });
+    expect(eventsOf({ events, intervalsKept: 1 })).toEqual(['01:00-02:00, 60 min, 200 at 01:00']);
+    expect(events[0]?.peak.prices).toEqual([
+      { point: 'HUB', row: price(at('01:00'), 60, 200, { congestion: 170, loss: 1 }) },
+      { point: 'ZONE', row: price(at('01:00'), 60, 60) },
+    ]);
+  });
+
+  it('leaves out a location in an hour that lacks one of its prices, and not the others', () => {
+    const holed = [...turns(900, 900).slice(0, 7), undefined, ...turns(900, 900).slice(8)];
+    const found = scan(
+      {
+        HUB: mixed(hours(30), fivesOf('01', ...holed)),
+        ZONE: mixed(hours(31), fivesOf('01', ...turns(50, 60))),
+      },
+      { byHour: true, end: at('02:00') },
+    );
+    expect(extremes(found.intervals)).toEqual([
+      ['00:00', 'ZONE', 31],
+      ['01:00', 'ZONE', 55],
+    ]);
+    expect(found.intervals[1]?.prices).toHaveLength(1);
+    expect(Object.fromEntries(found.coveredMs)).toEqual({ HUB: 3_600_000, ZONE: 7_200_000 });
+    expect(found.gaps).toEqual([]);
+  });
+
+  it('leaves out the hour that is under way, and the one that the window’s end cuts, without a gap', () => {
+    const found = scan(
+      { HUB: mixed(hours(30, 31), [...fivesOf('02', ...turns(5, 7)), ...fivesOf('03', 999, 999)]) },
+      { byHour: true, end: at('03:10') },
+    );
+    expect(extremes(found.intervals)).toEqual([
+      ['00:00', 'HUB', 30],
+      ['01:00', 'HUB', 31],
+      ['02:00', 'HUB', 6],
+    ]);
+    expect(found.gaps).toEqual([]);
+    expect(Object.fromEntries(found.coveredMs)).toEqual({ HUB: 10_800_000 });
+    // What was read runs further than what was ranked.
+    expect(found.newest?.startMs).toBe(utc(at('03:05')));
+  });
+
+  it('has the gaps that the prices have as they are read, and no reason for an hour left out here', () => {
+    // The first location has nothing of its own in the second hour, for a reason of its own.
+    const [none, five, late] = [
+      gap(at('01:00'), at('02:15'), 'missing_upstream'),
+      gap(at('01:25'), at('01:30'), 'missing_upstream'),
+      gap(at('02:15'), at('03:00'), 'not_published_yet'),
+    ];
+    const holed = [1, 2, 3, 4, 5, undefined, 7, 8, 9, 10, 11, 12];
+    const found = scan(
+      {
+        HUB: mixed(hours(30), [], [none, late]),
+        ZONE: mixed(
+          hours(31),
+          [...fivesOf('01', ...holed), ...fivesOf('02', 1, 2, 3)],
+          [five, late],
+        ),
+      },
+      { byHour: true, end: at('03:00') },
+    );
+    expect(extremes(found.intervals)).toEqual([['00:00', 'ZONE', 31]]);
+    expect(found.gaps).toEqual([five, late]);
+  });
+
+  it('leaves out an hour that reading stopped in at any location', () => {
+    const stop = gap(at('01:30'), at('03:00'), 'time_budget');
+    const found = scan(
+      {
+        HUB: mixed(hours(30), fivesOf('01', ...turns(5, 7)), []),
+        ZONE: mixed(hours(31), fivesOf('01', 1, 1, 1, 1, 1, 1), [stop]),
+      },
+      { byHour: true, direction: 'low', end: at('03:00') },
+    );
+    expect(extremes(found.intervals)).toEqual([['00:00', 'HUB', 30]]);
+    expect(found.gaps).toEqual([stop]);
+    expect(found.newest?.startMs).toBe(utc(at('01:25')));
+  });
+
+  it.each(['high', 'low'] as const)(
+    'read in two parts has the %s events of one, the second with short prices alone',
+    (direction) => {
+      const end = at('05:10');
+      const [early, today] = [
+        { HUB: hours(30, 90, 12), ZONE: hours(31, 20, 80) },
+        {
+          HUB: [
+            ...fivesOf('03', ...turns(2, 300)),
+            ...fivesOf('04', ...turns(40, 50)),
+            ...fivesOf('05', 9e3, -9e3),
+          ],
+          ZONE: [...fivesOf('03', ...turns(200, 0)), ...fivesOf('04', ...turns(44, 40))],
+        },
+      ];
+      const whole = scan(
+        { HUB: mixed(early.HUB, today.HUB), ZONE: mixed(early.ZONE, today.ZONE) },
+        { byHour: true, direction, end },
+      );
+      const stop = gap(at('03:00'), end, 'row_ceiling');
+      const joined = joinScans(
+        scan(
+          { HUB: mixed(early.HUB, [], [stop]), ZONE: mixed(early.ZONE, [], [stop]) },
+          {
+            direction,
+            end,
+          },
+        ),
+        scan(
+          { HUB: mixed([], today.HUB), ZONE: mixed([], today.ZONE) },
+          {
+            byHour: true,
+            direction,
+            end,
+            start: at('03:00'),
+          },
+        ),
+      );
+      expect(joined.byHour).toBe(true);
+      expect(joined.newest).toEqual(whole.newest);
+      expect(joined.gaps).toEqual(whole.gaps);
+      expect(joined.coveredMs).toEqual(whole.coveredMs);
+      for (const threshold of [undefined, 80, 100]) {
+        const options = { direction, threshold };
+        const events = findSpikes(joined.intervals, options);
+        expect(events).toEqual(findSpikes(whole.intervals, options));
+        // 151 is the mean of 2 and 300.
+        const [{ peak } = {}] = events.events;
+        expect(peak?.prices[0].row.price).toBe(direction === 'high' ? 151 : 12);
+      }
+    },
+  );
+
+  it('changes nothing where every price is an hour’s already', () => {
+    const found = { HUB: series(hours(30, 90, 12)), ZONE: series(hours(31, undefined, 80)) };
+    const [plain, byHour] = [scan(found), scan(found, { byHour: true })];
+    expect(byHour).toEqual({ ...plain, byHour: true });
+    expect(plain.byHour).toBe(false);
   });
 });

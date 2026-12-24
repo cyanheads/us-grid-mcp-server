@@ -11,10 +11,10 @@ import {
   CAISO_HISTORY_MONTHS,
   EIA_HISTORY_START,
   ERCOT_NODE_HISTORY_DAYS,
-  GENERATION_ONLY_AUTHORITIES,
 } from '@/mcp-server/tools/shared/guidance.js';
 import { MARKET_TYPES } from '@/mcp-server/tools/shared/prices.js';
 import { locationType, marketInput, SOURCE_IDS } from '@/mcp-server/tools/shared/schemas.js';
+import { GENERATION_ONLY_AUTHORITIES } from '@/services/eia/authorities.js';
 import { FUELS, nativeFuelLabels } from '@/services/grid/fuels.js';
 import { SPP_LOAD_DAYS } from '@/services/grid/planner.js';
 import type { Fuel, OperatorId, SourceId } from '@/services/grid/types.js';
@@ -33,6 +33,7 @@ const HISTORY_DATA = [
   'real_time_price',
   'day_ahead_price',
   'demand',
+  'neighbor_flows',
   'generation',
   'wind_solar_forecast',
 ] as const;
@@ -146,7 +147,7 @@ const hasPrices = (market: OperatorId, { disabledMarkets, pjmApiKey }: PriceConf
   !disabledMarkets.has(market) && (market !== 'PJM' || pjmApiKey !== undefined);
 
 function toRegionEntry(region: RegionRow, config: ServerConfig): Entry {
-  const { aliases, id, market, name, note, timeZone } = region;
+  const { aliases, id, market, name, note, timeZone, utilities = [] } = region;
   const operator = OWN_FEEDS.get(id);
   const feed = operator && !config.disabledMarkets.has(operator) ? operator : 'EIA';
   const hasDemand = !GENERATION_ONLY_AUTHORITIES.has(id);
@@ -167,7 +168,7 @@ function toRegionEntry(region: RegionRow, config: ServerConfig): Entry {
     description: sentences.join(' '),
     ...(market && { market }),
     timezone: timeZone,
-    aliases: [...aliases],
+    aliases: [...aliases, ...utilities],
     ...(subRegions.length > 0 && {
       sub_regions: subRegions.map((row) => `${row.authority}:${row.id} ${row.name}`),
     }),
@@ -542,9 +543,19 @@ const HISTORY: readonly HistoryRow[] = [
     description:
       'Demand only, with no forecast or interchange. SPP starts on 2018-08-31, and ERCOT later still.',
     starts: EIA_HISTORY_START.subRegionDemand,
-    delay: '2 to 11 days when checked, by area',
+    delay: '2 to 11 days, by area',
     minutes: 60,
     perCall: 'All of it for one sub-region',
+  },
+  {
+    source: 'EIA',
+    data: 'neighbor_flows',
+    description:
+      'Imports from and exports to each neighbor of a balancing authority, from usgrid_get_load with include_neighbors. The two sides of a border often report different figures.',
+    starts: EIA_HISTORY_START.flows,
+    delay: '1 to 2 days, with or without a key',
+    minutes: 60,
+    perCall: 'About 4 years for one region',
   },
   {
     source: 'EIA',
@@ -562,6 +573,7 @@ const HISTORY_NAMES = {
   real_time_price: 'real-time prices',
   day_ahead_price: 'day-ahead prices',
   demand: 'demand',
+  neighbor_flows: 'flows between neighbors',
   generation: 'generation by fuel',
   wind_solar_forecast: 'wind and solar forecasts',
 } as const satisfies Record<HistoryRow['data'], string>;

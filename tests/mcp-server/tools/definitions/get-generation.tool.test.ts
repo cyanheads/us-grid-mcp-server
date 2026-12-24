@@ -11,6 +11,7 @@ import { restoreClockAfterEach, utc } from '../../../helpers/clock.js';
 import { eiaFixture } from '../../../helpers/eia.js';
 import { fixtureBytes } from '../../../helpers/fixtures.js';
 import type { Site } from '../../../helpers/market.js';
+import { misoSite } from '../../../helpers/miso.js';
 import { fuelMixFile, sent } from '../../../helpers/nyiso.js';
 import { only, toldError } from '../../../helpers/surfaces.js';
 import { openTableStore, setCalendar } from '../../../helpers/table-store.js';
@@ -36,12 +37,14 @@ interface Result {
   forecast_rows_total?: number;
   forecast_sources?: { source: string }[];
   fuel_labels?: { fuel: string; native_labels: string[] }[];
+  gaps?: { end: string; reason: string; start: string }[];
   guidance?: string;
   outcome: string;
   region?: { id: string; note?: string };
   requested: string;
   retry_after_seconds?: number;
   rows?: {
+    eia_total_mw?: number;
     interval_start: string;
     minutes: number;
     mw: Record<string, number>;
@@ -142,6 +145,17 @@ describe('without a window', () => {
     expect(results[1]?.region).not.toHaveProperty('note');
   });
 
+  it('says what an authority leaves out when a place inside it was asked for', async () => {
+    const { results } = generationIn(
+      await openNewYork().run(getGenerationTool, { regions: ['CISO:SDGE', 'Bay Area', 'CISO'] }),
+    );
+    const [part, named, whole] = results.map(({ region }) => region?.note);
+    expect(whole).toMatch(/^Covers most of California and part of Nevada\./);
+    expect(part).toMatch(/^No source publishes generation below .* San Diego .* \(CISO:SDGE\)\./);
+    expect(part).toContain(whole);
+    expect(named).toMatch(/^"Bay Area" was taken for .*No source publishes generation below/);
+  });
+
   it('is not made up for a region whose newest hours need a key', async () => {
     const result = only(
       generationIn(await openNewYork().run(getGenerationTool, { regions: ['PJM'] })),
@@ -231,6 +245,112 @@ describe('a day from EIA', () => {
     expect(across.notice).toContain("EIA's fuel columns changed on 2024-07-01.");
     const after = generationIn(await grid.run(getGenerationTool, { ...ask, start: '2024-07-01' }));
     expect(after.notice ?? '').not.toContain('columns changed');
+  });
+});
+
+describe('an hour that was never filed with EIA', () => {
+  const openFiles = () =>
+    openGrid(NOW, {
+      [HOSTS.eiaFiles]: eiaHost({
+        BALANCE_2025_Jan_Jun: eiaFixture('eia-balance-2025-jan-jun.csv'),
+        BALANCE_2026_Jul_Dec: eiaFixture('eia-balance-2026-jul-dec.csv'),
+      }),
+    });
+  const EVENING = { regions: ['ISNE'], start: '2025-06-25T16:00', end: '2025-06-25T19:00' };
+
+  it('is a gap, and in no average', async () => {
+    const grid = openFiles();
+    const { notice, results } = generationIn(await grid.run(getGenerationTool, EVENING));
+    const [result] = results;
+    expect(result).toMatchObject({
+      outcome: 'partial',
+      // The mean of 22,066 and 22,892.
+      summary: { average_total_mw: 22_479, minutes_covered: 120, minutes_expected: 180 },
+      rows_total: 2,
+      gaps: [
+        {
+          start: '2025-06-25T21:00:00Z',
+          end: '2025-06-25T22:00:00Z',
+          reason: 'missing_upstream',
+        },
+      ],
+      guidance:
+        'EIA has no usable figures for ISNE from 2025-06-25T21:00:00Z to 2025-06-25T22:00:00Z. Asking again will not add them.',
+    });
+    expect(notice ?? '').not.toContain('eia_total_mw');
+  });
+
+  it('has EIA’s total beside fuels that are far from it, and a notice with the count', async () => {
+    const ask = {
+      regions: ['SOCO', 'Southern Company'],
+      start: '2025-02-21T15:00',
+      end: '2025-02-21T17:00',
+    };
+    const surfaces = await openFiles().run(getGenerationTool, ask);
+    const { notice = '', results } = generationIn(surfaces);
+    expect(results[0]?.rows?.map(({ eia_total_mw, total_mw }) => [total_mw, eia_total_mw])).toEqual(
+      [
+        [28_361, undefined],
+        [86_198, 28_360],
+      ],
+    );
+    const text =
+      "In 1 of 2 hours from EIA for SOCO, the fuels add up to something other than EIA's own total, by more than 100 MW and 10% of it. eia_total_mw has EIA's total there; total_mw and every average and share come from the fuels.";
+    // Once, however many entries name the region.
+    expect(notice.split(text)).toHaveLength(2);
+    expect(surfaces.text).toMatch(/28,?360/);
+  });
+
+  it('reads well for one hour, and is counted over the window and not the page', async () => {
+    const ask = { regions: ['FPL'], start: '2026-11-01T04:00Z', end: '2026-11-01T05:00Z' };
+    const grid = openFiles();
+    const one = generationIn(await grid.run(getGenerationTool, ask));
+    expect(one.notice).toContain('In the hour from EIA for FPL, the fuels add up to something');
+    const page = generationIn(
+      await grid.run(getGenerationTool, { ...ask, end: '2026-11-01T06:00Z', limit: 1, offset: 1 }),
+    );
+    expect(only(page).rows?.[0]).not.toHaveProperty('eia_total_mw');
+    expect(page.notice).toContain('In 1 of 2 hours from EIA for FPL,');
+  });
+});
+
+describe('a window that two sources share', () => {
+  /** EIA's file has gas alone for the 21st, and MISO's own mix coal and wind for the 22nd. */
+  const openMidwest = () => {
+    const file = balanceFile([
+      { key: 'MISO', start: '2026-12-21T05:00Z', end: '2026-12-22T05:00Z' },
+    ]);
+    return openGrid(NOW, {
+      [HOSTS.eiaFiles]: eiaHost({ BALANCE_2026_Jul_Dec: file }),
+      'public-api.misoenergy.org': misoSite(),
+    });
+  };
+  const ASK = { regions: ['MISO'], start: '2026-12-21', end: '2026-12-22' };
+
+  it('has averages that add up to the total, and says which fuels one source lacks', async () => {
+    const { notice, results } = generationIn(await openMidwest().run(getGenerationTool, ASK));
+    const { average_total_mw = 0, fuels = [] } = results[0]?.summary ?? {};
+    expect(results[0]?.sources?.map(({ source }) => source)).toEqual(['EIA', 'MISO']);
+    expect(fuels.reduce((sum, { average_mw }) => sum + average_mw, 0)).toBeCloseTo(
+      average_total_mw,
+      2,
+    );
+    // 15,000 MW on one day of two.
+    expect(fuels.find(({ fuel }) => fuel === 'coal')?.average_mw).toBe(7_500);
+    expect(notice).toContain(
+      'EIA lists no coal or wind for MISO here, so their averages and shares over the window run low.',
+    );
+    expect(notice).toContain(
+      'MISO lists no natural_gas for MISO here, so its average and share over the window run low.',
+    );
+  });
+
+  it('says so only for the fuels asked for', async () => {
+    const { notice } = generationIn(
+      await openMidwest().run(getGenerationTool, { ...ASK, fuels: ['wind'] }),
+    );
+    expect(notice).toContain('EIA lists no wind for MISO here, so its average and share');
+    expect(notice).not.toContain('natural_gas');
   });
 });
 

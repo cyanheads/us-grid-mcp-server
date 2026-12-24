@@ -176,6 +176,42 @@ function limitBody(reply: Response, maxBytes: number, report: string): Response 
   return new Response(reply.body.pipeThrough(counted), { headers, status });
 }
 
+/**
+ * The same body, which fails when it is being read and nothing of it comes for `stallMs`. For a large
+ * file whose reader holds a lock that others wait for. `fetchFrom` then sends the request again.
+ */
+export function withoutStalls(
+  body: ReadableStream<Uint8Array>,
+  { report, stallMs }: { report: string; stallMs: number },
+): ReadableStream<Uint8Array> {
+  const reader = body.getReader();
+  return new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        const { promise: stall, reject } = Promise.withResolvers<never>();
+        const timer = setTimeout(() => {
+          const stalled = timeout(`${report}: nothing came for ${stallMs / 1000} seconds.`, {
+            report,
+          });
+          reject(stalled);
+          // Gives the connection back.
+          reader.cancel(stalled).catch(() => undefined);
+        }, stallMs);
+        try {
+          const { done, value } = await Promise.race([reader.read(), stall]);
+          if (done) controller.close();
+          else controller.enqueue(value);
+        } finally {
+          clearTimeout(timer);
+        }
+      },
+      cancel: (reason) => reader.cancel(reason),
+    },
+    // Without a queue of its own it asks for a piece only when its reader does.
+    { highWaterMark: 0 },
+  );
+}
+
 /** Sends the request once and reads the reply, both inside the pacer's slot. */
 async function sendOnce<T>(
   request: SourceRequest,

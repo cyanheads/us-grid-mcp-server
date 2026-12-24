@@ -13,7 +13,6 @@ import {
   newestOnly,
   readable,
   toBlockSeries,
-  toSegments,
   type Why,
 } from '@/services/grid/series.js';
 import type {
@@ -39,7 +38,6 @@ import {
   MINUTE_MS,
   type MisoDeps,
   numberIn,
-  parseJson,
   referenceMs,
   ZONE,
 } from './miso-api.js';
@@ -50,8 +48,9 @@ import {
   type PriceDays,
   postedBeforeMs,
   priceBlock,
+  readNewestPrices,
 } from './price-days.js';
-import { notATime, sourceRef } from './reply.js';
+import { notATime, readJson, sourceRef } from './reply.js';
 
 const FIVE_MIN_ROWS_A_DAY = DAY_MS / FIVE_MIN_MS;
 const ROLLING_COST_MS = 3_000;
@@ -74,7 +73,7 @@ const ConsolidatedTable = z.object({
 });
 
 /** The newest interval of each kind, by node. */
-interface NewestPrices {
+interface NewestIntervals {
   rows: Record<MarketType, ReadonlyMap<string, PriceRow>>;
   source: SourceRef;
 }
@@ -82,7 +81,7 @@ interface NewestPrices {
 function parseTable(
   { LMPData }: z.infer<typeof ConsolidatedTable>,
   report: string,
-): NewestPrices['rows'] {
+): NewestIntervals['rows'] {
   const { DayAheadExPostLMP, FiveMinLMP, RefId } = LMPData;
   const labelMs = referenceMs(RefId, report);
   const toRows = (
@@ -185,7 +184,7 @@ const EXPECTED_AT = {
 
 export function createPrices(deps: MisoDeps) {
   const { heavyParse, misoApi, misoFiles } = deps.pacers;
-  const newest = new UnitCache<NewestPrices>(deps.budgets.latest);
+  const newest = new UnitCache<NewestIntervals>(deps.budgets.latest);
   const todays = new UnitCache<PriceDay | undefined>(deps.budgets.priceDays);
   const { groupDates, locations, readDates } = createReports(deps);
   const hubs = bundledPoints('MISO').map(({ id }) => id);
@@ -201,7 +200,7 @@ export function createPrices(deps: MisoDeps) {
   };
 
   /** The hubs and about 300 other nodes. */
-  const readTable = (call: CallScope): Promise<NewestPrices> => {
+  const readTable = (call: CallScope): Promise<NewestIntervals> => {
     const link = 'MarketPricing/GetLmpConsolidatedTable';
     const unit = {
       key: 'MISO:table',
@@ -212,20 +211,20 @@ export function createPrices(deps: MisoDeps) {
       bytes: () => 100_000,
     };
     return readCached(call, newest, misoApi(link), unit, async (reply) => {
-      const table = await parseJson(reply, ConsolidatedTable, unit.report);
+      const table = await readJson(reply, ConsolidatedTable, unit.report);
       const rows = parseTable(table, unit.report);
       return { rows, source: sourceRef('MISO', unit, lastModifiedMs(reply)) };
     });
   };
 
   /** Every node, real-time only. */
-  const readCurrent = (call: CallScope): Promise<NewestPrices> => {
+  const readCurrent = (call: CallScope): Promise<NewestIntervals> => {
     const { upstream, ...request } = fiveMinutePrices('Current', FILE_COST_MS);
     const unit = {
       ...request,
       key: 'MISO:current',
       ttlMs: MINUTE_MS,
-      bytes: ({ rows }: NewestPrices) => 1_000 + rows.real_time.size * 200,
+      bytes: ({ rows }: NewestIntervals) => 1_000 + rows.real_time.size * 200,
     };
     return readCached(call, newest, upstream, unit, async (reply) => {
       if (!reply.body) throw unexpectedReply(unit.report, 'the reply is empty');
@@ -370,32 +369,20 @@ export function createPrices(deps: MisoDeps) {
     type: MarketType,
     call: CallScope,
   ): Promise<Map<string, Series<PriceRow>>> => {
-    const lengthMs = type === 'real_time' ? FIVE_MIN_MS : HOUR_MS;
-    const current = currentInterval(lengthMs);
-    const series = new Map<string, Series<PriceRow>>();
-    const addFrom = async (read: (call: CallScope) => Promise<NewestPrices>): Promise<void> => {
-      const [result] = await readUnits(call, [read], 1, (run) => run(call));
-      for (const point of points) {
-        if (series.get(point)?.segments.length) continue;
-        const row = result?.ok ? result.value.rows[type].get(point) : undefined;
-        const segments =
-          result?.ok && row
-            ? toSegments([row], 'market_result', lengthMs / 1000, [result.value.source])
-            : [];
-        const why: Why = result && !result.ok ? result.failed : { reason: 'missing_upstream' };
-        series.set(point, { segments, gaps: segments.length > 0 ? [] : [{ ...current, ...why }] });
-      }
-    };
-    await addFrom(readTable);
+    const current = currentInterval(type === 'real_time' ? FIVE_MIN_MS : HOUR_MS);
+    const readFrom = (asked: readonly string[], read: typeof readTable) =>
+      readNewestPrices(call, asked, current, async () => {
+        const { rows, source } = await read(call);
+        return { rowAt: (point) => rows[type].get(point), source };
+      });
+    const series = await readFrom(points, readTable);
     const missing = points.filter((point) => !series.get(point)?.segments.length);
     if (missing.length === 0) return series;
-    if (type === 'real_time') {
-      await addFrom(readCurrent);
-      return series;
-    }
-    for (const [point, found] of await readRange(missing, type, current, call)) {
-      series.set(point, newestOnly(found, current));
-    }
+    const others =
+      type === 'real_time'
+        ? await readFrom(missing, readCurrent)
+        : await readRange(missing, type, current, call);
+    for (const [point, found] of others) series.set(point, newestOnly(found, current));
     return series;
   };
 

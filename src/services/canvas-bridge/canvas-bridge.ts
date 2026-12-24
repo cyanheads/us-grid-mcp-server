@@ -87,7 +87,7 @@ const TABLE_COLUMNS: Readonly<Record<TableKind, readonly TableColumn[]>> = {
     ...['region_id', 'region_name'].map(text),
     ...TIME_COLUMNS,
     ...FUELS.map((fuel) => mw(fuelColumn(fuel))),
-    ...['imports_mw', 'total_mw'].map(mw),
+    ...['imports_mw', 'total_mw', 'eia_total_mw'].map(mw),
     ...SOURCE_COLUMNS,
   ],
 };
@@ -225,6 +225,7 @@ function toSeries(request: StageRequest): StagedSeries[] {
           ...Object.fromEntries(FUELS.map((fuel) => [fuelColumn(fuel), row.mw[fuel]])),
           imports_mw: row.importsMw,
           total_mw: totalMw(row),
+          eia_total_mw: row.eiaTotalMw,
         })),
       );
   }
@@ -348,7 +349,7 @@ export class CanvasBridge {
         reason: reasonOf(error),
         error: error instanceof Error ? error.message : String(error),
       });
-      // DuckDB is an optional package, and the desktop bundle ships without it.
+      // The desktop bundle ships without DuckDB's native library.
       const isMissing =
         error instanceof McpError && error.code === JsonRpcErrorCode.ConfigurationError;
       return notStored(

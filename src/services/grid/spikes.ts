@@ -4,7 +4,7 @@
  * @module services/grid/spikes
  */
 
-import { holesIn } from './intervals.js';
+import { holesIn, wholeHourPrices } from './intervals.js';
 import { addGap, cut, endOf, isStop } from './series.js';
 import type { Gap, Interval, PriceRow, Segment, Series, Span } from './types.js';
 
@@ -35,16 +35,23 @@ export interface MarketInterval extends Interval {
 
 /** What was read of a market over a window. */
 export interface PriceScan {
-  /** How long each location had a price, by ID. */
+  /** The intervals are clock hours, and each price in them is its location's mean over the hour. */
+  byHour: boolean;
+  /** How much time of each location is in `intervals`, by ID. */
   coveredMs: ReadonlyMap<string, number>;
+  /** What the source lacks. An hour that `byHour` leaves out is no gap. */
   gaps: readonly Gap[];
   /** In time order. */
   intervals: readonly MarketInterval[];
+  /** The last interval read with a price, whether or not `intervals` has its hour. */
+  newest?: Interval;
   /** Where the prices came from: the segments of every location, without their rows. */
   segments: readonly Segment<PriceRow>[];
 }
 
 export interface ScanOptions {
+  /** Average each location's prices to clock hours, and leave out hours without all of theirs. */
+  byHour?: boolean;
   direction: Direction;
   /**
    * The locations whose gaps are the market's. Any other is an extra: what it lacks shows only in
@@ -53,6 +60,14 @@ export interface ScanOptions {
   leads: readonly string[];
   window: Span;
 }
+
+/**
+ * The nominal lengths of what was read, in seconds, each once and the longest first. MISO and PJM
+ * have hourly prices for past days and 5-minute ones for today. NYISO breaks intervals early, and all
+ * of them have one nominal length.
+ */
+export const lengthsOf = (segments: readonly Segment<Interval>[]): number[] =>
+  [...new Set(segments.map(({ nativeLengthSec }) => nativeLengthSec))].sort((a, b) => b - a);
 
 /** How extreme a price is: the larger, the more so, whichever way the scan looks. */
 const extremity = (price: number, direction: Direction): number =>
@@ -64,19 +79,18 @@ const levelOf = ({ prices: [{ row }] }: MarketInterval, direction: Direction): n
 
 const spanMs = ({ endMs, startMs }: Span): number => endMs - startMs;
 
-const coveredIn = (rows: readonly Interval[], window: Span): number =>
+/** How much of the window has a row, in milliseconds. */
+export const coveredIn = (rows: readonly Interval[], window: Span): number =>
   spanMs(window) - holesIn(rows, window).reduce((sum, hole) => sum + spanMs(hole), 0);
 
 /** Every interval in which some location has a price, with all of its prices, most extreme first. */
-function pricesByInterval(
-  found: ReadonlyMap<string, Series<PriceRow>>,
-  endMs: number,
+function marketIntervals(
+  rowsByPoint: ReadonlyMap<string, readonly PriceRow[]>,
   direction: Direction,
-): PointPrice[][] {
+): MarketInterval[] {
   const byStart = new Map<number, PointPrice[]>();
-  for (const [point, { segments }] of found) {
-    for (const row of segments.flatMap(({ rows }) => rows)) {
-      if (row.startMs >= endMs) break;
+  for (const [point, rows] of rowsByPoint) {
+    for (const row of rows) {
       const prices = byStart.get(row.startMs);
       if (prices) prices.push({ point, row });
       else byStart.set(row.startMs, [{ point, row }]);
@@ -85,7 +99,11 @@ function pricesByInterval(
   const level = ({ row }: PointPrice) => extremity(row.price, direction);
   return [...byStart]
     .sort(([a], [b]) => a - b)
-    .map(([, prices]) => prices.sort((a, b) => level(b) - level(a)));
+    .flatMap(([startMs, prices]): MarketInterval[] => {
+      const [extreme, ...others] = prices.sort((a, b) => level(b) - level(a));
+      if (!extreme) return [];
+      return [{ startMs, lengthSec: extreme.row.lengthSec, prices: [extreme, ...others] }];
+    });
 }
 
 /**
@@ -152,7 +170,7 @@ function marketGaps(
  */
 export function scanPrices(
   found: ReadonlyMap<string, Series<PriceRow>>,
-  { direction, leads, window }: ScanOptions,
+  { byHour = false, direction, leads, window }: ScanOptions,
 ): PriceScan {
   const leadSeries = leads.flatMap((point) => found.get(point) ?? []);
   const [stop] = leadSeries
@@ -160,49 +178,58 @@ export function scanPrices(
     .sort((a, b) => a.startMs - b.startMs);
   const read = { startMs: window.startMs, endMs: stop?.startMs ?? window.endMs };
 
-  const every = pricesByInterval(found, read.endMs, direction).flatMap(
-    ([extreme, ...others]): MarketInterval[] => {
-      if (!extreme) return [];
-      const { lengthSec, startMs } = extreme.row;
-      return [{ startMs, lengthSec, prices: [extreme, ...others] }];
-    },
+  const rowsRead = new Map(
+    Array.from(found, ([point, { segments }]) => [
+      point,
+      segments.flatMap(({ rows }) => rows.filter(({ startMs }) => startMs < read.endMs)),
+    ]),
   );
+  const intervalsRead = marketIntervals(rowsRead, direction);
+  // Each location is averaged by itself: the mean of a market's extremes is the price of no place.
+  const rowsRanked = byHour
+    ? new Map(Array.from(rowsRead, ([point, rows]) => [point, wholeHourPrices(rows)]))
+    : rowsRead;
+  const ranked = byHour ? marketIntervals(rowsRanked, direction) : intervalsRead;
+
   const isLead = new Set(leads);
-  const ofLeads = every.filter(({ prices }) => prices.some(({ point }) => isLead.has(point)));
+  const ofLeads = intervalsRead.filter(({ prices }) =>
+    prices.some(({ point }) => isLead.has(point)),
+  );
+  const newest = intervalsRead.at(-1);
 
   return {
-    coveredMs: new Map(
-      Array.from(found, ([point, { segments }]) => [
-        point,
-        coveredIn(
-          segments.flatMap(({ rows }) => rows),
-          read,
-        ),
-      ]),
-    ),
+    byHour,
+    coveredMs: new Map(Array.from(rowsRanked, ([point, rows]) => [point, coveredIn(rows, read)])),
     gaps: [
       ...marketGaps(leadSeries, ofLeads, read),
       ...(stop ? [{ ...stop, endMs: window.endMs }] : []),
     ],
-    intervals: every.map((interval, at) =>
-      canPeak(every, at, direction) ? interval : { ...interval, prices: [interval.prices[0]] },
+    intervals: ranked.map((interval, at) =>
+      canPeak(ranked, at, direction) ? interval : { ...interval, prices: [interval.prices[0]] },
     ),
+    ...(newest && { newest: { startMs: newest.startMs, lengthSec: newest.lengthSec } }),
     segments: Array.from(found.values(), ({ segments }) =>
       segments.map((segment) => ({ ...segment, rows: [] })),
     ).flat(),
   };
 }
 
-/** Two scans of one market, the second starting where the first stopped. */
+/**
+ * Two scans of one market, the second starting where the first stopped. A first one of hourly prices
+ * alone is by hour already.
+ */
 export function joinScans(earlier: PriceScan, later: PriceScan): PriceScan {
   const gaps = earlier.gaps.filter((gap) => !isStop(gap));
   for (const { endMs, startMs, ...why } of later.gaps) addGap(gaps, { startMs, endMs }, why);
   const coveredMs = new Map(earlier.coveredMs);
   for (const [point, ms] of later.coveredMs) coveredMs.set(point, (coveredMs.get(point) ?? 0) + ms);
+  const newest = later.newest ?? earlier.newest;
   return {
+    byHour: earlier.byHour || later.byHour,
     coveredMs,
     gaps,
     intervals: [...earlier.intervals, ...later.intervals],
+    ...(newest && { newest }),
     segments: [...earlier.segments, ...later.segments],
   };
 }

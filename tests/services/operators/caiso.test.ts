@@ -23,6 +23,7 @@ import { MINUTE_MS, restoreClockAfterEach, startCall, utc } from '../../helpers/
 import { fixtureBytes, fixtureRows, fixtureText } from '../../helpers/fixtures.js';
 import { localTime, PACIFIC, two } from '../../helpers/local-time.js';
 import {
+  basesOf,
   after as delayed,
   gapsOf,
   isoMinute,
@@ -508,6 +509,20 @@ describe('how OASIS is asked', () => {
     expect(market.asked()).toEqual([]);
   });
 
+  it('and a request that fails takes nothing from the points that are held', async () => {
+    const market = openMarket(createCaiso, AT, site);
+    const window = range('2026-12-11T08:00Z', '2026-12-12T08:00Z');
+    await market.call(askPrices([SP15], 'day_ahead', window));
+    market.site = status(503);
+    const found = await market.call(askPrices([SP15, NP15], 'day_ahead', window));
+    expectPrices(seriesOf(found, SP15), 1, steps('2026-12-11T08:00Z', '2026-12-12T08:00Z', 60));
+    expect(gapsOf(seriesOf(found, SP15))).toEqual([]);
+    expect(rowsOf(seriesOf(found, NP15))).toEqual([]);
+    expect(gapsOf(seriesOf(found, NP15))).toEqual([
+      'upstream_unavailable 2026-12-11T08:00Z..2026-12-12T08:00Z',
+    ]);
+  });
+
   it('on either side of a day that is held', async () => {
     const market = openMarket(createCaiso, AT, site);
     await market.call(
@@ -935,6 +950,20 @@ describe('demand', () => {
       labels.map((label) => (label <= 12_232_215 ? label : undefined)),
     );
     expect(gapsOf(series)).toEqual(['not_published_yet 2026-12-24T08:00Z..2026-12-25T08:00Z']);
+    const all = 'all: telemetry';
+    expect(basesOf(series)).toEqual([[all, all, all]]);
+  });
+
+  it('is called a forecast for the rest of today', async () => {
+    const market = openMarket(
+      createCaiso,
+      '2026-12-24T06:17:46Z',
+      outlook({ 'current/demand.csv': demandFile('2026-12-23', 1_335) }),
+    );
+    const basesIn = async (start: string, end: string) =>
+      basesOf(await market.call(askLoad(range(start, end))));
+    expect(await basesIn('2026-12-24T07:00Z', '2026-12-24T08:00Z')).toEqual([['all: forecast']]);
+    expect(await basesIn('2026-12-24T06:00Z', '2026-12-24T08:00Z')).toEqual([['all: telemetry']]);
   });
 
   it('that trails by hours is a gap, though the forecast is there', async () => {

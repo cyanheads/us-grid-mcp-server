@@ -24,10 +24,19 @@ import {
   type ReadScope,
   type SourceRequest,
   unexpectedReply,
+  withoutStalls,
 } from '@/services/net/fetch.js';
 import { createPacers, type Pacers } from '@/services/net/pacers.js';
 import { restoreClockAfterEach, startCall, stopClock, utc } from '../../helpers/clock.js';
-import { csv, dropped, fakeNetwork, rejection, silence, status } from '../../helpers/upstream.js';
+import {
+  csv,
+  dropped,
+  fakeNetwork,
+  rejection,
+  silence,
+  stalled,
+  status,
+} from '../../helpers/upstream.js';
 
 restoreClockAfterEach();
 
@@ -727,5 +736,81 @@ describe('lastModifiedMs', () => {
 
   it('is absent when the source does not say', () => {
     expect(lastModifiedMs(new Response(null))).toBeUndefined();
+  });
+});
+
+describe('a body that stops coming', () => {
+  /** Reads the reply's text, and gives up on it after 5 seconds of silence. */
+  const brisk = ({ body }: Response): Promise<string> =>
+    new Response(body && withoutStalls(body, { report: REQUEST.report, stallMs: 5_000 })).text();
+
+  it('is given up after 5 seconds, and asked for again', async () => {
+    const { call, pacers } = setUp();
+    const cancelled = vi.fn();
+    const hangs = () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start: (controller) => controller.enqueue(new TextEncoder().encode('a,')),
+          cancel: cancelled,
+        }),
+      );
+    const http = fakeNetwork(hangs, csv('a,1'));
+    const read = fetchFrom(pacers.nyiso, call, REQUEST, brisk);
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(cancelled).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(cancelled).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(await read).toBe('a,1');
+    expect(http.calls).toHaveLength(2);
+  });
+
+  it('is the source’s failure when it does so every time', async () => {
+    const { call, pacers } = setUp();
+    fakeNetwork(stalled('a,'));
+    const failure = rejection(fetchFrom(pacers.nyiso, call, REQUEST, brisk));
+    await finish();
+    const error = await failure;
+    expect(error).toMatchObject({ data: { reason: 'source_failed', report: 'Zonal prices' } });
+    expect(failedRead(error, call)).toEqual({ reason: 'upstream_unavailable' });
+  });
+
+  it('is waited for while no pause is that long, and while nobody reads it', async () => {
+    const { call, pacers } = setUp();
+    const pieces = ['a', ',', '1', '\n'];
+    fakeNetwork(
+      () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            async pull(controller) {
+              await new Promise((resolve) => setTimeout(resolve, 4_000));
+              const piece = pieces.shift();
+              if (piece === undefined) controller.close();
+              else controller.enqueue(new TextEncoder().encode(piece));
+            },
+          }),
+        ),
+    );
+    const slow = fetchFrom(pacers.nyiso, call, { ...REQUEST, costMs: 20_000 }, async (reply) => {
+      const { body } = reply;
+      if (!body) throw new Error('No body');
+      const own = withoutStalls(body, { report: REQUEST.report, stallMs: 5_000 });
+      await new Promise((resolve) => setTimeout(resolve, 10_000));
+      return new Response(own).text();
+    });
+    await finish();
+    expect(await slow).toBe('a,1\n');
+  });
+
+  it('is left at once by a caller who leaves, which is no gap', async () => {
+    const { call, leave, pacers } = setUp();
+    const http = fakeNetwork(stalled('a,'));
+    const failure = rejection(fetchFrom(pacers.nyiso, call, REQUEST, brisk));
+    await vi.advanceTimersByTimeAsync(1_000);
+    leave();
+    const error = await failure;
+    expect(() => failedRead(error, call)).toThrow();
+    await finish();
+    expect(http.calls).toHaveLength(1);
   });
 });

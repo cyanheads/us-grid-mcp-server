@@ -383,15 +383,24 @@ export async function readLoad(
 
   const newestFile = readValue(readings.resultOf(newest));
   const newestHours = newestFile?.areas.get(area.baa);
-  const newestSource = newestFile && {
+  const newestDemand = newestFile && {
     ...newestFile.source,
     supplies: 'latest forecast and hourly demand',
+  };
+  const newestForecast: SourceRef | undefined = newestFile && {
+    ...newestFile.source,
+    basis: 'forecast',
+    supplies: 'latest forecast',
   };
   const dayAheadHours = new Map<number, { mw: number; source: SourceRef }>();
   for (const unit of dayAhead) {
     const file = readValue(readings.resultOf(unit));
     if (!file) continue;
-    const source = { ...file.source, supplies: 'day-ahead forecast' };
+    const source: SourceRef = {
+      ...file.source,
+      basis: 'forecast',
+      supplies: 'day-ahead forecast',
+    };
     for (const [startMs, [mw]] of file.areas.get(area.baa) ?? []) {
       const isOwnDay = startMs >= unit.span.startMs && startMs < unit.span.endMs;
       if (mw !== undefined && isOwnDay) dayAheadHours.set(startMs, { mw, source });
@@ -401,17 +410,18 @@ export async function readLoad(
   /** Adds each row's forecasts, and lists the reports the part drew on. */
   const toPart = (
     rows: readonly LoadRow[],
-    demandSource: SourceRef | undefined,
+    demandSources: Iterable<SourceRef | undefined>,
     partSpan: Span,
     why: Why,
   ): Part<LoadRow> => {
-    const sources = new Set<SourceRef>(demandSource ? [demandSource] : []);
+    const sources = new Set([...demandSources].filter((source) => source !== undefined));
+    const latestSource = newestDemand && sources.has(newestDemand) ? newestDemand : newestForecast;
     const withForecasts = rows.map((row): LoadRow => {
       const hourMs = floorTo(row.startMs, HOUR_MS);
       const early = dayAheadHours.get(hourMs);
       const latestForecastMw = newestHours?.get(hourMs)?.[0];
       if (early) sources.add(early.source);
-      if (latestForecastMw !== undefined && newestSource) sources.add(newestSource);
+      if (latestForecastMw !== undefined && latestSource) sources.add(latestSource);
       return {
         ...row,
         ...(early && { dayAheadForecastMw: early.mw }),
@@ -424,12 +434,14 @@ export async function readLoad(
     source && { ...source, supplies: 'demand' };
 
   const history = mixHistory(plan, readings, demandIn).map((part) =>
-    toPart(part.rows, asDemand(part.sources[0]), part.span, part.why),
+    toPart(part.rows, part.sources.map(asDemand), part.span, part.why),
   );
 
   const startMs = Math.max(span.startMs, recentMs);
   const tail = mixTail(plan, readings, startMs, demandIn);
   const { liveBlock, liveRows, recentBlock, recentEndMs, recentRows } = tail;
+  const recentDemand = asDemand(recentBlock?.source);
+  const liveDemand = asDemand(liveBlock?.source);
   // The files change over on whole hours, so that no hour is counted in both lengths.
   const hourlyMs = Math.max(startMs, recentBlock ? floorTo(recentEndMs, HOUR_MS) : startMs);
   const firstLive = liveRows[0];
@@ -437,12 +449,20 @@ export async function readLoad(
   const liveMs = firstLive && Math.max(hourlyMs, ceilTo(firstLive.startMs, HOUR_MS));
   const hourlyEndMs = Math.max(hourlyMs, liveMs ?? floorTo(nowMs, HOUR_MS));
   const hourly: LoadRow[] = [];
+  const hourlySources = new Set<SourceRef | undefined>();
   for (let ms = floorTo(hourlyMs, HOUR_MS); ms < Math.min(hourlyEndMs, span.endMs); ms += HOUR_MS) {
     const demandMw = newestHours?.get(ms)?.[1];
-    if (demandMw !== undefined) hourly.push({ startMs: ms, lengthSec: 3600, demandMw });
-    else {
-      const isInHour = (row: LoadRow) => floorTo(row.startMs, HOUR_MS) === ms;
-      hourly.push(...recentRows.filter(isInHour), ...liveRows.filter(isInHour));
+    const isInHour = (row: LoadRow) => floorTo(row.startMs, HOUR_MS) === ms;
+    const choices: [SourceRef | undefined, LoadRow[]][] =
+      demandMw === undefined
+        ? [
+            [recentDemand, recentRows.filter(isInHour)],
+            [liveDemand, liveRows.filter(isInHour)],
+          ]
+        : [[newestDemand, [{ startMs: ms, lengthSec: 3600, demandMw }]]];
+    for (const [source, rows] of choices) {
+      hourly.push(...rows);
+      if (rows.length > 0) hourlySources.add(source);
     }
   }
   const aheadMs = Math.max(hourlyEndMs, lastLive ? endOf(lastLive) : hourlyEndMs);
@@ -460,13 +480,13 @@ export async function readLoad(
     ...history,
     toPart(
       recentRows.filter((row) => row.startMs < hourlyMs),
-      asDemand(recentBlock?.source),
+      [recentDemand],
       { startMs, endMs: hourlyMs },
       MISSING,
     ),
     toPart(
       hourly,
-      newestSource,
+      hourlySources,
       { startMs: hourlyMs, endMs: hourlyEndMs },
       // Any of the three files could have had these hours.
       failureOf(readings.resultOf(recent)) ??
@@ -476,20 +496,20 @@ export async function readLoad(
     ),
     toPart(
       liveRows.filter((row) => row.startMs >= hourlyEndMs),
-      asDemand(liveBlock?.source),
+      [liveDemand],
       { startMs: hourlyEndMs, endMs: aheadMs },
       MISSING,
     ),
     // The hour in progress has demand in the file of the last two hours only.
     toPart(
       ahead.filter((row) => row.startMs < thisHourEndMs),
-      undefined,
+      [],
       { startMs: aheadMs, endMs: thisHourEndMs },
       liveFailure ?? newestWhy,
     ),
     toPart(
       ahead.filter((row) => row.startMs >= thisHourEndMs),
-      undefined,
+      [],
       { startMs: thisHourEndMs, endMs: span.endMs },
       newestWhy,
     ),

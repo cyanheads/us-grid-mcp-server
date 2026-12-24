@@ -4,9 +4,9 @@
  */
 
 import { dayBounds } from '@/services/grid/clock.js';
-import { currentInterval } from '@/services/grid/series.js';
-import type { OperatorModule, Series, Span, Window } from '@/services/grid/types.js';
-import { notCovered } from './operator-deps.js';
+import type { OperatorModule, RegionRef, Span } from '@/services/grid/types.js';
+import { isMeasured } from './load-rows.js';
+import { noFeed } from './operator-deps.js';
 import {
   createGrid,
   FORECAST_AHEAD_MS,
@@ -15,7 +15,7 @@ import {
   readLoad,
   readRenewables,
 } from './spp-grid.js';
-import { areaOf } from './spp-mix.js';
+import { type Area, areaOf } from './spp-mix.js';
 import { floorTo, HOUR_MS, type SppDeps, ZONE } from './spp-portal.js';
 import { createPrices } from './spp-prices.js';
 
@@ -33,8 +33,11 @@ export function createSpp(deps: SppDeps): OperatorModule {
     const { endMs, startMs } = currentHour(nowMs);
     return { startMs: startMs - HOUR_MS, endMs };
   };
-  const uncovered = (window: Window): Series<never> =>
-    notCovered(window.kind === 'range' ? window : currentInterval(HOUR_MS));
+  const requireArea = (region: RegionRef): Area => {
+    const area = areaOf(region);
+    if (!area) throw noFeed('SPP', region);
+    return area;
+  };
 
   return {
     id: 'SPP',
@@ -52,8 +55,7 @@ export function createSpp(deps: SppDeps): OperatorModule {
     },
 
     async generation(region, window, call) {
-      const area = areaOf(region);
-      if (!area) return uncovered(window);
+      const area = requireArea(region);
       const nowMs = Date.now();
       if (window.kind === 'range') {
         return readGeneration(grid, atOnce, area, window, nowMs, call);
@@ -63,17 +65,15 @@ export function createSpp(deps: SppDeps): OperatorModule {
     },
 
     async load(region, window, call) {
-      const area = areaOf(region);
-      if (!area) return uncovered(window);
+      const area = requireArea(region);
       const nowMs = Date.now();
       if (window.kind === 'range') return readLoad(grid, atOnce, area, window, nowMs, call);
       const series = await readLoad(grid, atOnce, area, lately(nowMs), nowMs, call);
-      return newestRow(series, ({ demandMw }) => demandMw !== undefined);
+      return newestRow(series, isMeasured);
     },
 
     async renewableForecast(region, window, call) {
-      const area = areaOf(region);
-      if (!area) return uncovered(window);
+      const area = requireArea(region);
       const nowMs = Date.now();
       const asked = window.kind === 'latest' ? currentHour(nowMs) : window;
       return await readRenewables(grid, atOnce, area, asked, nowMs, call);

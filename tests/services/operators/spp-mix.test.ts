@@ -9,6 +9,7 @@ import type { GenerationRow, LoadRow, Series, Window } from '@/services/grid/typ
 import { restoreClockAfterEach, utc } from '../../helpers/clock.js';
 import { fixtureBytes } from '../../helpers/fixtures.js';
 import {
+  basesOf,
   gapsOf,
   isoMinute,
   LATEST,
@@ -366,10 +367,27 @@ describe('demand from yesterday to the hours ahead', () => {
     expect(load.segments.map(({ nativeLengthSec }) => nativeLengthSec)).toEqual([
       300, 3600, 300, 3600,
     ]);
-    expect(load.segments[1]?.sources).toMatchObject([
-      { supplies: 'latest forecast and hourly demand' },
-      { supplies: 'day-ahead forecast' },
+    const [dayAhead, latest] = ['day-ahead forecast: forecast', 'latest forecast: forecast'];
+    // A segment that crosses into another day has that day's file, too.
+    expect(basesOf(load)).toEqual([
+      ['demand: telemetry', dayAhead, latest, dayAhead],
+      ['latest forecast and hourly demand: telemetry', dayAhead],
+      ['demand: telemetry', dayAhead, latest],
+      [dayAhead, latest, dayAhead],
     ]);
+  });
+
+  it('names the file its rows are from where the hourly one fails', async () => {
+    const market = openSpp(NOW);
+    const { site } = market;
+    market.site = (url, request) =>
+      decodeURIComponent(url.search).includes('OP-MTLF')
+        ? new Response(null, { status: 403 })
+        : site(url, request);
+    const load = await readLoad(market, range('2026-12-23T22:00Z', '2026-12-23T23:00Z'));
+    expect(startsOf(rowsOf(load))).toEqual(steps('2026-12-23T22:00Z', '2026-12-23T22:35Z', 5));
+    expect(basesOf(load)).toEqual([['demand: telemetry']]);
+    expect(gapsOf(load)).toEqual(['upstream_unavailable 2026-12-23T22:35Z..2026-12-23T23:00Z']);
   });
 
   it('has a forecast for seven days, and says that later hours have none yet', async () => {
@@ -622,12 +640,12 @@ describe('regions that SPP has no feed for', () => {
   it.each([
     { authority: 'MISO', key: 'MISO' },
     { authority: 'SWPP', key: 'SWPP:KCPL', subRegion: 'KCPL' },
-  ])('has nothing for $key', async (region) => {
+  ])('are refused, such as $key', async (region) => {
     const market = openSpp(NOW);
     const window = range('2026-12-20T00:00Z', '2026-12-21T00:00Z');
-    const expected = ['missing_upstream 2026-12-20T00:00Z..2026-12-21T00:00Z'];
-    expect(gapsOf(await readLoad(market, window, region))).toEqual(expected);
-    expect(gapsOf(await readGeneration(market, window, region))).toEqual(expected);
+    const refusal = `SPP has no feed for ${region.key}.`;
+    await expect(readLoad(market, window, region)).rejects.toThrow(refusal);
+    await expect(readGeneration(market, window, region)).rejects.toThrow(refusal);
     expect(market.module.coverage('load', region, Date.now())).toBeUndefined();
     expect(market.reads()).toEqual([]);
   });

@@ -3,7 +3,8 @@
  * @module services/grid/fuels
  */
 
-import type { Fuel, SourceId } from './types.js';
+import { logger, withExtra } from '@cyanheads/mcp-ts-core/utils';
+import type { CallScope, Fuel, SourceId } from './types.js';
 
 /** `counted_elsewhere` marks a row whose energy another row of the same source already holds. */
 export type FuelLabelMeaning = Fuel | 'imports' | 'counted_elsewhere';
@@ -115,6 +116,20 @@ const BY_LABEL: ReadonlyMap<string, FuelLabelMeaning> = new Map(
     ),
   ),
 );
+
+/** Logs the labels in a report that `fuelForLabel` didn't know. */
+export function warnOfFuels(
+  { ctx }: Pick<CallScope, 'ctx'>,
+  report: string,
+  unknown: Iterable<string>,
+): void {
+  const labels = [...unknown];
+  if (labels.length === 0) return;
+  logger.warning(
+    `${report}: fuels not recognized, counted as unknown: ${labels.join(', ')}.`,
+    withExtra(ctx, { report }),
+  );
+}
 
 /** `undefined` for a label the vocabulary doesn't know. Report its energy as `unknown` and log it. */
 export function fuelForLabel(source: SourceId, label: string): FuelLabelMeaning | undefined {

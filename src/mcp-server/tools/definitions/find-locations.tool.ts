@@ -7,7 +7,6 @@
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { markdown } from '@cyanheads/mcp-ts-core/utils';
-import { GENERATION_ONLY_AUTHORITIES } from '@/mcp-server/tools/shared/guidance.js';
 import { MARKET_TYPES } from '@/mcp-server/tools/shared/prices.js';
 import { renderFields } from '@/mcp-server/tools/shared/render.js';
 import {
@@ -20,6 +19,7 @@ import {
   toRegion,
 } from '@/mcp-server/tools/shared/schemas.js';
 import { enrichPages, wordList } from '@/mcp-server/tools/shared/series-results.js';
+import { GENERATION_ONLY_AUTHORITIES } from '@/services/eia/authorities.js';
 import { createCallScope } from '@/services/grid/call-scope.js';
 import { getGridService } from '@/services/grid/grid-service.js';
 import type { CallScope, OperatorId } from '@/services/grid/types.js';
@@ -124,7 +124,8 @@ async function explainNothing(query: string, filter: Filter, call: CallScope) {
   const { places } = getGridService();
   const { market, types } = filter;
   const { matches } = market || types ? await places.search(query, {}, call) : { matches: [] };
-  if (market && matches.length > 0 && !matches.some((match) => match.market === market)) {
+  const here = market ? matches.filter((match) => match.market === market) : matches;
+  if (market && matches.length > 0 && here.length === 0) {
     const elsewhere = wordList(
       new Set(matches.map((match) => match.market ?? match.region?.name ?? match.name)),
     );
@@ -133,17 +134,18 @@ async function explainNothing(query: string, filter: Filter, call: CallScope) {
       guidance: `This name exists in ${elsewhere}, not ${market}. Drop the market or change it.`,
     };
   }
-  if (types && matches.length > 0) {
-    const kinds = wordList(new Set(matches.map(({ type }) => type ?? 'region')));
+  if (types && here.length > 0) {
+    const kinds = wordList(new Set(here.map(({ type }) => type ?? 'region')));
     return {
       why: 'no_match' as const,
-      guidance: `This name matches only these kinds: ${kinds}. Drop types to see them.`,
+      guidance: `This name matches only these kinds${market ? ` in ${market}` : ''}: ${kinds}. Drop types to see them.`,
     };
   }
   const found = await places.resolve(query, 'price', call);
   if (found.kind === 'not_found' && found.why !== 'no_match') {
     return { why: found.why, guidance: found.guidance };
   }
+  // Only guesses at the spelling get here: the search finds whatever else a name can mean.
   if (found.kind === 'ambiguous') {
     const names = found.candidates.map(({ id }) => id).join('; ');
     return {

@@ -11,7 +11,6 @@ import {
   type FailedItem,
 } from '@/mcp-server/tools/shared/errors.js';
 import {
-  GENERATION_ONLY_AUTHORITIES,
   hiddenPeakGuidance,
   noMarketGuidance,
   notAskedGuidance,
@@ -23,6 +22,7 @@ import {
 import { MARKET_TYPES } from '@/mcp-server/tools/shared/prices.js';
 import {
   chargingNotices,
+  eiaTotalNotices,
   foundFor,
   readByRegion,
   regionsIn,
@@ -32,6 +32,7 @@ import {
 import { formatRegionResults } from '@/mcp-server/tools/shared/render.js';
 import {
   dataEnrichment,
+  eiaTotalOutput,
   fuelMwOutput,
   itemsInput,
   type Outcome,
@@ -51,6 +52,7 @@ import {
   toStartTimes,
 } from '@/mcp-server/tools/shared/schemas.js';
 import { outcomeDetails, pageFields } from '@/mcp-server/tools/shared/series-results.js';
+import { GENERATION_ONLY_AUTHORITIES } from '@/services/eia/authorities.js';
 import { createCallScope, splitRows } from '@/services/grid/call-scope.js';
 import { dayBounds, localDate, localIso, utcIso } from '@/services/grid/clock.js';
 import { FUELS } from '@/services/grid/fuels.js';
@@ -166,6 +168,7 @@ const generationOutput = z
     mw: fuelMwOutput.optional(),
     shares: sharesOutput.optional(),
     total_mw: optionalNumber('Sum of every fuel, storage included, in MW.'),
+    eia_total_mw: eiaTotalOutput,
     imports_mw: optionalNumber(
       'Net imports the operator lists beside generation, in MW. Not in total_mw.',
     ),
@@ -229,7 +232,7 @@ const resultOutput = z
       'ambiguous',
       'not_found',
     ]).describe(
-      'ok when every block has what its source publishes, partial when some have or time ran out, and otherwise why there is nothing. Each block has its own outcome.',
+      'ok when every block has what is published for this region, partial when only some have or time ran out, and otherwise why there is nothing. Each block has its own outcome and guidance.',
     ),
     region: regionOutput.optional(),
     demand: demandOutput.optional(),
@@ -424,6 +427,7 @@ function toGeneration({ key }: RegionMatch, series: Series<GenerationRow>): Resu
       ),
     ),
     total_mw: roundMw(totalMw(row)),
+    ...(row.eiaTotalMw !== undefined && { eia_total_mw: roundMw(row.eiaTotalMw) }),
     ...(row.importsMw !== undefined && { imports_mw: roundMw(row.importsMw) }),
     as_of: utcIso(row.startMs),
     ...(source && { source }),
@@ -538,7 +542,11 @@ const REASON_ORDER = [
 ] as const satisfies readonly BlockOutcome[];
 
 function regionOutcome(outcomes: readonly BlockOutcome[]): Exclude<BlockOutcome, 'not_published'> {
-  if (outcomes.every((outcome) => outcome === 'ok' || outcome === 'not_published')) return 'ok';
+  // Nobody publishes a price where there is no market, as nobody publishes a status for most areas.
+  const published = outcomes.filter(
+    (outcome) => outcome !== 'not_published' && outcome !== 'no_market',
+  );
+  if (published.every((outcome) => outcome === 'ok')) return 'ok';
   if (outcomes.some((outcome) => outcome === 'ok' || outcome === 'partial')) return 'partial';
   return REASON_ORDER.find((reason) => outcomes.includes(reason)) ?? 'partial';
 }
@@ -649,11 +657,16 @@ export const getConditionsTool = tool('usgrid_get_conditions', {
       const { data, literals, message } = describeFailures(failed);
       throw ctx.fail('all_sources_unavailable', message, data, { literals });
     }
-    const notices = chargingNotices(
-      regions.flatMap((region) =>
-        [demand, days].map((found) => ({ region, series: foundFor(found, region.key).series })),
+    const notices = [
+      ...chargingNotices(
+        regions.flatMap((region) =>
+          [demand, days].map((found) => ({ region, series: foundFor(found, region.key).series })),
+        ),
       ),
-    );
+      ...eiaTotalNotices(
+        regions.map((region) => ({ region, series: foundFor(generation, region.key).series })),
+      ),
+    ];
     if (notices.length > 0) ctx.enrich.notice(notices.join(' '));
     return { results, ...(deferred.length > 0 && { deferred }) };
   },

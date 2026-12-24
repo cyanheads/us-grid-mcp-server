@@ -463,12 +463,16 @@ export const sourceOutput = z
     basis: z
       .enum(['market_result', 'telemetry', 'forecast', 'eia_adjusted', 'eia_as_reported'])
       .describe(
-        "Kind of number. market_result is the market's own price; telemetry is the operator's measurement; eia_adjusted has EIA's corrections and eia_as_reported does not. Numbers on different bases don't match exactly.",
+        "Kind of number. market_result is the market's own price; telemetry is the operator's measurement; forecast is a prediction; eia_adjusted has EIA's corrections and eia_as_reported does not. Numbers on different bases don't match exactly.",
       ),
     revision: z
       .enum(['preliminary', 'final', 'not_stated'])
       .describe('Whether the source calls these numbers final. Preliminary ones can change.'),
-    native_minutes: z.number().describe("Length of the source's own interval, in minutes."),
+    native_minutes: z
+      .number()
+      .describe(
+        "Length of the source's own interval, in minutes. For a forecast listed beside measured demand, it is the demand's, and the forecast itself can be hourly.",
+      ),
     start: z.string().describe('Start of the time it covers here, in UTC.'),
     end: z.string().describe('End of the time it covers here, in UTC, exclusive.'),
     segment: z
@@ -557,13 +561,38 @@ export function toSources(segments: readonly Segment<Interval>[]): z.infer<typeo
       ...(ref.oldestUrl !== ref.url && { oldest_url: ref.oldestUrl }),
       ...(ref.publishedAtMs !== undefined && { published_at: utcIso(ref.publishedAtMs) }),
       retrieved_at: utcIso(ref.retrievedAtMs),
-      basis: segment.basis,
+      basis: ref.basis ?? segment.basis,
       revision: segment.revision,
       native_minutes: segment.nativeLengthSec / 60,
       ...toWindow(segment.span),
       ...(segments.length > 1 && { segment: index }),
     })),
   );
+}
+
+/**
+ * The reports behind the segments of many locations. Segments with the same kind of number are listed
+ * as one, over the whole time that any location had it.
+ */
+export function reportsOf(segments: readonly Segment<Interval>[]): z.infer<typeof sourceOutput>[] {
+  const kinds = Map.groupBy(
+    segments.toSorted((a, b) => a.span.startMs - b.span.startMs),
+    ({ basis, nativeLengthSec, revision }) => `${basis} ${revision} ${nativeLengthSec}`,
+  );
+  return [...kinds.values()].flatMap((alike) => {
+    const [first] = alike;
+    if (!first) return [];
+    const reports = new Map<string, SourceRef>();
+    for (const ref of alike.flatMap(({ sources }) => sources)) {
+      const key = `${ref.url} ${ref.supplies ?? ''}`;
+      const { retrievedAtMs } = reports.get(key) ?? ref;
+      const readAtMs = Math.min(retrievedAtMs, ref.retrievedAtMs);
+      reports.set(key, { ...ref, retrievedAtMs: readAtMs });
+    }
+    const endMs = Math.max(...alike.map(({ span }) => span.endMs));
+    const span = { startMs: first.span.startMs, endMs };
+    return toSources([{ ...first, sources: [...reports.values()], span }]);
+  });
 }
 
 export const gapOutput = z
@@ -582,7 +611,7 @@ export const gapOutput = z
         'row_ceiling',
       ])
       .describe(
-        "Why it is missing. missing_upstream: the source's archive lacks it. upstream_unavailable: the source did not answer. key_rejected: the source refused this server's key. time_budget and row_ceiling: this call stopped here; guidance says how to go on.",
+        "Why it is missing. missing_upstream: the source's archive lacks it, or has only a 0 there that its other numbers don't bear out. upstream_unavailable: the source did not answer. key_rejected: the source refused this server's key. time_budget and row_ceiling: this call stopped here; guidance says how to go on.",
       ),
     available_from: z
       .string()
@@ -591,7 +620,9 @@ export const gapOutput = z
     available_through: z
       .string()
       .optional()
-      .describe('End of the data that is available without an EIA key, in UTC.'),
+      .describe(
+        'End of the data there is so far, in UTC. For demand and generation, that is without an EIA key.',
+      ),
     filled_by: z
       .literal('EIA')
       .optional()
@@ -640,6 +671,11 @@ export const fuelMwOutput = z
     unknown: optionalNumber('Generation whose fuel the source does not state, in MW.'),
   } satisfies Record<Fuel, z.ZodType>)
   .describe('Generation by fuel, in MW. A fuel the source does not report is absent.');
+
+/** Beside the fuels of any row or hour that `GenerationRow.eiaTotalMw` can be on. */
+export const eiaTotalOutput = optionalNumber(
+  "EIA's own total generation for the hour, in MW. Present only where the fuels add up to something else, by more than 100 MW and 10% of it. Absent where they agree, and where EIA's total wasn't there to compare.",
+);
 
 /* ── Places ─────────────────────────────────────────────────────────── */
 

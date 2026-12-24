@@ -5,12 +5,16 @@
  * @module tests/mcp-server/tools/definitions/find-price-spikes.tool
  */
 
+import { z } from '@cyanheads/mcp-ts-core';
 import { describe, expect, it } from 'vitest';
 import { findPriceSpikesTool } from '@/mcp-server/tools/definitions/find-price-spikes.tool.js';
+import { countiesIn, countyLabel } from '@/services/places/bundled-places.js';
 import { restoreClockAfterEach, utc } from '../../../helpers/clock.js';
-import { isoMinute } from '../../../helpers/market.js';
+import { siteWith as isoneSite } from '../../../helpers/isone.js';
+import { isoMinute, type Site } from '../../../helpers/market.js';
 import type { Spikes } from '../../../helpers/nyiso-days.js';
-import { toldError } from '../../../helpers/surfaces.js';
+import { answer as answerPjm, KEY as PJM_KEY, POSTED as PJM_POSTED } from '../../../helpers/pjm.js';
+import { shownText, toldError } from '../../../helpers/surfaces.js';
 import {
   checkedData,
   ERCOT_HOST,
@@ -28,24 +32,29 @@ const NOW = '2026-12-23T22:15Z';
 const WINDOW = { start: '2026-12-10', end: '2026-12-12' };
 
 interface Market {
-  events?: { peak: { interval_start: string; price: number } }[];
+  events?: { peak: { interval_start: string; minutes: number; price: number } }[];
   events_total?: number;
   gaps?: { reason: string }[];
   guidance?: string;
   market?: string;
   market_type?: string;
+  method?: { rule: string };
   official_url?: string;
   outcome: string;
   requested: { location?: { id: string }; text: string }[];
   scanned?: { end: string; locations: { id: string }[]; start: string };
+  sources?: { native_minutes: number; revision: string }[];
 }
 interface Found {
+  deferred?: string[];
   markets: Market[];
   next_offset?: number;
   notice?: string;
   shown?: number;
   truncated?: boolean;
 }
+
+const pjmSite: Site = (url, request) => answerPjm(url, request, { posted: PJM_POSTED });
 
 const foundIn = checkedData<Found>;
 const only = ({ markets }: Found): Market => {
@@ -165,12 +174,120 @@ describe('where to look', () => {
     expect(notice).toContain('prices are not ranked across markets');
   });
 
-  it('can be ten places and no more', async () => {
-    const { isError, text } = await openGrid(NOW, {}).run(findPriceSpikesTool, {
-      where: Array.from({ length: 11 }, (_, index) => `Place ${index}`),
+  it('is nowhere for a name whose hubs are all in a market without prices here, and the rest is read', async () => {
+    // A sub-region of PJM's, which needs a key. No other market's list of places loads.
+    const others = [HOSTS.caisoOasis, HOSTS.spp, ERCOT_HOST, 'www.iso-ne.com'];
+    const midwest = ['docs.misoenergy.org', 'public-api.misoenergy.org'];
+    const grid = openGrid(NOW, {
+      ...Object.fromEntries([...others, ...midwest].map((host) => [host, down])),
+      [HOSTS.nyiso]: nyisoSite(NOW),
     });
+    const { markets } = foundIn(
+      await grid.run(findPriceSpikesTool, {
+        where: ['Duke Energy Ohio and Kentucky', 'NYISO'],
+        ...WINDOW,
+        include_context: false,
+      }),
+    );
+    expect(markets).toMatchObject([
+      { requested: [{ text: 'Duke Energy Ohio and Kentucky' }], outcome: 'ambiguous' },
+      { market: 'NYISO', outcome: 'ok' },
+    ]);
+  });
+
+  it('is said to be all of a market when a text names a part of it', async () => {
+    const noticeFor = async (...where: string[]) =>
+      foundIn(await openNewYork().run(findPriceSpikesTool, { where, ...WINDOW })).notice;
+    expect(await noticeFor('Con Edison', 'Zone J')).toContain(
+      'where named "Con Edison" and N.Y.C., and a scan covers all of NYISO, so events can be anywhere in it.',
+    );
+    expect(await noticeFor('NYISO', 'New York', 'New York State')).not.toContain('where named');
+  });
+
+  it.each([
+    ['SWPP', { [HOSTS.spp]: down }, {}, 'SPP', 3],
+    ['Mid-Atlantic', { 'api.pjm.com': down }, { pjmApiKey: 'made-up-key-6f1d2c' }, 'PJM', 33],
+    ['ODEC', { 'api.pjm.com': down }, { pjmApiKey: 'made-up-key-6f1d2c' }, 'PJM', 33],
+    ['Silicon Valley Power', { [HOSTS.caisoOasis]: down }, {}, 'CAISO', 7],
+    ['Bryan Texas Utilities', { 'www.ercot.com': down }, {}, 'ERCOT', 13],
+  ])(
+    'is said to be all of the market for %s, which is only a part of it',
+    async (text, site, settings, market, count) => {
+      const grid = openGrid(NOW, { [HOSTS.nyiso]: nyisoSite(NOW), ...site }, settings);
+      const { markets, notice } = foundIn(
+        await grid.run(findPriceSpikesTool, {
+          where: [text, 'NYISO'],
+          ...WINDOW,
+          include_context: false,
+        }),
+      );
+      expect(markets[0]).toMatchObject({ market, outcome: 'upstream_unavailable' });
+      expect(markets[0]?.scanned?.locations).toHaveLength(count);
+      expect(notice).toContain(`where named "${text}", and a scan covers all of ${market}`);
+    },
+  );
+});
+
+describe('more places than one call reads', () => {
+  /** Counties without a market, so that nothing is read for them. */
+  const georgia = (count: number): string[] => countiesIn('GA').slice(0, count).map(countyLabel);
+
+  it('are read up to the tenth, and the rest come back as they were typed', async () => {
+    const grid = openGrid(NOW, { [HOSTS.nyiso]: nyisoSite(NOW) });
+    const surfaces = await grid.run(findPriceSpikesTool, {
+      where: [...georgia(9), 'NYISO', '  Zone  J ', 'houston'],
+      ...WINDOW,
+      include_context: false,
+    });
+    const { deferred, markets } = foundIn(surfaces);
+    expect(markets.map(({ market, requested }) => market ?? requested[0]?.text)).toEqual([
+      ...georgia(9),
+      'NYISO',
+    ]);
+    expect(deferred).toEqual(['  Zone  J ', 'houston']);
+    const [, shown = ''] = /\*\*deferred:\*\* (.*)/.exec(surfaces.text) ?? [];
+    expect(shownText(shown)).toBe('  Zone  J ; houston');
+  });
+
+  it('are one when they differ in case and spacing alone', async () => {
+    const texts = [
+      'Atlanta, GA',
+      ' atlanta,  ga',
+      ...Array.from({ length: 9 }, () => 'ATLANTA, GA '),
+    ];
+    const { markets, ...rest } = foundIn(
+      await openGrid(NOW, {}).run(findPriceSpikesTool, { where: texts }),
+    );
+    expect(markets.map(({ requested }) => requested)).toEqual([[{ text: 'Atlanta, GA' }]]);
+    expect(rest).not.toHaveProperty('deferred');
+  });
+
+  it('can be fifty, and not one more', async () => {
+    const grid = openGrid(NOW, {});
+    const { deferred, markets } = foundIn(
+      await grid.run(findPriceSpikesTool, { where: georgia(50) }),
+    );
+    expect(markets).toHaveLength(10);
+    expect(deferred).toEqual(georgia(50).slice(10));
+    const { isError, text } = await grid.run(findPriceSpikesTool, { where: georgia(51) });
     expect(isError).toBe(true);
-    expect(text).toContain('where: Too big');
+    expect(text).toContain('where: Too big: expected array to have <=50 items');
+    expect(grid.asked()).toEqual([]);
+  });
+
+  it('are told of in the schemas as usgrid_get_prices tells of them', () => {
+    const { where } = findPriceSpikesTool.input.shape;
+    expect(z.toJSONSchema(where, { io: 'input' })).toMatchObject({
+      minItems: 1,
+      maxItems: 50,
+      items: { type: 'string', maxLength: 200 },
+    });
+    expect(where.description).toMatch(
+      /One call reads the first 10 and returns the rest in deferred\.$/,
+    );
+    expect(findPriceSpikesTool.output.shape.deferred.description).toBe(
+      'Entries past the first 10, not read. Send them in another call.',
+    );
   });
 });
 
@@ -217,6 +334,34 @@ describe('the prices of a scan', () => {
     });
     expect(grid.asked()).toEqual([]);
   });
+
+  it.each([
+    ['PJM', 'hourly and 5-minute prices', { 'api.pjm.com': pjmSite }, ['WESTERN HUB', 'COMED'], 60],
+    ['ISO-NE', undefined, { 'www.iso-ne.com': isoneSite() }, ['.H.INTERNAL_HUB', '.Z.MAINE'], 60],
+  ])(
+    'are ranked by clock hour for %s only where they have two lengths',
+    async (market, mix, site, where, minutes) => {
+      const grid = openGrid('2026-12-24T17:02Z', site, { pjmApiKey: PJM_KEY });
+      const found = foundIn(
+        await grid.run(findPriceSpikesTool, { where, only_named: true, include_context: false }),
+      );
+      const { events, method, sources } = only(found);
+      expect(only(found)).toMatchObject({ market, outcome: 'ok' });
+      expect(events?.[0]?.peak.minutes).toBe(minutes);
+      if (mix) {
+        expect(method?.rule).toMatch(/^Averaged each location's prices to clock hours/);
+        expect(found.notice).toContain(`${market} has ${mix} in this window, so they were ranked`);
+        expect(new Set(sources?.map((one) => one.native_minutes))).toEqual(new Set([60, 5]));
+        // The last whole hour of the day so far, by the mean of its twelve prices.
+        expect(events?.[0]?.peak.interval_start).toBe('2026-12-24T16:00:00Z');
+        return;
+      }
+      // Final prices to the 21st, and preliminary ones after them.
+      expect(sources?.map((one) => one.revision)).toEqual(['final', 'preliminary']);
+      expect(method?.rule).toMatch(/^Took the highest price .* in each interval/);
+      expect(found.notice ?? '').not.toContain('prices in this window');
+    },
+  );
 
   it('are none for days to come, which is no calm window', async () => {
     const market = only(

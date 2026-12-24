@@ -6,6 +6,12 @@
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { ALL_SOURCES_UNAVAILABLE, INVALID_WINDOW } from '@/mcp-server/tools/shared/errors.js';
 import {
+  FLOW_SIGNS,
+  neighborFields,
+  seriesToPage,
+  toNeighborResult,
+} from '@/mcp-server/tools/shared/neighbors.js';
+import {
   allFailed,
   basisNotices,
   chargingNotices,
@@ -68,18 +74,20 @@ import {
   summarizeLoad,
 } from '@/services/grid/intervals.js';
 import { ownFeed, SPP_LOAD_DAYS } from '@/services/grid/planner.js';
+import { hourOf } from '@/services/grid/series.js';
 import type { LoadRow, Window } from '@/services/grid/types.js';
 import { regionText } from '@/services/places/bundled-places.js';
 import type { RegionMatch } from '@/services/places/types.js';
 
 /** Past this share of mean demand, a mean absolute error says the forecast isn't a benchmark. */
 const POOR_FORECAST_SHARE = 0.15;
-const HOUR_MS = 3_600_000;
 
 const rowOutput = z
   .object({
     ...rowFields,
-    demand_mw: optionalNumber('Demand, in MW. Absent for hours that have only a forecast.'),
+    demand_mw: optionalNumber(
+      'Demand, in MW. Absent for hours without a usable figure, such as those still to come.',
+    ),
     day_ahead_forecast_mw: optionalNumber('Demand forecast made the day before, in MW.'),
     latest_forecast_mw: optionalNumber("The operator's newest demand forecast, in MW."),
     error_mw: optionalNumber(
@@ -164,6 +172,7 @@ const resultOutput = z
     sources: z.array(sourceOutput).optional().describe('The reports behind the rows.'),
     gaps: z.array(gapOutput).optional().describe('Every stretch of the window without data.'),
     ...outcomeFields,
+    ...neighborFields,
   })
   .describe('One region.');
 
@@ -277,7 +286,7 @@ function forecastHoles({ match, series }: LoadRead): string[] {
   const hours = new Map<number, boolean>();
   for (const row of series.segments.flatMap(({ rows }) => rows)) {
     if (row.demandMw === undefined) continue;
-    const hour = Math.floor(row.startMs / HOUR_MS);
+    const hour = hourOf(row.startMs);
     hours.set(hour, hours.get(hour) || newestForecast(row) !== undefined);
   }
   const without = [...hours.values()].filter((hasForecast) => !hasForecast).length;
@@ -345,7 +354,7 @@ function dataNotices(reads: readonly LoadRead[]): string[] {
       : []),
     ...(reads.some(usesEiaForecast)
       ? [
-          `EIA's day-ahead forecast for SPP's regions runs several percent above demand most of the time, so an error against it says little. SPP's own forecast is used with source "auto", for up to ${SPP_LOAD_DAYS} days at a time, back to January 1 of last year.`,
+          `EIA's day-ahead forecast for SPP's regions is a poor benchmark: it tends to run well above demand. SPP's own forecast is used with source "auto", for up to ${SPP_LOAD_DAYS} days at a time, back to January 1 of last year.`,
         ]
       : []),
     ...charging,
@@ -362,7 +371,7 @@ function dataNotices(reads: readonly LoadRead[]): string[] {
 
 export const getLoadTool = tool('usgrid_get_load', {
   description:
-    'Get electricity demand, day-ahead and latest forecasts, forecast error, and net interchange for grid regions, past or ahead. Covers every balancing authority in the Lower 48 and sub-regions such as Chicago or New York City. Recent hours for areas without a public operator feed need an EIA key on the server; the result says how far the keyless data runs. Use source "eia" to compare regions on one basis.',
+    'Get electricity demand, day-ahead and latest forecasts, forecast error, and net interchange for grid regions, past or ahead. Covers every balancing authority in the Lower 48 that serves demand, and sub-regions such as Chicago or New York City. Recent hours for areas without a public operator feed need an EIA key on the server; the result says how far the keyless data runs. Set include_neighbors for the flows to and from each neighbor. Use source "eia" to compare regions on one basis.',
   annotations: { readOnlyHint: true, openWorldHint: true },
   enrichment: dataEnrichment,
   errors: [INVALID_WINDOW, ALL_SOURCES_UNAVAILABLE],
@@ -373,10 +382,18 @@ export const getLoadTool = tool('usgrid_get_load', {
     ),
     ...windowInputs('today through the last forecast hour'),
     interval: intervalInput,
+    include_neighbors: z
+      .boolean()
+      .default(false)
+      .describe(
+        "Also return each region's hourly imports from and exports to its neighbors, which EIA has for every whole balancing authority since 2015-07-01. They run to a day or two ago, so send start and end: today has none yet.",
+      ),
     source: sourceInput,
     limit: rowLimitInput,
     offset: rowOffsetInput,
-    stage: stageInput,
+    stage: stageInput.describe(
+      'Also store every row read, at the chosen interval, as one table for SQL. Flows to neighbors are not stored.',
+    ),
   }),
 
   output: z.object({
@@ -387,7 +404,7 @@ export const getLoadTool = tool('usgrid_get_load', {
   async handler(input, ctx) {
     checkWindow(input);
     const call = createCallScope(ctx);
-    const { planner } = getGridService();
+    const { eia, planner } = getGridService();
     const nowMs = Date.now();
     const { deferred, processed } = splitItems(input.regions);
     const { limit, notice: clamped } = clampLimit(input.limit, ROW_LIMIT_CAP);
@@ -400,7 +417,19 @@ export const getLoadTool = tool('usgrid_get_load', {
     const found = await readRegions(items, windowOf, (together, window) =>
       planner.load(together, window, input.source, scope),
     );
-    const failure = allFailed(found);
+    // After the demand, whose reads then have the call's time to themselves.
+    const flows = input.include_neighbors
+      ? await eia.flows(
+          regions
+            .filter(({ subRegion }) => subRegion === undefined)
+            .map((region) => ({ ...region, ...windowOf(region) })),
+          scope,
+        )
+      : undefined;
+    const hasFlows = [...(flows?.values() ?? [])].some(({ segments }) =>
+      segments.some(({ rows }) => rows.length > 0),
+    );
+    const failure = hasFlows ? undefined : allFailed(found);
     if (failure) {
       const { data, literals, message } = failure;
       throw ctx.fail('all_sources_unavailable', message, data, { literals });
@@ -412,11 +441,13 @@ export const getLoadTool = tool('usgrid_get_load', {
       const rows = atInterval(series, input.interval, hourlyLoad);
       const window = windowOf(match.region);
       const summary = summarizeLoad(series, window, nowMs);
-      return { ...item, page: pageOf(rows, paging), rows, summary, window };
+      const toPage = seriesToPage(rows, flows?.get(match.region.key));
+      const shown = pageOf(toPage, paging);
+      return { ...item, page: pageOf(rows, paging), rows, shown, summary, toPage, window };
     });
     const reads = readsIn(answers);
     const pages = pagesOf(
-      reads.map(({ page, series }) => ({ gaps: series.gaps, total: page.total })),
+      reads.map(({ shown, toPage }) => ({ gaps: toPage.gaps, total: shown.total })),
       paging,
     );
     const staged = input.stage
@@ -430,17 +461,18 @@ export const getLoadTool = tool('usgrid_get_load', {
     enrichPages(ctx, {
       cap: limit,
       pages,
-      shown: reads.reduce((sum, { page }) => sum + page.rows.length, 0),
+      shown: reads.reduce((sum, { shown }) => sum + shown.rows.length, 0),
       notices: [
         clamped,
         ...dataNotices(reads),
+        hasFlows ? FLOW_SIGNS : undefined,
         staged?.stored === false ? staged.notice : undefined,
       ],
     });
     return {
       results: answers.map((answer): Result => {
         if (answer.unresolved) return answer.unresolved;
-        const { match, page, requested, rows, series, summary, window } = answer;
+        const { match, page, requested, rows, series, shown, summary, window } = answer;
         const { key, timeZone } = match.region;
         return {
           requested,
@@ -454,6 +486,11 @@ export const getLoadTool = tool('usgrid_get_load', {
           gaps: toGaps(series.gaps),
           // Every gap from the planner names its source, so this one is never quoted.
           ...outcomeDetails({ asked: 'demand', id: key, series, source: 'EIA' }),
+          ...(flows &&
+            toNeighborResult(match.region, flows.get(key), {
+              loads: series.segments.flatMap((segment) => segment.rows),
+              page: shown.rows.map(({ row }) => row),
+            })),
         };
       }),
       ...(pages.nextOffset !== undefined && { next_offset: pages.nextOffset }),

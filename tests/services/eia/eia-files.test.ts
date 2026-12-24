@@ -1,14 +1,22 @@
 /**
  * @fileoverview EIA's half-year files read through the service, without a key: what a row becomes,
- * what is downloaded and when, and why hours are missing. Rows are EIA's own, cut from its
- * January–June 2019 and July–December 2026 files as they stood on 2026-12-23. Sums and single values
- * were taken from the uncut files with another CSV reader.
+ * what is downloaded and when, and why hours are missing. Rows are EIA's own, cut from its files as
+ * they stood on 2026-12-23 and 24. Sums and single values were taken from the uncut files with
+ * another CSV reader.
  * @module tests/services/eia/eia-files
  */
 
 import { logger } from '@cyanheads/mcp-ts-core/utils';
 import { describe, expect, it, vi } from 'vitest';
-import type { GenerationRow, LoadRow, Series, Window } from '@/services/grid/types.js';
+import { totalMw } from '@/services/grid/intervals.js';
+import type {
+  CallScope,
+  EiaService,
+  GenerationRow,
+  LoadRow,
+  Series,
+  Window,
+} from '@/services/grid/types.js';
 import { restoreClockAfterEach, utc } from '../../helpers/clock.js';
 import {
   type Eia,
@@ -19,7 +27,7 @@ import {
   openEia,
   regionRef,
 } from '../../helpers/eia.js';
-import { gapsOf, range, rowsOf } from '../../helpers/market.js';
+import { after, gapsOf, isoMinute, range, rowsOf } from '../../helpers/market.js';
 import { status } from '../../helpers/upstream.js';
 
 restoreClockAfterEach();
@@ -216,6 +224,223 @@ describe('values EIA replaced or left out', () => {
   });
 });
 
+/**
+ * A 0 that EIA has where nothing was filed, beside values of the same hour that say otherwise. Every
+ * row is one of EIA's.
+ */
+describe('a 0 that the hour does not bear out', () => {
+  const all = {
+    ...FILES,
+    BALANCE_2025_Jan_Jun: eiaFile(eiaFixture('eia-balance-2025-jan-jun.csv')),
+    BALANCE_2026_Jan_Jun: eiaFile(eiaFixture('eia-balance-2026-jan-jun.csv')),
+  };
+  /** The hour that starts at a time, and the time an hour later. */
+  const hourFrom = (start: string): Window => ({
+    kind: 'range',
+    startMs: utc(start),
+    endMs: utc(start) + 3_600_000,
+  });
+  const missing = (start: string): string[] => [
+    `missing_upstream ${start}..${isoMinute(utc(start) + 3_600_000)}`,
+  ];
+
+  it('is no generation: the hour is missing between two that were filed', async () => {
+    const window = range('2025-06-25T20:00Z', '2025-06-25T23:00Z');
+    const series = await generation(open(all), 'ISNE', window);
+    expect(rowsOf(series).map((row) => [isoMinute(row.startMs), totalMw(row)])).toEqual([
+      ['2025-06-25T20:00Z', 22_066],
+      ['2025-06-25T22:00Z', 22_892],
+    ]);
+    expect(gapsOf(series)).toEqual(missing('2025-06-25T21:00Z'));
+  });
+
+  it.each([
+    // Generation 3,972, interchange 0.
+    ['LGEE', '2026-08-12T13:00Z', 4_511, undefined],
+    // Generation 2,983.
+    ['NEVP', '2026-01-23T06:00Z', 3_836, -279],
+    // Generation 1,157: 100 MW from the interchange, and no less missing.
+    ['SEC', '2019-02-06T03:00Z', 123, 1_057],
+    // Every value 0.
+    ['NWMT', '2019-01-02T07:00Z', 1_310, undefined],
+  ])(
+    'is no demand for %s at %s, whose forecast stays',
+    async (key, start, forecast, interchange) => {
+      const series = await load(open(all), key, hourFrom(start));
+      expect(rowsOf(series)).toEqual([
+        {
+          startMs: utc(start),
+          lengthSec: 3600,
+          dayAheadForecastMw: forecast,
+          ...(interchange !== undefined && { netInterchangeMw: interchange }),
+        },
+      ]);
+      expect(gapsOf(series)).toEqual(missing(start));
+    },
+  );
+
+  it('is no generation either where demand and interchange are 0 beside a total of 0', async () => {
+    const series = await generation(open(all), 'NWMT', hourFrom('2019-01-02T07:00Z'));
+    expect(series.segments).toEqual([]);
+    expect(gapsOf(series)).toEqual(missing('2019-01-02T07:00Z'));
+  });
+
+  it('is no interchange, beside demand that was filed', async () => {
+    // Generation is 565 MW short of demand from 01:00, and 212 over it from 06:00.
+    const eia = open(all);
+    const [hour] = rowsOf(await load(eia, 'BPAT', hourFrom('2026-10-17T01:00Z')));
+    expect(hour).toEqual({
+      startMs: utc('2026-10-17T01:00Z'),
+      lengthSec: 3600,
+      demandMw: 7_002,
+      dayAheadForecastMw: 7_271,
+    });
+    const [later] = rowsOf(await load(eia, 'BPAT', hourFrom('2026-10-17T06:00Z')));
+    expect(later?.netInterchangeMw).toBe(212);
+  });
+
+  it('is no interchange where generation is blank, as before fuels had columns', async () => {
+    // EIA put the 0 in place of 50 that was filed for the hour from 08:00.
+    const eia = open({
+      BALANCE_2015_Jul_Dec: eiaFile(eiaFixture('eia-balance-2015-jul-dec.csv')),
+      BALANCE_2026_Jul_Dec: eiaFile(JUL_DEC_2026),
+    });
+    const window = range('2015-09-09T07:00Z', '2015-09-09T09:00Z');
+    expect(rowsOf(await load(eia, 'WAUW', window))).toEqual([
+      {
+        startMs: utc('2015-09-09T07:00Z'),
+        lengthSec: 3600,
+        demandMw: 36,
+        netInterchangeMw: -2,
+      },
+      { startMs: utc('2015-09-09T08:00Z'), lengthSec: 3600, demandMw: 38 },
+    ]);
+  });
+
+  it('ends no series: the files run to the last hour that was filed', async () => {
+    // PJM's last hour as if it was never filed: every fuel 0, and EIA's 0 in place of its demand. Its
+    // total and interchange stay.
+    const [header = '', ...rows] = JUL_DEC_2026.split('\n');
+    const names = header.split(',').map((name) => name.replaceAll('"', ''));
+    const isEmptied = (name: string) =>
+      name === 'Demand (MW) (Adjusted)' || / from .*\(Adjusted\)$/.test(name);
+    const unfiled = rows.map((row) =>
+      row.startsWith('PJM,12/21/2026,24,')
+        ? row
+            .split(',')
+            .map((cell, at) => (cell !== '' && isEmptied(names[at] ?? '') ? '0' : cell))
+            .join(',')
+        : row,
+    );
+    const eia = open({ BALANCE_2026_Jul_Dec: eiaFile([header, ...unfiled].join('\n')) });
+    const window = range('2026-12-22T03:00Z', '2026-12-22T08:00Z');
+    const demand = await load(eia, 'PJM', window);
+    expect(rowsOf(demand)).toEqual([
+      expect.objectContaining({ startMs: utc('2026-12-22T03:00Z'), demandMw: 99_884 }),
+      {
+        startMs: utc('2026-12-22T04:00Z'),
+        lengthSec: 3600,
+        dayAheadForecastMw: 93_610,
+        netInterchangeMw: 803,
+      },
+      expect.objectContaining({ dayAheadForecastMw: 90_766 }),
+      expect.objectContaining({ dayAheadForecastMw: 90_119 }),
+    ]);
+    expect(demand.gaps[0]).toMatchObject({ startMs: utc('2026-12-22T04:00Z') });
+    expect(demand.gaps.at(-1)).toMatchObject({
+      reason: 'needs_eia_key',
+      availableThroughMs: utc('2026-12-22T04:00Z'),
+    });
+    const mix = await generation(eia, 'PJM', window);
+    expect(rowsOf(mix).map(({ startMs }) => isoMinute(startMs))).toEqual(['2026-12-22T03:00Z']);
+    expect(mix.gaps.at(-1)).toMatchObject({ availableThroughMs: utc('2026-12-22T04:00Z') });
+  });
+});
+
+describe('a 0 that the hour bears out', () => {
+  const hour = (start: string): Window => ({
+    kind: 'range',
+    startMs: utc(start),
+    endMs: utc(start) + 3_600_000,
+  });
+
+  it('is demand where generation and interchange are as good as equal', async () => {
+    // 1,001 and 1,014. The -13 that was filed stays beside it.
+    const series = await load(open(), 'SPA', hour('2026-11-24T12:00Z'));
+    expect(rowsOf(series)).toEqual([
+      {
+        startMs: utc('2026-11-24T12:00Z'),
+        lengthSec: 3600,
+        demandMw: 0,
+        dayAheadForecastMw: 31,
+        netInterchangeMw: 1_014,
+        estimated: true,
+        reportedDemandMw: -13,
+      },
+    ]);
+    expect(series.gaps).toEqual([]);
+  });
+
+  it('is generation where the total is 0 and demand is met from elsewhere', async () => {
+    const series = await generation(open(), 'HST', hour('2026-11-24T05:00Z'));
+    expect(rowsOf(series)).toEqual([
+      { startMs: utc('2026-11-24T05:00Z'), lengthSec: 3600, mw: { natural_gas: 0 } },
+    ]);
+    expect(series.gaps).toEqual([]);
+  });
+
+  it('is generation where no total was filed, and nothing was sent out either', async () => {
+    // Southeastern Power's dams at night, 2018. It has no demand, and EIA left its totals blank.
+    const eia = open({
+      BALANCE_2018_Jul_Dec: eiaFile(eiaFixture('eia-balance-2018-jul-dec.csv')),
+    });
+    const night = range('2018-07-04T01:00Z', '2018-07-04T04:00Z');
+    const series = await generation(eia, 'SEPA', night);
+    expect(rowsOf(series).map(({ mw }) => mw)).toEqual([{ hydro: 75 }, { hydro: 0 }, { hydro: 0 }]);
+    expect(series.gaps).toEqual([]);
+
+    // SPP's fuels stood at 0 for two months, beside a demand of 38,645 MW.
+    const spp = await generation(eia, 'SWPP', hour('2018-08-16T15:00Z'));
+    expect(rowsOf(spp)).toEqual([]);
+  });
+
+  it('is demand of a part of an authority, whose file has nothing to hold it against', async () => {
+    const file = `"Balancing Authority","Data Date","Hour Number","Sub-Region","Demand (MW)","Local Time at End of Hour","UTC Time at End of Hour"
+PNM,11/24/2026,1,KAFB,0,11/24/2026 1:00:00 AM,11/24/2026 8:00:00 AM
+`;
+    const eia = open({ SUBREGION_2026_Jul_Dec: eiaFile(file) });
+    const series = await load(eia, 'PNM:KAFB', hour('2026-11-24T07:00Z'));
+    expect(rowsOf(series).map(({ demandMw }) => demandMw)).toEqual([0]);
+  });
+});
+
+describe('fuels that add up to something other than EIA’s total', () => {
+  it('stay as filed, with the total beside them', async () => {
+    const files = {
+      ...FILES,
+      BALANCE_2025_Jan_Jun: eiaFile(eiaFixture('eia-balance-2025-jan-jun.csv')),
+    };
+    const window = range('2025-02-21T21:00Z', '2025-02-21T23:00Z');
+    const rows = rowsOf(await generation(open(files), 'SOCO', window));
+    expect(rows.map((row) => [totalMw(row), row.eiaTotalMw])).toEqual([
+      [28_361, undefined],
+      // Gas was filed as 69,216.
+      [86_198, 28_360],
+    ]);
+    expect(rows[0]).not.toHaveProperty('eiaTotalMw');
+  });
+
+  it('may lack most of it, where fuels are blank', async () => {
+    const window = range('2026-11-01T04:00Z', '2026-11-01T06:00Z');
+    const rows = rowsOf(await generation(open(), 'FPL', window));
+    expect(rows.map((row) => [totalMw(row), row.eiaTotalMw])).toEqual([
+      [28, 16_156],
+      [13_875, undefined],
+    ]);
+    expect(rows[0]?.mw).not.toHaveProperty('natural_gas');
+  });
+});
+
 describe('an authority that has retired', () => {
   it('still has its history, and nothing after it', async () => {
     const eia = open();
@@ -310,6 +535,48 @@ describe('downloads', () => {
     expect(rowsOf(await load(eia, 'ISNE', SPRING))).toHaveLength(23);
     expect(eia.asked()).toEqual([]);
   });
+
+  it('never holds two versions of an older file side by side', async () => {
+    const eia = open();
+    expect(rowsOf(await load(eia, 'WACM', old))[0]?.demandMw).toBe(3_105);
+    // EIA writes the file again, with another demand for WACM, before the next authority is asked for.
+    const revised = JAN_JUN_2019.replaceAll(',3105,4917,', ',3111,4917,');
+    eia.sites = {
+      files: { ...FILES, BALANCE_2019_Jan_Jun: eiaFile(revised, 'Thu, 24 Dec 2026 15:43:54 GMT') },
+    };
+    await load(eia, 'ISNE', SPRING);
+    expect(rowsOf(await load(eia, 'WACM', old))[0]?.demandMw).toBe(3_111);
+    expect(eia.asked()).toEqual(['GET BALANCE_2019_Jan_Jun', 'GET BALANCE_2019_Jan_Jun']);
+  });
+
+  it('reads an older file once more for all who came while it was being read', async () => {
+    const whole = eiaFile(JAN_JUN_2019);
+    const eia = open({
+      ...FILES,
+      BALANCE_2019_Jan_Jun: async (url, request) =>
+        after(2_000, await whole(url, request), request),
+    });
+    const forecastOf = async (
+      service: EiaService,
+      call: CallScope,
+      [key, window]: readonly [string, Window],
+    ) => {
+      const found = await service.load([regionRef(key)], window, call);
+      return rowsOf(found.get(key) ?? { gaps: [], segments: [] })[0]?.dayAheadForecastMw;
+    };
+    const forecasts = await eia.call(async (service, call) => {
+      const first = forecastOf(service, call, ['WACM', old]);
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+      const others = [
+        ['ISNE', SPRING],
+        ['SEC', range('2019-02-06T02:00Z', '2019-02-06T03:00Z')],
+        ['NWMT', range('2019-01-02T07:00Z', '2019-01-02T08:00Z')],
+      ] as const;
+      return Promise.all([first, ...others.map((ask) => forecastOf(service, call, ask))]);
+    });
+    expect(forecasts).toEqual([3_289, 11_680, 141, 1_310]);
+    expect(eia.asked()).toEqual(['GET BALANCE_2019_Jan_Jun', 'GET BALANCE_2019_Jan_Jun']);
+  });
 });
 
 describe('a half-year that is not there', () => {
@@ -357,6 +624,29 @@ describe('a file that is not as it should be', () => {
     expect(gapsOf(await load(only(''), 'ISNE', SPRING))).toEqual(failed);
     const refused = open({ ...FILES, BALANCE_2019_Jan_Jun: status(403) });
     expect(gapsOf(await load(refused, 'ISNE', SPRING))).toEqual(failed);
+  });
+
+  it('fails when it breaks off in the rows of an authority nobody asked for', async () => {
+    // The rows of ISNE are whole, and those of WACM after them are cut inside a number.
+    const [header, ...rows] = JAN_JUN_2019.trimEnd().split('\n');
+    const of = (key: string) => rows.filter((row) => row.startsWith(`${key},`));
+    const whole = `${[header, ...of('ISNE'), ...of('WACM')].join('\n')}\n`;
+    const eia = only(whole.slice(0, -30));
+    const series = await load(eia, 'ISNE', SPRING);
+    expect(gapsOf(series)).toEqual(failed);
+    expect(series.segments).toEqual([]);
+    // Nothing of it was kept, so the file is read as soon as EIA has it whole.
+    eia.sites = { files: { ...FILES, BALANCE_2019_Jan_Jun: eiaFile(whole) } };
+    expect(rowsOf(await load(eia, 'ISNE', SPRING))).toHaveLength(23);
+  });
+
+  it('is not taken for a file without the authority when it breaks off before it', async () => {
+    const [header, ...rows] = JAN_JUN_2019.trimEnd().split('\n');
+    const before = rows.filter((row) => row.startsWith('ISNE,'));
+    const eia = only([header, ...before].join('\n').slice(0, -30));
+    expect(
+      gapsOf(await load(eia, 'WACM', range('2019-01-01T07:00Z', '2019-01-01T09:00Z'))),
+    ).toEqual(['upstream_unavailable 2019-01-01T07:00Z..2019-01-01T09:00Z']);
   });
 
   it('counts a fuel it does not know as unknown, and logs its name', async () => {

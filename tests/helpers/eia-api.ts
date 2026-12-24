@@ -6,6 +6,7 @@
  */
 
 import { HOUR_MS, utc } from './clock.js';
+import { fixtureBytes } from './fixtures.js';
 import type { Site } from './market.js';
 
 /** Rows as the API has them, `period` being the UTC hour that ends, such as `2026-12-22T06`. */
@@ -64,3 +65,22 @@ export const apiWith =
       apiVersion: '2.1.10',
     });
   };
+
+/** The table an address asks for, such as `region-data`. */
+export const tableOf = ({ pathname }: URL): string => pathname.split('/').at(-3) ?? '';
+
+/** The API with an answer of its own for each table. One that isn't here has no rows. */
+export const apiTables =
+  (tables: Readonly<Record<string, Site>>): Site =>
+  (url, request) =>
+    (tables[tableOf(url)] ?? apiWith([]))(url, request);
+
+/** The rows of every table in a saved reply, which has them as EIA's API sent them. */
+export function savedTables(name: string): Record<string, Site> {
+  const saved: Record<string, { response: { data: ApiRow[] } }> = JSON.parse(
+    new TextDecoder().decode(fixtureBytes(name)),
+  );
+  return Object.fromEntries(
+    Object.entries(saved).map(([table, { response }]) => [table, apiWith(response.data)]),
+  );
+}

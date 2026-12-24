@@ -6,6 +6,7 @@
  */
 
 import type { ServerConfig } from '@/config/server-config.js';
+import { GENERATION_ONLY_AUTHORITIES } from '@/services/eia/authorities.js';
 import { addDays, utcIso } from '@/services/grid/clock.js';
 import { missingGaps } from '@/services/grid/series.js';
 import type {
@@ -21,10 +22,10 @@ import { FIRST_PRICE_DATE as ERCOT_FIRST_PRICE_DATE } from '@/services/operators
 import type { RegionMatch } from '@/services/places/types.js';
 import { isStuck, nextStart, priceOutcome } from './schemas.js';
 
-/** What a series holds. Prices go by their market type. */
-export type Asked = MarketType | 'demand' | 'generation';
+/** What a series holds. Prices go by their market type, and flows are those between neighbors. */
+export type Asked = MarketType | 'demand' | 'flows' | 'generation';
 
-type GapsField = 'forecast_gaps' | 'gaps' | 'none';
+type GapsField = 'forecast_gaps' | 'gaps' | 'neighbor_gaps' | 'none';
 
 export interface SeriesQuestion {
   asked: Asked;
@@ -45,23 +46,13 @@ export interface SeriesQuestion {
   source: SourceId;
 }
 
-/** EIA authorities that report generation and never demand or a demand forecast. */
-export const GENERATION_ONLY_AUTHORITIES: ReadonlySet<string> = new Set([
-  'AVRN',
-  'DEAA',
-  'GRID',
-  'GWA',
-  'SEPA',
-  'SIKE',
-  'YAD',
-]);
-
 /**
- * First day in EIA's half-year files. Demand by authority starts three years before the rest. Some
- * areas have their first hour days or weeks later.
+ * First day in EIA's half-year files. Demand by authority and flows start three years before the
+ * rest. Some areas have their first hour days or weeks later.
  */
 export const EIA_HISTORY_START = {
   demand: '2015-07-01',
+  flows: '2015-07-01',
   generation: '2018-07-01',
   subRegionDemand: '2018-07-01',
 } as const;
@@ -89,6 +80,7 @@ function monthsBefore(date: string, months: number): string {
 /** Where a source's history begins, when that is known. A `before_history` gap ends with the window. */
 function historyStart({ asked, id, source }: SeriesQuestion): string | undefined {
   if (source === 'EIA') {
+    if (asked === 'flows') return EIA_HISTORY_START.flows;
     if (asked !== 'demand') return EIA_HISTORY_START.generation;
     return id.includes(':') ? EIA_HISTORY_START.subRegionDemand : EIA_HISTORY_START.demand;
   }
@@ -118,11 +110,16 @@ function availableFrom(gaps: readonly Gap[]): string | undefined {
   return times.length > 0 ? utcIso(Math.min(...times)) : undefined;
 }
 
+/** How far the data runs, when one of the gaps says. */
+const throughOf = (gaps: readonly Gap[]): number | undefined =>
+  gaps.find(({ availableThroughMs }) => availableThroughMs !== undefined)?.availableThroughMs;
+
 const keyText = (gaps: readonly Gap[], asked: Asked): string =>
-  needsEiaKeyGuidance(
-    asked === 'generation' ? 'generation' : 'demand',
-    gaps.find(({ availableThroughMs }) => availableThroughMs !== undefined)?.availableThroughMs,
-  );
+  needsEiaKeyGuidance(asked === 'generation' ? 'generation' : 'demand', throughOf(gaps));
+
+/** What the figures are of. Flows are told apart from the demand of the same region. */
+const subjectOf = ({ asked, id }: Pick<SeriesQuestion, 'asked' | 'id'>): string =>
+  asked === 'flows' ? `flows between ${id} and its neighbors` : id;
 
 /** What to say when a reason explains the whole window. */
 function wholeWindowText(
@@ -130,9 +127,14 @@ function wholeWindowText(
   gaps: readonly Gap[],
   question: SeriesQuestion,
 ): string {
-  const { asked, id, source } = question;
+  const { asked, source } = question;
+  const subject = subjectOf(question);
   switch (reason) {
     case 'not_published_yet': {
+      const throughMs = throughOf(gaps);
+      if (throughMs !== undefined) {
+        return `${source}'s ${subject} run through ${utcIso(throughMs)}. Ask for a window that ends by then.`;
+      }
       const expected = availableFrom(gaps);
       return expected
         ? `${source} has not published this window yet; it is expected around ${expected}. Call again then, or ask for an earlier window.`
@@ -146,7 +148,8 @@ function wholeWindowText(
       return `${isBeforeStart ? `${source} starts at ${start}` : `${source} has nothing this far back`}. Ask for a later window; ${HISTORY_POINTER}`;
     }
     default:
-      return `${source} has nothing for ${id} in this window. Try another window${isPriceType(asked) ? ', or check the id with usgrid_find_locations.' : `; ${HISTORY_POINTER}`}`;
+      // EIA's own 0 can stand where nothing was filed, so "nothing" would not be true of it.
+      return `${source} has ${source === 'EIA' ? 'no usable figures' : 'nothing'} for ${subject} in this window. Try another window${isPriceType(asked) ? ', or check the id with usgrid_find_locations.' : `; ${HISTORY_POINTER}`}`;
   }
 }
 
@@ -180,7 +183,10 @@ function partText(
     case 'before_history':
       return `${source} starts at ${utcIso(Math.max(...gaps.map(({ endMs }) => endMs)))}, so nothing earlier is here; ${HISTORY_POINTER}`;
     case 'missing_upstream':
-      return source === 'EIA' || isPriceType(asked)
+      if (source === 'EIA') {
+        return `EIA has no usable figures for ${subjectOf({ asked, id })} from ${spans}. Asking again will not add them.`;
+      }
+      return isPriceType(asked)
         ? `${source} has nothing for ${id} from ${spans}. Asking again will not add it.`
         : `${source} has nothing for ${id} from ${spans}. Asking again will not add it, but source "eia" may have the whole hour.`;
   }
@@ -263,7 +269,7 @@ export function nothingNowGuidance({ asked, id }: SeriesQuestion, source: Source
 
 /** `partial` for today's peak, when part of the day so far is missing. */
 export const hiddenPeakGuidance = (gaps: readonly Gap[], source: SourceId): string =>
-  `${source} has nothing from ${spansOf(gaps, 'none')}, so today's peak so far may have been higher.`;
+  `${source} has no usable demand from ${spansOf(gaps, 'none')}, so today's peak so far may have been higher.`;
 
 /** `needs_eia_key`: the window is past the end of EIA's files. A key adds little to the fuel mix. */
 export function needsEiaKeyGuidance(
@@ -306,6 +312,10 @@ export function noMarketGuidance(region: NamedRegion): string {
   return `${regionLabel(region)} has no locational market price. For its demand and fuel mix, call usgrid_get_load or usgrid_get_generation with regions ["${region.key}"].`;
 }
 
+/** `no_data` for the flows of a sub-region. `whole` is its authority's id. */
+export const wholeAuthorityFlowsGuidance = (whole: string): string =>
+  `EIA publishes flows for whole balancing authorities only. Ask for ${whole}.`;
+
 /** The operators that publish a wind and solar forecast without a key. */
 const FORECAST_MARKETS: ReadonlySet<OperatorId> = new Set(['CAISO', 'ERCOT', 'SPP']);
 
@@ -321,7 +331,11 @@ export function forecastNotPublishedGuidance(
   return `No public wind and solar forecast covers ${regionLabel(region)}. CAISO, ERCOT, and SPP publish one.`;
 }
 
-/** `no_data` for a point whose `marketTypes` lack `day_ahead`, such as many western load points. */
-export function realTimeOnlyGuidance(): string {
-  return 'This point has real-time prices only. Call again with market_type "real_time".';
-}
+/**
+ * `no_data` for a point whose `marketTypes` lack `day_ahead`, such as many western load points.
+ * `hasRealTime` is for a call that asked for both, whose real-time prices are a result of their own.
+ */
+export const realTimeOnlyGuidance = ({ hasRealTime }: { hasRealTime: boolean }): string =>
+  hasRealTime
+    ? 'This point has real-time prices only, and they are in its real_time result.'
+    : 'This point has real-time prices only. Call again with market_type "real_time".';

@@ -3,7 +3,6 @@
  * @module services/operators/nyiso
  */
 
-import { logger, withExtra } from '@cyanheads/mcp-ts-core/utils';
 import {
   addDays,
   dayBounds,
@@ -13,19 +12,17 @@ import {
   walkLabels,
   wallToUtc,
 } from '@/services/grid/clock.js';
-import { fuelForLabel } from '@/services/grid/fuels.js';
+import { fuelForLabel, warnOfFuels } from '@/services/grid/fuels.js';
 import {
   type Block,
   currentInterval,
   cut,
   endOf,
-  explainHoles,
   hourOf,
   hoursIn,
   newestOnly,
   readable,
   toBlockSeries,
-  toSegments,
   type Why,
 } from '@/services/grid/series.js';
 import type {
@@ -64,8 +61,9 @@ import type { Pacers } from '@/services/net/pacers.js';
 import { type CachePolicy, readCached, readUnits, UnitCache } from '@/services/net/unit-cache.js';
 import { openZip } from '@/services/net/zip.js';
 import { bundledPoints } from '@/services/places/bundled-places.js';
-import { notCovered, type OperatorBudgets } from './operator-deps.js';
-import { postedBeforeMs } from './price-days.js';
+import { explainLoadHoles } from './load-rows.js';
+import { noFeed, type OperatorBudgets } from './operator-deps.js';
+import { postedBeforeMs, readNewestPrices } from './price-days.js';
 import { sourceRef, usWallTime } from './reply.js';
 
 export interface NyisoDeps {
@@ -395,12 +393,7 @@ function parseFuelMix(text: Uint8Array, facts: FileFacts): Table {
     if (!fuel) unknown.add(name);
     values.add(fuel ?? 'unknown', row, valueIn('mw'));
   });
-  if (unknown.size > 0) {
-    logger.warning(
-      `${report}: a fuel isn't in the vocabulary.`,
-      withExtra(call.ctx, { fuels: [...unknown] }),
-    );
-  }
+  warnOfFuels(call, report, unknown);
   return new Table(endingAt(onDay(instants, facts), day), values);
 }
 
@@ -884,7 +877,9 @@ function loadBlocks(
   const [latest] = latestDates.flatMap((name) => forecast.files.get(name) ?? []);
   const [noForecast] = latestDates.flatMap((name) => forecast.failed.get(name) ?? []);
   const noDemand = demand.failed.get(date) ?? demand.failed.get(nextDate);
-  const forecastSources = latest ? [{ ...latest.source, supplies: 'forecast' }] : [];
+  const forecastSources: SourceRef[] = latest
+    ? [{ ...latest.source, basis: 'forecast', supplies: 'forecast' }]
+    : [];
   const dayAheadAt = forecastOf(dayAhead?.table, zone);
   const latestAt = forecastOf(latest?.table, zone);
   const withForecasts = (row: LoadRow): LoadRow => {
@@ -985,16 +980,10 @@ async function readLoad(
   }
   blocks.push({ ...rest, lengthSec });
 
-  // A forecast answers for time to come, and only demand for time gone by.
-  const settles = (row: LoadRow) => row.demandMw !== undefined || endOf(row) > nowMs;
   return toBlockSeries(
     blocks,
     window,
-    {
-      basis: 'telemetry',
-      explain: (gaps, rows, span, horizon) =>
-        explainHoles(gaps, rows.filter(settles), span, horizon),
-    },
+    { basis: 'telemetry', explain: explainLoadHoles(nowMs) },
     {
       historyMs,
       settledMs,
@@ -1057,23 +1046,11 @@ export function createNyiso(deps: NyisoDeps): OperatorModule {
     });
   };
 
-  const newestPrices = async (
-    points: readonly string[],
-    call: CallScope,
-  ): Promise<Map<string, Series<PriceRow>>> => {
-    const current = currentInterval(FIVE_MIN_MS);
-    const [result] = await readUnits(call, [readNewest], 1, (read) => read(call));
-    const newest = result?.ok ? result.value : undefined;
-    const why: Why = result && !result.ok ? result.failed : { reason: 'missing_upstream' };
-    return new Map(
-      points.map((point) => {
-        const rows = newest ? pricesOf(newest.table, point) : [];
-        const sources = newest ? [newest.source] : [];
-        const segments = toSegments(rows, 'market_result', FIVE_MIN_SEC, sources);
-        return [point, newestOnly({ segments, gaps: [{ ...current, ...why }] }, current)];
-      }),
-    );
-  };
+  const newestPrices = (points: readonly string[], call: CallScope) =>
+    readNewestPrices(call, points, currentInterval(FIVE_MIN_MS), async () => {
+      const { source, table } = await readNewest(call);
+      return { rowAt: (point) => pricesOf(table, point).at(-1), source };
+    });
 
   /** The newest message of a day. `undefined` when it has none yet. */
   const readEvents = (call: CallScope, date: string): Promise<OperatorStatus | undefined> => {
@@ -1146,7 +1123,7 @@ export function createNyiso(deps: NyisoDeps): OperatorModule {
     async generation(region, window, call) {
       const isLatest = window.kind === 'latest';
       const span = isLatest ? currentInterval(FIVE_MIN_MS) : cut(window, window);
-      if (!isSystem(region)) return notCovered(span);
+      if (!isSystem(region)) throw noFeed('NYISO', region);
       const read = (asked: Span) => readGeneration(files, asked, nyiso.atOnce, call);
       return isLatest ? await newestOf(read, span) : await read(span);
     },
@@ -1154,7 +1131,7 @@ export function createNyiso(deps: NyisoDeps): OperatorModule {
     async load(region, window, call) {
       const isLatest = window.kind === 'latest';
       const span = isLatest ? currentInterval(FIVE_MIN_MS) : cut(window, window);
-      if (!isSystem(region) && !isZone(region)) return notCovered(span);
+      if (!isSystem(region) && !isZone(region)) throw noFeed('NYISO', region);
       const zone = region.subRegion && LOAD_ZONES.get(region.subRegion)?.name;
       const read = (asked: Span) => readLoad(files, zone, asked, nyiso.atOnce, call);
       if (!isLatest) return await read(span);

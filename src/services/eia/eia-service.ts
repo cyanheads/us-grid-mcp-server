@@ -23,35 +23,50 @@ import type {
   Window,
 } from '@/services/grid/types.js';
 import type { Pacers } from '@/services/net/pacers.js';
-import { CacheBudget, readUnits, type UnitResult } from '@/services/net/unit-cache.js';
+import { CacheBudget } from '@/services/net/unit-cache.js';
 import type { EiaFileKind } from './columns.js';
 import { API_START_MS, type ApiRows, createEiaApi, type EiaApi } from './eia-api.js';
 import {
   createEiaFiles,
-  type EiaFile,
-  type EiaFiles,
-  type HalfYear,
-  HOUR_MS,
-  halfYearAt,
-  halfYearStart,
+  EIA_FILES,
   hourValue,
   isDemandEstimated,
   isFuelEstimated,
   type RegionHours,
 } from './eia-files.js';
+import {
+  beforeHistory,
+  DAY_MS,
+  EARLIEST_MIDNIGHT_MS,
+  explainHoles,
+  type FilesRead,
+  failedHours,
+  type HalfYear,
+  HOUR_MS,
+  halfYearAt,
+  halfYearStart,
+  readHalfYears,
+  whereTimeRanOut,
+} from './half-years.js';
+import { createFlowReader } from './interchange-files.js';
 
 const MB = 1_000_000;
-const DAY_MS = 24 * HOUR_MS;
 
 export interface EiaBudgets {
   /** The newest half-year file, every authority and sub-region. */
   readonly currentFile: CacheBudget;
+  /** Files of flows, apart from the others so that they never push out the current demand. */
+  readonly flowFiles: CacheBudget;
   /** Older files, only the authorities that were asked for. */
   readonly olderFiles: CacheBudget;
 }
 
 export function createEiaBudgets(): EiaBudgets {
-  return { currentFile: new CacheBudget(24 * MB), olderFiles: new CacheBudget(24 * MB) };
+  return {
+    currentFile: new CacheBudget(24 * MB),
+    flowFiles: new CacheBudget(8 * MB),
+    olderFiles: new CacheBudget(24 * MB),
+  };
 }
 
 export interface EiaDeps {
@@ -60,16 +75,6 @@ export interface EiaDeps {
   readonly budgets: EiaBudgets;
   readonly pacers: Pick<Pacers, 'eiaApi' | 'eiaFiles' | 'heavyParse'>;
 }
-
-/** A file's dates are local, so it begins and ends 4 to 8 hours after midnight in UTC. */
-const EARLIEST_MIDNIGHT_MS = 4 * HOUR_MS;
-const LATEST_MIDNIGHT_MS = 8 * HOUR_MS;
-
-/**
- * How far into a half-year the file before it is read too. Some sub-regions lag by weeks, so their
- * last hour can still be in the older file.
- */
-const SETTLING_MS = 30 * 24 * HOUR_MS;
 
 /** How far back the API is asked for its newest hour. */
 const LATEST_REACH_MS = 48 * HOUR_MS;
@@ -142,8 +147,15 @@ const GENERATION: DataKind<GenerationRow> = {
       const value = hourValue(region, fuel, hour);
       if (value !== undefined) mw[fuel] = value;
     }
+    const eiaTotalMw = hourValue(region, 'eiaTotal', hour);
     const estimatedFuels = FUELS.filter((fuel) => isFuelEstimated(region, fuel, hour));
-    return { startMs, lengthSec: 3600, mw, ...(estimatedFuels.length > 0 && { estimatedFuels }) };
+    return {
+      startMs,
+      lengthSec: 3600,
+      mw,
+      ...(eiaTotalMw !== undefined && { eiaTotalMw }),
+      ...(estimatedFuels.length > 0 && { estimatedFuels }),
+    };
   },
 };
 
@@ -161,36 +173,15 @@ function joinSpans(spans: readonly Span[]): Span[] {
   return joined;
 }
 
-/**
- * Gives each hole the reason that applies to it, or several where it crosses from one to another.
- * `reasons` may overlap: the last one that covers an hour wins.
- */
-function explainHoles(holes: readonly Span[], reasons: readonly Gap[]): Gap[] {
-  return holes.flatMap((hole) => {
-    const edges = reasons
-      .flatMap(({ startMs, endMs }) => [startMs, endMs])
-      .filter((ms) => ms > hole.startMs && ms < hole.endMs)
-      .sort((a, b) => a - b);
-    const gaps: Gap[] = [];
-    let startMs = hole.startMs;
-    let previous: Gap | undefined;
-    for (const endMs of [...edges, hole.endMs]) {
-      const reason = reasons.findLast((span) => span.startMs <= startMs && endMs <= span.endMs);
-      const last = gaps.at(-1);
-      if (last && reason === previous) last.endMs = endMs;
-      else if (reason && startMs < endMs) gaps.push({ ...reason, startMs, endMs });
-      previous = reason;
-      startMs = endMs;
-    }
-    return gaps;
-  });
-}
+/** Whether hours that failed are a region's: its own, or those of a page for every region. */
+const isFor = (hours: { key?: string }, key: string): boolean =>
+  hours.key === undefined || hours.key === key;
 
-/** Rows from one report. */
+/** Rows read together. */
 interface Batch<Row> {
   basis: Basis;
   rows: readonly Row[];
-  source: SourceRef;
+  sources: readonly SourceRef[];
 }
 
 /** Puts batches in time order, and joins neighbors on the same basis into one segment. */
@@ -204,11 +195,11 @@ function toSegments<Row extends Interval>(batches: readonly Batch<Row>[]): Segme
       return [{ ...batch, span: { startMs: first.startMs, endMs: last.startMs + HOUR_MS } }];
     })
     .sort((a, b) => a.span.startMs - b.span.startMs);
-  for (const { basis, rows, source, span } of inOrder) {
+  for (const { basis, rows, sources, span } of inOrder) {
     const last = segments.at(-1);
     if (last?.basis === basis) {
       last.rows = [...last.rows, ...rows];
-      last.sources = [...new Set([...last.sources, source])];
+      last.sources = [...new Set([...last.sources, ...sources])];
       last.span = { startMs: last.span.startMs, endMs: span.endMs };
     } else {
       segments.push({
@@ -216,83 +207,12 @@ function toSegments<Row extends Interval>(batches: readonly Batch<Row>[]): Segme
         nativeLengthSec: 3600,
         revision: 'not_stated',
         rows,
-        sources: [source],
+        sources,
         span,
       });
     }
   }
   return segments;
-}
-
-interface FilesRead {
-  /** The first half-year whose file still grows. Absent when the window ends before it. */
-  recentFrom?: HalfYear;
-  /** In time order. A half-year without a file yet has no entry. */
-  results: ReadonlyMap<HalfYear, UnitResult<EiaFile>>;
-}
-
-/** Reads the files that hold a span, and the newest ones when the span comes near them. */
-async function readFiles(
-  files: EiaFiles,
-  kind: EiaFileKind,
-  regions: readonly RegionRef[],
-  span: Span,
-  { firstHalf, nowMs }: { firstHalf: HalfYear; nowMs: number },
-  call: CallScope,
-): Promise<FilesRead> {
-  const newest = halfYearAt(nowMs - EARLIEST_MIDNIGHT_MS);
-  const recentFrom = nowMs < halfYearStart(newest) + SETTLING_MS ? newest - 1 : newest;
-  const isRecent = span.endMs > halfYearStart(recentFrom) + EARLIEST_MIDNIGHT_MS;
-
-  const halvesFrom = (firstWall: number, lastWall: number): HalfYear[] => {
-    const first = Math.max(firstHalf, halfYearAt(firstWall));
-    const last = Math.min(newest, halfYearAt(lastWall));
-    return Array.from({ length: Math.max(0, last - first + 1) }, (_, index) => first + index);
-  };
-  const lastMs = span.endMs - 1;
-  /** With an hour of the span in at least one time zone, and in all of them. */
-  const possible = halvesFrom(span.startMs - LATEST_MIDNIGHT_MS, lastMs - EARLIEST_MIDNIGHT_MS);
-  const certain = new Set(
-    halvesFrom(span.startMs - EARLIEST_MIDNIGHT_MS, lastMs - LATEST_MIDNIGHT_MS),
-  );
-  if (isRecent) for (let half = recentFrom; half <= newest; half++) certain.add(half);
-  const lastPossible = possible.at(-1);
-  if (certain.size === 0 && lastPossible !== undefined) certain.add(lastPossible);
-
-  const authorities = [...new Set(regions.map(({ authority }) => authority))];
-  const read = new Map<HalfYear, UnitResult<EiaFile | undefined>>();
-  const readAll = async (halves: readonly HalfYear[]) => {
-    const results = await readUnits(call, halves, files.atOnce, (half) =>
-      files.read({ authorities, half, isRecent: half >= recentFrom, kind }, call),
-    );
-    for (const [index, result] of results.entries()) read.set(halves[index] ?? newest, result);
-  };
-  await readAll([...certain].sort((a, b) => a - b));
-
-  // A window that begins or ends at a local midnight between two files needs both only in some time
-  // zones. Where a region begins and ends in the file already read shows which.
-  const reaches = (half: HalfYear, isReached: (region: RegionHours) => boolean) => {
-    const result = read.get(half);
-    return regions.every(({ key }) => {
-      const region = result?.ok ? result.value?.regions.get(key) : undefined;
-      return region !== undefined && isReached(region);
-    });
-  };
-  const isNeeded = (half: HalfYear) =>
-    certain.has(half + 1)
-      ? !reaches(half + 1, ({ startMs }) => startMs <= span.startMs)
-      : !reaches(half - 1, ({ endMs }) => endMs >= span.endMs);
-  await readAll(possible.filter((half) => !certain.has(half) && isNeeded(half)));
-
-  const results = new Map<HalfYear, UnitResult<EiaFile>>();
-  let stopped: UnitResult<EiaFile> | undefined;
-  for (const [half, result] of [...read].sort(([a], [b]) => a - b)) {
-    if (!stopped && !result.ok && result.failed.reason === 'time_budget') stopped = result;
-    if (stopped) results.set(half, stopped);
-    else if (!result.ok) results.set(half, result);
-    else if (result.value) results.set(half, { ok: true, value: result.value });
-  }
-  return { results, ...(isRecent && { recentFrom }) };
 }
 
 /** What the files gave for one region. */
@@ -320,36 +240,23 @@ function regionInFiles<Row extends Interval>(
   data: DataKind<Row>,
   basis: Basis,
   key: string,
-  { recentFrom, results }: FilesRead,
+  read: FilesRead<RegionHours>,
   span: Span,
 ): RegionFiles<Row> {
-  const regionIn = (half: HalfYear) => {
-    const result = results.get(half);
-    return result?.ok ? result.value.regions.get(key) : undefined;
-  };
-  const failed: Gap[] = [];
+  const { recentFrom = Number.POSITIVE_INFINITY, results } = read;
   let demandDaysEndWall = 0;
   let last: { measuredEndMs: number; utcOffsetMs: number } | undefined;
   for (const [half, result] of results) {
-    const isGrowing = recentFrom !== undefined && half >= recentFrom;
-    if (result.ok) {
-      if (!isGrowing) continue;
-      demandDaysEndWall = Math.max(demandDaysEndWall, result.value.demandDaysEndWall ?? 0);
-      const region = regionIn(half);
-      const measuredEndMs = region && data.measuredEndMs(region);
-      if (region && measuredEndMs !== undefined) {
-        last = { measuredEndMs, utcOffsetMs: region.utcOffsetMs };
-      }
-    } else {
-      const lastMidnightMs = halfYearStart(half + 1) + LATEST_MIDNIGHT_MS;
-      failed.push({
-        ...result.failed,
-        startMs: regionIn(half - 1)?.endMs ?? halfYearStart(half) + EARLIEST_MIDNIGHT_MS,
-        endMs:
-          isGrowing && !results.has(half + 1)
-            ? Number.POSITIVE_INFINITY
-            : Math.min(regionIn(half + 1)?.startMs ?? lastMidnightMs, lastMidnightMs),
-      });
+    // Files that still grow are kept whole, so they speak for every authority.
+    if (!result.ok || half < recentFrom) continue;
+    const { regions } = result.value;
+    for (const { demandDaysEndWall: wall = 0 } of regions.values()) {
+      demandDaysEndWall = Math.max(demandDaysEndWall, wall);
+    }
+    const region = regions.get(key);
+    const measuredEndMs = region && data.measuredEndMs(region);
+    if (region && measuredEndMs !== undefined) {
+      last = { measuredEndMs, utcOffsetMs: region.utcOffsetMs };
     }
   }
   const tail = last && {
@@ -362,8 +269,8 @@ function regionInFiles<Row extends Interval>(
 
   const batches: Batch<Row>[] = [];
   const forecasts: Batch<Row>[] = [];
-  for (const [half, result] of results) {
-    const region = regionIn(half);
+  for (const result of results.values()) {
+    const region = result.ok ? result.value.regions.get(key) : undefined;
     if (!result.ok || !region) continue;
     const { baseMs, source } = result.value;
     const measured: Row[] = [];
@@ -375,10 +282,10 @@ function regionInFiles<Row extends Interval>(
       if (!data.hasValues(row)) continue;
       (tail && startMs >= tail.startMs ? later : measured).push(row);
     }
-    batches.push({ basis, rows: measured, source });
-    forecasts.push({ basis, rows: later, source });
+    batches.push({ basis, rows: measured, sources: [source] });
+    forecasts.push({ basis, rows: later, sources: [source] });
   }
-  return { batches, failed, forecasts, ...(tail && { tail }) };
+  return { batches, failed: failedHours(read, key), forecasts, ...(tail && { tail }) };
 }
 
 export function createEiaService({ apiKey, budgets, pacers }: EiaDeps): EiaService {
@@ -397,15 +304,19 @@ export function createEiaService({ apiKey, budgets, pacers }: EiaDeps): EiaServi
     const reach = { startMs: endMs - LATEST_REACH_MS, endMs };
     const read = await data.readApi(withKey, regions, reach, call);
     if (read.isRefused) return;
-    const failed = read.failures.at(-1)?.failed;
     return new Map(
       regions.map(({ key }): [string, Series<Row>] => {
         const row = read.rows.get(key)?.findLast(data.isMeasured);
+        // Hours that failed can hide a newer one only after the newest that was read.
+        const failed = read.failures.findLast(
+          (hours) => isFor(hours, key) && (!row || hours.endMs > row.startMs),
+        )?.failed;
         if (failed || !row) {
           const gap: Gap = { ...reach, ...(failed ?? { reason: 'not_published_yet' }) };
           return [key, { segments: [], gaps: [gap] }];
         }
-        const batch: Batch<Row> = { basis: 'eia_as_reported', rows: [row], source: read.source };
+        const rows = [row];
+        const batch: Batch<Row> = { basis: 'eia_as_reported', rows, sources: read.sourcesOf(rows) };
         return [key, { segments: toSegments([batch]), gaps: [] }];
       }),
     );
@@ -426,9 +337,10 @@ export function createEiaService({ apiKey, budgets, pacers }: EiaDeps): EiaServi
     const startMs = Math.max(window.startMs, historyMs);
     const ceilingMs = hourOf(startMs) + call.rowsPerSeries * HOUR_MS;
     const span = { startMs, endMs: Math.min(window.endMs, ceilingMs) };
-    const read: FilesRead =
+    const asked = regions.map((region) => ({ ...region, ...span }));
+    const read: FilesRead<RegionHours> =
       span.startMs < span.endMs
-        ? await readFiles(files, fileKind, regions, span, { firstHalf, nowMs }, call)
+        ? await readHalfYears(files, EIA_FILES[fileKind], asked, { firstHalf, nowMs }, call)
         : { results: new Map() };
     // A sub-region file has one demand column, with nothing adjusted in it.
     const basis = fileKind === 'BALANCE' ? 'eia_adjusted' : 'eia_as_reported';
@@ -479,11 +391,11 @@ export function createEiaService({ apiKey, budgets, pacers }: EiaDeps): EiaServi
     return new Map(
       answers.map(({ inFiles, region: { key }, wanted }) => {
         const { batches, failed, forecasts, tail } = inFiles;
-        const added = fromApi.map(({ rows, source }): Batch<Row> => {
+        const added = fromApi.map(({ rows, sourcesOf }): Batch<Row> => {
           const isWanted = ({ startMs: ms }: Row) =>
             wanted.some((own) => own.startMs <= ms && ms < own.endMs);
           const own = (rows.get(key) ?? []).filter((row) => data.hasValues(row) && isWanted(row));
-          return { basis: 'eia_as_reported', rows: own, source };
+          return { basis: 'eia_as_reported', rows: own, sources: sourcesOf(own) };
         });
         const hasLaterRows = added.some(({ rows }) =>
           rows.some((row) => tail && row.startMs >= tail.startMs),
@@ -492,11 +404,7 @@ export function createEiaService({ apiKey, budgets, pacers }: EiaDeps): EiaServi
         const { startMs: windowStartMs, endMs } = window;
         const reasons: Gap[] = [
           { startMs: windowStartMs, endMs, reason: 'missing_upstream' },
-          {
-            startMs: windowStartMs,
-            endMs: firstHourMs(read.results.get(firstHalf), key) ?? historyMs,
-            reason: 'before_history',
-          },
+          beforeHistory(read, key, firstHalf, windowStartMs),
         ];
         if (tail) reasons.push({ startMs: tail.startMs, endMs, reason: 'not_published_yet' });
         if (tail && !isKeyWorking) {
@@ -511,14 +419,13 @@ export function createEiaService({ apiKey, budgets, pacers }: EiaDeps): EiaServi
         reasons.push(
           ...failed,
           ...fromApi.flatMap(({ failures }) =>
-            failures.map(({ failed: why, ...hours }) => ({ ...hours, ...why })),
+            failures
+              .filter((hours) => isFor(hours, key))
+              .map(({ endMs, failed: why, startMs }) => ({ startMs, endMs, ...why })),
           ),
           { startMs: ceilingMs, endMs, reason: 'row_ceiling' },
         );
-        // Reading stops for good at the first of these, whatever is known past it.
-        const [stop] = reasons
-          .filter(({ reason }) => reason === 'time_budget')
-          .sort((a, b) => a.startMs - b.startMs);
+        const stop = whereTimeRanOut(reasons);
         if (stop) reasons.push({ ...stop, endMs });
 
         const kept = [...batches, ...added, ...(hasLaterRows ? [] : forecasts)].map((batch) => ({
@@ -573,15 +480,6 @@ export function createEiaService({ apiKey, budgets, pacers }: EiaDeps): EiaServi
       };
       return new Map([...whole, ...regions.filter(isPart).map(({ key }) => [key, none] as const)]);
     },
+    flows: createFlowReader({ budget: budgets.flowFiles, pacers }),
   };
-}
-
-/**
- * Where a region begins in a source's first file. One that joined later than the file's first day is
- * missing until then, not older than the source.
- */
-function firstHourMs(result: UnitResult<EiaFile> | undefined, key: string): number | undefined {
-  if (!result?.ok) return;
-  const region = result.value.regions.get(key);
-  return region && Math.min(region.startMs, result.value.baseMs + LATEST_MIDNIGHT_MS);
 }

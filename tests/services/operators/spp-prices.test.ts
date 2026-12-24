@@ -246,6 +246,8 @@ describe('real-time prices from the last full day to now', () => {
         steps('2026-12-24T04:50Z', '2026-12-24T05:05Z', 5),
       );
       expect(gapsOf(of(place))).toEqual(['not_published_yet 2026-12-24T05:05Z..2026-12-24T06:00Z']);
+      // An interval's price is out by the time the interval ends.
+      expect(of(place).gaps[0]?.availableFromMs).toBe(utc('2026-12-24T05:10Z'));
     }
   });
 
@@ -336,6 +338,23 @@ describe('day-ahead prices', () => {
     const after = (await readPrices(market, 'day_ahead', window))();
     expect(rowsOf(after)).toEqual(truth('2026-12-24T04:00Z', '2026-12-25T06:00Z', HOUR));
     expect(gapsOf(after)).toEqual(['not_published_yet 2026-12-25T06:00Z..2026-12-26T06:00Z']);
+  });
+
+  it('are due at 13:30 Central on the day before, until that has passed', async () => {
+    const dueFor = async (at: string, start: string, end: string) => {
+      const market = openSpp(at, { [dayAheadFile('2026-12-24')]: undefined });
+      const series = (await readPrices(market, 'day_ahead', range(start, end)))();
+      return series.gaps.map(({ availableFromMs }) => availableFromMs);
+    };
+    const noon = '2026-12-23T18:00:00Z';
+    expect(await dueFor(noon, '2026-12-24T06:00Z', '2026-12-25T06:00Z')).toEqual([
+      utc('2026-12-23T19:30Z'),
+    ]);
+    expect(await dueFor(noon, '2026-12-25T06:00Z', '2026-12-26T06:00Z')).toEqual([
+      utc('2026-12-24T19:30Z'),
+    ]);
+    const late = '2026-12-23T19:31:00Z';
+    expect(await dueFor(late, '2026-12-24T06:00Z', '2026-12-25T06:00Z')).toEqual([undefined]);
   });
 
   it('calls a past day without a file missing', async () => {

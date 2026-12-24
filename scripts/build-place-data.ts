@@ -32,7 +32,7 @@ import { setTimeout } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { createMockContext } from '@cyanheads/mcp-ts-core/testing';
-import { parseUsTime } from '@/services/eia/eia-files.js';
+import { parseUsTime } from '@/services/eia/half-years.js';
 import { createCallScope } from '@/services/grid/call-scope.js';
 import { utcIso, wallAt } from '@/services/grid/clock.js';
 import type {

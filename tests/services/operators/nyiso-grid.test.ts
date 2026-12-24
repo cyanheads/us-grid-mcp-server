@@ -314,6 +314,10 @@ describe('forecasts', () => {
       new Set(series.segments[index]?.sources.map((source) => source.supplies));
     expect(supplies(0)).toEqual(new Set(['demand', 'forecast']));
     expect(supplies(1)).toEqual(new Set(['forecast']));
+    const bases = series.segments.flatMap(({ sources }) =>
+      sources.map(({ basis, supplies: given }) => `${given}: ${basis ?? 'as its segment'}`),
+    );
+    expect(new Set(bases)).toEqual(new Set(['demand: as its segment', 'forecast: forecast']));
   });
 
   it("come from today's file until tomorrow's is posted", async () => {
@@ -503,13 +507,14 @@ it('says when the first interval of a new day comes', async () => {
 
 describe('what NYISO covers', () => {
   const PJM = { authority: 'PJM', key: 'PJM' };
-  const nothing = ['missing_upstream 2026-12-19T05:00Z..2026-12-20T05:00Z'];
 
   it('is its own area and zones, and generation for the whole only', async () => {
     const market = openNyiso(NOON, {});
     const window = wholeDay('2026-12-19');
-    expect(gapsOf(await readLoad(market, window, PJM))).toEqual(nothing);
-    expect(gapsOf(await readGeneration(market, window, NEW_YORK_CITY))).toEqual(nothing);
+    await expect(readLoad(market, window, PJM)).rejects.toThrow('NYISO has no feed for PJM.');
+    await expect(readGeneration(market, window, NEW_YORK_CITY)).rejects.toThrow(
+      'NYISO has no feed for NYIS:ZONJ.',
+    );
     expect(askedFiles(market)).toEqual([]);
 
     const { coverage } = market.module;

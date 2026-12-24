@@ -9,8 +9,9 @@ import { describe, expect, it } from 'vitest';
 import { getConditionsTool } from '@/mcp-server/tools/definitions/get-conditions.tool.js';
 import { restoreClockAfterEach, utc } from '../../../helpers/clock.js';
 import { eiaFixture } from '../../../helpers/eia.js';
-import { apiWith, hourly } from '../../../helpers/eia-api.js';
+import { apiTables, apiWith, hourly } from '../../../helpers/eia-api.js';
 import { fixtureBytes } from '../../../helpers/fixtures.js';
+import type { Site } from '../../../helpers/market.js';
 import { type Answer, absent, stamp } from '../../../helpers/nyiso.js';
 import { type Surfaces, toldError } from '../../../helpers/surfaces.js';
 import {
@@ -23,7 +24,7 @@ import {
   oasisHost,
 } from '../../../helpers/tool-sites.js';
 import { down, status } from '../../../helpers/upstream.js';
-import { eiaHost, HOSTS, openGrid, outlookHost } from '../../../helpers/whole-grid.js';
+import { balanceFile, eiaHost, HOSTS, openGrid, outlookHost } from '../../../helpers/whole-grid.js';
 
 restoreClockAfterEach();
 
@@ -199,6 +200,8 @@ describe('a region with an operator’s feeds', () => {
       'HB_PAN',
       'HB_SOUTH',
       'HB_WEST',
+      'HB_HUBAVG',
+      'HB_BUSAVG',
     ]);
   });
 });
@@ -347,18 +350,30 @@ describe('a block that its source is late with', () => {
     expect(generation?.outcome).toBe('no_data');
   });
 
-  /** New York without the lines of today's demand that match. */
-  const withoutDemand = (left: RegExp) => {
+  /** New York without the lines of today's demand that match, and EIA's API when it is given. */
+  const withoutDemand = (left: RegExp, api?: ReturnType<typeof apiWith>) => {
     const site = nyisoSite(NOW, { others: eventsFile(NOW, CALM) });
-    return openGrid(NOW, {
-      ...sites(),
-      [HOSTS.nyiso]: async (url, request) => {
-        const reply = await site(url, request);
-        if (!url.pathname.endsWith('20261223pal.csv')) return reply;
-        const lines = (await reply.text()).split('\r\n');
-        return new Response(lines.filter((line) => !left.test(line)).join('\r\n'));
+    return openGrid(
+      NOW,
+      {
+        ...sites(),
+        [HOSTS.nyiso]: async (url, request) => {
+          const reply = await site(url, request);
+          if (!url.pathname.endsWith('20261223pal.csv')) return reply;
+          const lines = (await reply.text()).split('\r\n');
+          return new Response(lines.filter((line) => !left.test(line)).join('\r\n'));
+        },
+        ...(api && {
+          [HOSTS.eiaApi]: api,
+          [HOSTS.eiaFiles]: eiaHost({
+            BALANCE_2026_Jul_Dec: balanceFile([
+              { key: 'NYIS', start: '2026-12-01T05:00Z', end: '2026-12-22T05:00Z' },
+            ]),
+          }),
+        }),
       },
-    });
+      api && { eiaApiKey: 'SECRET0KEY' },
+    );
   };
 
   it('hides no peak when it is a few minutes long', async () => {
@@ -379,8 +394,50 @@ describe('a block that its source is late with', () => {
       outcome: 'partial',
       observed_peak_mw: 24_200,
       guidance: expect.stringMatching(
-        /^NYISO has nothing from 2026-12-23T19:55:00Z to 2026-12-23T20:\d\d:00Z, so today's peak so far may have been higher\.$/,
+        /^NYISO has no usable demand from 2026-12-23T19:55:00Z to 2026-12-23T20:\d\d:00Z, so today's peak so far may have been higher\.$/,
       ),
+    });
+  });
+
+  describe('and EIA fills in for', () => {
+    /** EIA has New York's demand up to the hour that ends then. */
+    const eiaTo = (last: string) =>
+      apiWith(
+        hourly('2026-12-22T00:00Z', '2026-12-23T22:00Z', (period) => {
+          const value =
+            period === '2026-12-23T19' ? '30000' : String(20_000 + Number(period.slice(-2)));
+          return period > last ? [] : [{ respondent: 'NYIS', type: 'D', value }];
+        }),
+      );
+    /** The two whole hours from 18:00 UTC are missing, with some minutes on either side. */
+    const HOURS = / 1[345]:\d\d:00/;
+
+    it('has the peak that EIA fills in, and is partial for the hour that neither has', async () => {
+      const { outcome, peak } = only(
+        await withoutDemand(HOURS, eiaTo('2026-12-23T19')).run(getConditionsTool, {
+          regions: ['New York'],
+        }),
+      );
+      expect(outcome).toBe('partial');
+      expect(peak).toMatchObject({
+        outcome: 'partial',
+        observed_peak_mw: 30_000,
+        observed_at: '2026-12-23T18:00:00Z',
+        guidance: expect.stringMatching(
+          /^NYISO has no usable demand from 2026-12-23T19:00:00Z to 2026-12-23T20:\d\d:00Z, so today's peak so far may have been higher\.$/,
+        ),
+      });
+    });
+
+    it('is whole once EIA has both hours', async () => {
+      const { outcome, peak } = only(
+        await withoutDemand(HOURS, eiaTo('2026-12-23T20')).run(getConditionsTool, {
+          regions: ['New York'],
+        }),
+      );
+      expect(outcome).toBe('ok');
+      expect(peak).toMatchObject({ outcome: 'ok', observed_peak_mw: 30_000 });
+      expect(peak).not.toHaveProperty('guidance');
     });
   });
 });
@@ -439,6 +496,87 @@ describe('a region without an operator’s feed', () => {
       observed_at: '2026-12-23T20:00:00Z',
     });
     expect(peak).not.toHaveProperty('guidance');
+  });
+
+  it('has EIA’s total beside a mix that is far from it, and says so', async () => {
+    const values = { D: 1_300, DF: 1_250, NG: 1_500, TI: 200 };
+    const hours = ['2026-12-21T00:00Z', '2026-12-23T07:00Z'] as const;
+    const grid = openGrid(
+      NOW,
+      {
+        ...sites(),
+        [HOSTS.eiaApi]: apiTables({
+          'fuel-type-data': apiWith(
+            hourly(...hours, () => [
+              { respondent: 'DUK', fueltype: 'WAT', 'type-name': 'Hydro', value: '900' },
+            ]),
+          ),
+          'region-data': apiWith(
+            hourly(...hours, () =>
+              Object.entries(values).map(([type, value]) => ({
+                respondent: 'DUK',
+                type,
+                value: String(value),
+              })),
+            ),
+          ),
+        }),
+      },
+      { eiaApiKey: 'TEST-KEY' },
+    );
+    const surfaces = await grid.run(getConditionsTool, { regions: ['DUK'] });
+    const result = only(surfaces);
+    expect(result.generation).toEqual({
+      outcome: 'ok',
+      mw: { hydro: 900 },
+      shares: { hydro: 1 },
+      total_mw: 900,
+      eia_total_mw: 1_500,
+      as_of: '2026-12-23T06:00:00Z',
+      source: 'EIA',
+    });
+    expect(surfaces.structured.notice).toContain('In the hour from EIA for DUK, the fuels add up');
+    expect(
+      result.sources?.filter(({ blocks }) => blocks.includes('generation')).map(({ url }) => url),
+    ).toEqual([
+      'https://api.eia.gov/v2/electricity/rto/fuel-type-data/data/',
+      'https://api.eia.gov/v2/electricity/rto/region-data/data/',
+    ]);
+  });
+
+  it('is whole without a price where there is no market', async () => {
+    const demand = apiWith(
+      hourly('2026-12-22T00:00Z', '2026-12-24T07:00Z', (period) => [
+        { respondent: 'SOCO', type: 'DF', value: '31000' },
+        ...(period <= '2026-12-23T21' ? [{ respondent: 'SOCO', type: 'D', value: '30000' }] : []),
+      ]),
+    );
+    const fuels = apiWith(
+      hourly('2026-12-22T00:00Z', '2026-12-23T21:00Z', () => [
+        { respondent: 'SOCO', fueltype: 'NUC', 'type-name': 'Nuclear', value: '8000' },
+      ]),
+    );
+    const files = eiaHost({
+      BALANCE_2026_Jul_Dec: balanceFile([
+        { key: 'SOCO', start: '2026-12-01T06:00Z', end: '2026-12-22T06:00Z' },
+      ]),
+    });
+    const api: Site = (url, request) =>
+      (url.pathname.includes('fuel-type') ? fuels : demand)(url, request);
+    const grid = openGrid(
+      NOW,
+      { [HOSTS.eiaFiles]: files, [HOSTS.eiaApi]: api },
+      { eiaApiKey: 'SECRET0KEY' },
+    );
+    const result = only(await grid.run(getConditionsTool, { regions: ['Atlanta'] }));
+    expect(result).toMatchObject({
+      outcome: 'ok',
+      demand: { outcome: 'ok', demand_mw: 30_000 },
+      peak: { outcome: 'ok' },
+      generation: { outcome: 'ok', mw: { nuclear: 8_000 } },
+      prices: [{ outcome: 'no_market' }],
+      status: { outcome: 'not_published' },
+    });
   });
 
   it('says that there is no market where there is none, and has the one point of a western utility', async () => {

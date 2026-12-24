@@ -476,15 +476,15 @@ describe('the list of locations', () => {
   });
 });
 
-it('has nothing for the parts of MISO', async () => {
+it('refuses the parts of MISO', async () => {
   // EIA has sub-regions for it, and MISO's API has only the whole.
   const market = openMiso(NOON);
   const region = { authority: 'MISO', key: 'MISO:0004', subRegion: '0004' };
   const window = range('2026-12-24T05:00Z', '2026-12-24T06:00Z');
   for (const read of [readLoad, readGeneration]) {
-    const series = await read(market, window, { region });
-    expect(series.segments).toEqual([]);
-    expect(gapsOf(series)).toEqual(['missing_upstream 2026-12-24T05:00Z..2026-12-24T06:00Z']);
+    await expect(read(market, window, { region })).rejects.toThrow(
+      'MISO has no feed for MISO:0004.',
+    );
   }
   expect(askedFor(market)).toEqual([]);
   expect(market.module.coverage('load', region, Date.now())).toBeUndefined();

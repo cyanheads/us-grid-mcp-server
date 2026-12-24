@@ -231,6 +231,7 @@ describe('When did Texas prices spike in November, and what was happening?', () 
         location_name: 'Rayburn Electric Cooperative load zone',
         interval_start: '2026-11-12T04:00:00Z',
         interval_start_local: '2026-11-11T22:00:00-06:00',
+        minutes: 15,
         price: 972.43,
       });
       const prices = listIn(first, 'prices_at_peak');
@@ -485,10 +486,11 @@ describe('Seattle’s wholesale price?', () => {
       location: { id: 'ELAP_SCL-APND', type: 'western_load_point', matched_on: 'city' },
       rows: [{ price: 37.26975, energy: 32.68934, congestion: 4.56734, loss: 0.01308, ghg: 0 }],
     });
+    // Both were asked for, so there is nothing to call again for.
     expect(dayAhead).toMatchObject({
       outcome: 'no_data',
       market_type: 'day_ahead',
-      guidance: 'This point has real-time prices only. Call again with market_type "real_time".',
+      guidance: 'This point has real-time prices only, and they are in its real_time result.',
     });
   });
 });

@@ -13,6 +13,7 @@ import {
 import {
   allFailed,
   basisNotices,
+  eiaTotalNotices,
   type RegionRead,
   readRegions,
   readsIn,
@@ -25,12 +26,14 @@ import {
   checkWindow,
   clampLimit,
   dataEnrichment,
+  eiaTotalOutput,
   fuelMwOutput,
   gapOutput,
   intervalInput,
   isStuck,
   itemsInput,
   nextStart,
+  optionalNumber,
   outcomeFields,
   outcomeOutput,
   ROW_LIMIT_CAP,
@@ -118,6 +121,7 @@ const rowOutput = z
     total_mw: z
       .number()
       .describe('Sum of every fuel the source reports, storage included, whatever fuels asks for.'),
+    eia_total_mw: eiaTotalOutput,
     estimated_fuels: z
       .array(fuelName)
       .optional()
@@ -139,12 +143,19 @@ const forecastRowOutput = z
 const summaryOutput = z
   .object({
     average_total_mw: z.number().describe('Average generation of all fuels, in MW.'),
+    average_imports_mw: optionalNumber(
+      'Average net imports the operator lists beside generation, in MW. Not in average_total_mw or the shares. Absent unless every interval lists them.',
+    ),
     fuels: z
       .array(
         z
           .object({
             fuel: fuelName.describe('The fuel.'),
-            average_mw: z.number().describe('Its average, in MW.'),
+            average_mw: z
+              .number()
+              .describe(
+                'Its average over all of minutes_covered, in MW. Time in which the source lists none of it counts as zero, so the fuels add up to average_total_mw.',
+              ),
             share: z
               .number()
               .optional()
@@ -272,6 +283,10 @@ function forecastGuidance(
 
 /* ── Results ────────────────────────────────────────────────────────── */
 
+/** For a window after now whose forecast was read: calling again later isn't what's left to do. */
+const AHEAD_GUIDANCE =
+  'This window is still to come, so nothing in it has been generated yet. forecast_rows has the wind and solar forecast for it.';
+
 type Wanted = (fuel: Fuel) => boolean;
 
 /** The window as applied. For the latest interval, it is that interval, or the one that is missing. */
@@ -279,11 +294,12 @@ const appliedSpan = ({ series, window }: RegionRead<GenerationRow>): Span | unde
   window.kind === 'range' ? window : (series.segments[0]?.span ?? series.gaps[0]);
 
 function toSummary(
-  { averageTotalMw, fuels, minutesCovered, minutesExpected }: GenerationSummary,
+  { averageImportsMw, averageTotalMw, fuels, minutesCovered, minutesExpected }: GenerationSummary,
   isWanted: Wanted,
 ): z.infer<typeof summaryOutput> {
   return {
     average_total_mw: roundMw(averageTotalMw),
+    ...(averageImportsMw !== undefined && { average_imports_mw: roundMw(averageImportsMw) }),
     fuels: fuels
       .filter(({ fuel }) => isWanted(fuel))
       .map(({ averageMw, fuel, share }) => ({
@@ -313,6 +329,7 @@ function toRow(
     mw,
     ...(row.importsMw !== undefined && { imports_mw: roundMw(row.importsMw) }),
     total_mw: roundMw(totalMw(row)),
+    ...(row.eiaTotalMw !== undefined && { eia_total_mw: roundMw(row.eiaTotalMw) }),
     ...(estimated.length > 0 && { estimated_fuels: estimated }),
   };
 }
@@ -340,6 +357,26 @@ function toFuelLabels(series: Series<GenerationRow>, isWanted: Wanted): Result['
 
 /* ── Notices ────────────────────────────────────────────────────────── */
 
+const EITHER = new Intl.ListFormat('en', { type: 'disjunction' });
+
+/** The fuels that one of a region's sources lists and another doesn't. */
+function partlyListed(
+  { match, series }: RegionRead<GenerationRow>,
+  fuels: readonly Fuel[],
+): string[] {
+  const all = fuelsIn(series);
+  const bySource = Map.groupBy(series.segments, ({ sources }) => sources[0]?.source);
+  return Array.from(bySource).flatMap(([source, segments]) => {
+    const own = fuelsIn({ gaps: [], segments });
+    const missing = FUELS.filter(
+      (fuel) => all.has(fuel) && !own.has(fuel) && (fuels.length === 0 || fuels.includes(fuel)),
+    );
+    if (missing.length === 0) return [];
+    const theirs = missing.length > 1 ? 'their averages and shares' : 'its average and share';
+    return `${source} lists no ${EITHER.format(missing)} for ${regionText(match.region)} here, so ${theirs} over the window run low.`;
+  });
+}
+
 /** What to know about the numbers before using them. */
 function dataNotices(
   reads: readonly RegionRead<GenerationRow>[],
@@ -363,6 +400,8 @@ function dataNotices(
   });
   return [
     ...basisNotices(reads.map(({ series }) => series)),
+    ...eiaTotalNotices(reads.map(({ match, series }) => ({ region: match.region, series }))),
+    ...new Set(reads.flatMap((read) => partlyListed(read, fuels))),
     ...(fromEia.some(({ region }) => region.key === 'CISO')
       ? [
           "In EIA's data for CISO, other appears to include batteries: battery is empty, and other runs strongly negative around midday.",
@@ -409,7 +448,7 @@ export const getGenerationTool = tool('usgrid_get_generation', {
       .boolean()
       .default(false)
       .describe(
-        'Also return wind and solar forecasts, which CAISO, ERCOT, and SPP publish. With start and no end, the window then runs through tomorrow.',
+        'Also return wind and solar forecasts, which CAISO, ERCOT, and SPP publish. Send start for the hours ahead: without it, only the hour in progress has a forecast. With start and no end, the window then runs through tomorrow.',
       ),
     source: sourceInput,
     limit: rowLimitInput,
@@ -525,13 +564,16 @@ export const getGenerationTool = tool('usgrid_get_generation', {
         );
         const [stop] = stops.filter((time) => time !== undefined).sort();
         const wait = retryAfter([...series.gaps, ...(forecast?.gaps ?? [])]);
+        const outcome = seriesOutcome(series);
+        const isForecastAlone =
+          outcome === 'no_data' && span && span.startMs >= nowMs && forecastPage?.total;
         const guidance = [
-          details.guidance,
+          isForecastAlone ? AHEAD_GUIDANCE : details.guidance,
           input.include_forecast ? forecastGuidance(region, forecast) : undefined,
         ].filter((text) => text !== undefined);
         return {
           requested,
-          outcome: seriesOutcome(series),
+          outcome,
           region: toRegion(match),
           ...(span && { window: toWindow(span) }),
           ...(summary && { summary: toSummary(summary, isWanted) }),

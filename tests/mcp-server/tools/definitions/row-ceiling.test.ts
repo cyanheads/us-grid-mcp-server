@@ -37,6 +37,7 @@ interface Row {
   price?: number;
 }
 interface Result {
+  days?: Record<string, unknown>[];
   gaps: { end: string; reason: string; start: string }[];
   guidance?: string;
   market_type?: string;
@@ -168,6 +169,48 @@ describe('prices past the ceiling', HEAVY, () => {
     );
     expect(rest.rows[0]).toMatchObject({ interval_start: '2026-12-09T08:00:00Z', minutes: 30 });
     expect(minutesByHour([stopped, rest])).toEqual(wholeHours(START, END));
+  });
+
+  it('cut a day in two, and each call sums up the part it read', async () => {
+    const grid = open();
+    const daily = { ...NATIVE, include_days: true, limit: 1 };
+    const stopped = await grid.run(getPricesTool, daily);
+    expectSame(stopped);
+    expect(stopped.structured.notice).toContain('is only part of that day.');
+    const [realTime, dayAhead] = stopped.structured.results as Result[];
+    expect(realTime?.next_start).toBe(STOP);
+    expect(realTime?.days).toHaveLength(24);
+    // Real time is at 40 in Zone A, and day ahead goes up by 0.60 an hour from 4,927.80. By 03:30
+    // the mean of day ahead is 4,928.57143, and after it 4,935.74634.
+    expect(realTime?.days?.slice(-2)).toMatchObject([
+      { date: '2026-12-08', minutes_covered: 1440, minutes_in_day: 1440, spread_minutes: 1440 },
+      {
+        date: '2026-12-09',
+        minutes_covered: 210,
+        minutes_in_day: 1440,
+        mean_spread: -4888.57143,
+        spread_minutes: 210,
+      },
+    ]);
+    // Day ahead was read to the end.
+    expect(dayAhead?.days).toHaveLength(25);
+    expect(dayAhead?.days?.at(-2)).toMatchObject({ date: '2026-12-09', minutes_covered: 1440 });
+
+    const [rest] = await ask(grid, getPricesTool, {
+      ...daily,
+      locations: ['Zone A'],
+      start: realTime?.next_start,
+    });
+    expect(rest?.days).toMatchObject([
+      {
+        date: '2026-12-09',
+        minutes_covered: 1230,
+        minutes_in_day: 1440,
+        mean_spread: -4895.74634,
+        spread_minutes: 1230,
+      },
+      { date: '2026-12-10', minutes_covered: 1440, minutes_in_day: 1440 },
+    ]);
   });
 });
 

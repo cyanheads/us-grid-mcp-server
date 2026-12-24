@@ -32,7 +32,7 @@ class TimeMean {
   }
 }
 
-/** The part of a row that falls in one hour. */
+/** A row, and how much of its time counts: what falls in one hour, or in a window. */
 interface Part<Row> {
   row: Row;
   seconds: number;
@@ -104,6 +104,10 @@ export function hourlyPrices(rows: readonly PriceRow[]): PriceRow[] {
     ...meansOf(parts, PRICE_COMPONENTS),
   }));
 }
+
+/** Hourly means of the clock hours that have all of their prices, which one under way has not. */
+export const wholeHourPrices = (rows: readonly PriceRow[]): PriceRow[] =>
+  hourlyPrices(rows).filter(({ lengthSec }) => lengthSec === HOUR_SEC);
 
 /**
  * Hourly means. In an hour with any demand, every field is averaged over the intervals that have it,
@@ -192,24 +196,20 @@ export interface Coverage {
   minutesExpected: number;
 }
 
-function coverageOf(rows: readonly Interval[], window: Span): Coverage {
-  let coveredMs = 0;
-  for (const row of rows) {
-    const fromMs = Math.max(row.startMs, window.startMs);
-    coveredMs += Math.max(0, Math.min(endOf(row), window.endMs) - fromMs);
-  }
-  return {
-    minutesCovered: coveredMs / MINUTE_MS,
-    minutesExpected: (window.endMs - window.startMs) / MINUTE_MS,
-  };
-}
+const coverageOf = (parts: readonly Part<unknown>[], window: Span): Coverage => ({
+  minutesCovered: secondsIn(parts) / 60,
+  minutesExpected: (window.endMs - window.startMs) / MINUTE_MS,
+});
 
-function wholeRows<Row extends Interval>(rows: readonly Row[]): Part<Row>[] {
-  return rows.map((row) => ({ row, seconds: row.lengthSec }));
-}
-
-function rowsOf<Row extends Interval>(series: Series<Row>): Row[] {
-  return series.segments.flatMap((segment) => segment.rows);
+/** Every row of a series with its time in the window, since an interval can reach past either end. */
+function partsIn<Row extends Interval>({ segments }: Series<Row>, window: Span): Part<Row>[] {
+  return segments.flatMap(({ rows }) =>
+    rows.flatMap((row) => {
+      const fromMs = Math.max(row.startMs, window.startMs);
+      const seconds = (Math.min(endOf(row), window.endMs) - fromMs) / SECOND_MS;
+      return seconds > 0 ? [{ row, seconds }] : [];
+    }),
+  );
 }
 
 export interface PriceSummary extends Coverage {
@@ -228,26 +228,20 @@ export interface PriceSummary extends Coverage {
 
 /** Summarizes native rows, so no spike is averaged away. `undefined` when there are none. */
 export function summarizePrices(series: Series<PriceRow>, window: Span): PriceSummary | undefined {
-  const rows = rowsOf(series);
-  const [first] = rows;
+  const parts = partsIn(series, window);
+  const [first] = parts;
   if (!first) return;
-  let max = first;
-  let min = first;
-  let negativeIntervals = 0;
-  let negativeSec = 0;
-  for (const row of rows) {
+  let max = first.row;
+  let min = first.row;
+  for (const { row } of parts) {
     if (row.price > max.price) max = row;
     if (row.price < min.price) min = row;
-    if (row.price < 0) {
-      negativeIntervals++;
-      negativeSec += row.lengthSec;
-    }
   }
-  const parts = wholeRows(rows);
+  const negative = parts.filter(({ row }) => row.price < 0);
   const means = meansOf(parts, PRICE_COMPONENTS);
   return {
-    intervals: rows.length,
-    ...coverageOf(rows, window),
+    intervals: parts.length,
+    ...coverageOf(parts, window),
     mean: meanPrice(parts),
     ...(means.energy !== undefined && { meanEnergy: means.energy }),
     ...(means.congestion !== undefined && { meanCongestion: means.congestion }),
@@ -255,8 +249,8 @@ export function summarizePrices(series: Series<PriceRow>, window: Span): PriceSu
     ...(means.ghg !== undefined && { meanGhg: means.ghg }),
     min,
     max,
-    negativeIntervals,
-    negativeMinutes: negativeSec / 60,
+    negativeIntervals: negative.length,
+    negativeMinutes: secondsIn(negative) / 60,
   };
 }
 
@@ -326,34 +320,35 @@ export function summarizeLoad(
   window: Span,
   nowMs: number,
 ): LoadSummary | undefined {
-  const rows = rowsOf(series);
-  if (rows.length === 0) return;
+  const parts = partsIn(series, window);
+  if (parts.length === 0) return;
   const demand = new TimeMean();
   const error = new TimeMean();
   const absoluteError = new TimeMean();
   const bases = new Set<ForecastError['basis']>();
-  const covered: LoadRow[] = [];
+  const covered: Part<LoadRow>[] = [];
   let errorRows = 0;
   let estimatedRows = 0;
   let forecastPeak: ForecastPeak | undefined;
   let peak: LoadPeak | undefined;
-  for (const row of rows) {
-    const { demandMw, estimated, lengthSec } = row;
+  for (const part of parts) {
+    const { row, seconds } = part;
+    const { demandMw, estimated } = row;
     const forecast = newestForecast(row);
-    if (demandMw !== undefined || (forecast && endOf(row) > nowMs)) covered.push(row);
+    if (demandMw !== undefined || (forecast && endOf(row) > nowMs)) covered.push(part);
     if (forecast && forecast.mw > (forecastPeak?.mw ?? Number.NEGATIVE_INFINITY)) {
       forecastPeak = forecast;
     }
     if (estimated) estimatedRows++;
     if (demandMw === undefined) continue;
-    demand.add(demandMw, lengthSec);
+    demand.add(demandMw, seconds);
     if (demandMw > (peak?.mw ?? Number.NEGATIVE_INFINITY)) peak = toPeak(row, demandMw);
     const miss = forecastError(row);
     if (!miss) continue;
     errorRows++;
     bases.add(miss.basis);
-    error.add(miss.errorMw, lengthSec);
-    absoluteError.add(Math.abs(miss.errorMw), lengthSec);
+    error.add(miss.errorMw, seconds);
+    absoluteError.add(Math.abs(miss.errorMw), seconds);
   }
   const [basis] = bases;
   return {
@@ -377,25 +372,42 @@ export interface FuelAverage {
 }
 
 export interface GenerationSummary extends Coverage {
+  /** Set only when every row lists imports, so that it speaks for the same time as the total. */
+  averageImportsMw?: number;
   averageTotalMw: number;
   /** Largest average first. */
   fuels: FuelAverage[];
 }
 
-/** Summarizes native rows. `undefined` when there are none. */
+/**
+ * Summarizes native rows. `undefined` when there are none. A fuel's average is over all of them, with
+ * nothing added where a row lacks it, so that the fuels make up the total. A row lacks a fuel that
+ * wasn't running (EIA leaves New England's coal blank then), and one that its source doesn't list, such as
+ * hydropower in MISO's own feed.
+ */
 export function summarizeGeneration(
   series: Series<GenerationRow>,
   window: Span,
 ): GenerationSummary | undefined {
-  const rows = rowsOf(series);
-  if (rows.length === 0) return;
-  const parts = wholeRows(rows);
-  const averages = meanByFuel(parts).sort(([, a], [, b]) => b - a);
+  const parts = partsIn(series, window);
+  if (parts.length === 0) return;
+  const mwSeconds = new Map<Fuel, number>();
+  for (const { row, seconds } of parts) {
+    for (const [fuel, mw] of fuelsOf(row)) {
+      mwSeconds.set(fuel, (mwSeconds.get(fuel) ?? 0) + mw * seconds);
+    }
+  }
+  const seconds = secondsIn(parts);
+  const averages = Array.from(mwSeconds, ([fuel, sum]): [Fuel, number] => [fuel, sum / seconds]);
+  averages.sort(([, a], [, b]) => b - a);
   const positiveMw = averages.reduce((sum, [, mw]) => sum + Math.max(0, mw), 0);
-  const totalMwSeconds = parts.reduce((sum, { row, seconds }) => sum + totalMw(row) * seconds, 0);
+  const { importsMw } = parts.every(({ row }) => row.importsMw !== undefined)
+    ? meansOf(parts, ['importsMw'])
+    : {};
   return {
-    ...coverageOf(rows, window),
-    averageTotalMw: totalMwSeconds / secondsIn(parts),
+    ...coverageOf(parts, window),
+    averageTotalMw: averages.reduce((sum, [, mw]) => sum + mw, 0),
+    ...(importsMw !== undefined && { averageImportsMw: importsMw }),
     fuels: averages.map(([fuel, averageMw]) => ({
       fuel,
       averageMw,

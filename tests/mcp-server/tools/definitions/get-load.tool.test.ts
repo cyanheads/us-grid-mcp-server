@@ -212,6 +212,31 @@ describe('demand from EIA', () => {
     expect(result.sources).toMatchObject([{ source: 'EIA', basis: 'eia_adjusted' }]);
   });
 
+  it('has no demand and no error for an hour whose 0 is contradicted, and keeps its forecast', async () => {
+    const grid = openGrid(NOW, {
+      [HOSTS.eiaFiles]: eiaHost({
+        BALANCE_2026_Jul_Dec: eiaFixture('eia-balance-2026-jul-dec.csv'),
+      }),
+    });
+    const window = { start: '2026-08-12T12:00Z', end: '2026-08-12T14:00Z' };
+    const result = only(
+      loadIn(await grid.run(getLoadTool, { regions: ['LGEE'], ...window, source: 'eia' })),
+    );
+    expect(result.rows?.[1]).toEqual({
+      interval_start: '2026-08-12T13:00:00Z',
+      interval_start_local: '2026-08-12T08:00:00-05:00',
+      minutes: 60,
+      day_ahead_forecast_mw: 4_511,
+    });
+    expect(result).toMatchObject({
+      outcome: 'partial',
+      summary: { mean_demand_mw: 4_280, error_rows: 1, estimated_rows: 0, minutes_covered: 60 },
+      gaps: [{ start: '2026-08-12T13:00:00Z', reason: 'missing_upstream' }],
+      guidance:
+        'EIA has no usable figures for LGEE from 2026-08-12T13:00:00Z to 2026-08-12T14:00:00Z. Asking again will not add them.',
+    });
+  });
+
   it('stops with the files when there is no key, and says how far they go', async () => {
     const { results } = loadIn(
       await openAll().run(getLoadTool, {
@@ -270,7 +295,7 @@ describe('demand from EIA', () => {
       }),
     );
     expect(notice).toContain("EIA's demand for CISO and its sub-regions counts batteries");
-    expect(notice).toContain("EIA's day-ahead forecast for SPP's regions runs several percent");
+    expect(notice).toContain("EIA's day-ahead forecast for SPP's regions is a poor benchmark:");
     // These forecasts are 200,000 MW too high.
     expect(notice).toMatch(/The forecast for PJM missed demand by 200000 MW on average/);
     const pjm = loadIn(

@@ -25,11 +25,13 @@ const parse = async (settings?: Settings) => (await load(settings)).getServerCon
 
 beforeEach(() => {
   vi.resetModules();
-  // Whatever the machine that runs the tests has set.
+  // Whatever the machine that runs the tests has set, in its shell or in this repo's .env.
+  vi.spyOn(process, 'loadEnvFile').mockReturnValue(undefined);
   for (const name of NAMES) vi.stubEnv(name, '');
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
 });
 

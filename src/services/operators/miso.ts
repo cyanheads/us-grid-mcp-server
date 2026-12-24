@@ -10,7 +10,7 @@ import type { OperatorModule, RegionRef, Span } from '@/services/grid/types.js';
 import { FIVE_MIN_MS, FIVE_MIN_SEC, HOUR_MS, type MisoDeps, ZONE } from './miso-api.js';
 import { createGrid } from './miso-grid.js';
 import { createPrices } from './miso-prices.js';
-import { notCovered } from './operator-deps.js';
+import { noFeed } from './operator-deps.js';
 
 /** The one region MISO has feeds for, by its EIA code. */
 const REGION = 'MISO';
@@ -42,22 +42,18 @@ export function createMiso(deps: MisoDeps): OperatorModule {
         : readRange(points, type, cut(window, window), call),
 
     async generation(region, window, call) {
-      const isLatest = window.kind === 'latest';
-      const span = isLatest ? currentInterval(FIVE_MIN_MS) : cut(window, window);
-      if (!isSystem(region)) return notCovered(span);
-      if (!isLatest) return await readGeneration(span, call);
-      return newestOnly(await readGeneration(lately(), call), span);
+      if (!isSystem(region)) throw noFeed('MISO', region);
+      if (window.kind === 'range') return await readGeneration(cut(window, window), call);
+      return newestOnly(await readGeneration(lately(), call), currentInterval(FIVE_MIN_MS));
     },
 
     async load(region, window, call) {
-      const isLatest = window.kind === 'latest';
-      const span = isLatest ? currentInterval(FIVE_MIN_MS) : cut(window, window);
-      if (!isSystem(region)) return notCovered(span);
-      if (!isLatest) return await readLoad(span, call);
+      if (!isSystem(region)) throw noFeed('MISO', region);
+      if (window.kind === 'range') return await readLoad(cut(window, window), call);
       const { gaps, segments } = await readLoad(lately(), call);
       // The hourly rows after the newest demand are forecasts.
       const measured = segments.filter(({ nativeLengthSec }) => nativeLengthSec === FIVE_MIN_SEC);
-      return newestOnly({ gaps, segments: measured }, span);
+      return newestOnly({ gaps, segments: measured }, currentInterval(FIVE_MIN_MS));
     },
   };
 }

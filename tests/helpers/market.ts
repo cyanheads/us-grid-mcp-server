@@ -191,6 +191,12 @@ export async function readOn<Row extends Interval>(
   return calls;
 }
 
+/** `supplies: basis` for every report of each segment, with the basis a result gives it. */
+export const basesOf = ({ segments }: Series<Interval>): string[][] =>
+  segments.map(({ basis, sources }) =>
+    sources.map((source) => `${source.supplies ?? 'all'}: ${source.basis ?? basis}`),
+  );
+
 /** Gaps as `reason start..end`, which reads better in a failure than epoch milliseconds. */
 export const gapsOf = ({ gaps }: Series<Interval>): string[] =>
   gaps.map(({ endMs, reason, startMs }) => `${reason} ${isoMinute(startMs)}..${isoMinute(endMs)}`);

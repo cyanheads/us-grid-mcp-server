@@ -4,10 +4,12 @@
  * @module tests/services/eia/eia-api
  */
 
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { logger } from '@cyanheads/mcp-ts-core/utils';
 import { describe, expect, it, vi } from 'vitest';
+import { totalMw } from '@/services/grid/intervals.js';
 import type { GenerationRow, LoadRow, Series, Window } from '@/services/grid/types.js';
-import { HOUR_MS, restoreClockAfterEach, utc } from '../../helpers/clock.js';
+import { HOUR_MS, restoreClockAfterEach, startCall, utc } from '../../helpers/clock.js';
 import {
   type Eia,
   type EiaSites,
@@ -16,8 +18,17 @@ import {
   openEia,
   regionRef,
 } from '../../helpers/eia.js';
-import { apiWith, hourly, periodEnding } from '../../helpers/eia-api.js';
 import {
+  type ApiRow,
+  apiTables,
+  apiWith,
+  hourly,
+  periodEnding,
+  savedTables,
+  tableOf,
+} from '../../helpers/eia-api.js';
+import {
+  after,
   gapsOf,
   isoMinute,
   LATEST,
@@ -26,7 +37,7 @@ import {
   type Site,
   steps,
 } from '../../helpers/market.js';
-import { dropped, status } from '../../helpers/upstream.js';
+import { dropped, rejection, silence, status } from '../../helpers/upstream.js';
 
 restoreClockAfterEach();
 
@@ -135,7 +146,13 @@ describe('the request', () => {
     const [url, ...more] = askedApi(eia);
     expect(more).toEqual([]);
     expect(url?.pathname).toBe('/v2/electricity/rto/region-data/data/');
-    expect(url && facetsOf(url)).toEqual(['respondent=PJM', 'type=D', 'type=DF', 'type=TI']);
+    expect(url && facetsOf(url)).toEqual([
+      'respondent=PJM',
+      'type=D',
+      'type=DF',
+      'type=NG',
+      'type=TI',
+    ]);
     // The files end with the hour labeled 05.
     expect(url && hoursOf(url)).toBe('2026-12-22T06..2026-12-22T09');
     expect(url?.searchParams.get('frequency')).toBe('hourly');
@@ -200,7 +217,12 @@ describe('a reply', () => {
     const values = ['0', '', null, undefined];
     const rows = hourly('2026-12-22T05:00Z', '2026-12-22T09:00Z', (period) => {
       const value = values[Number(period.slice(-2)) - 6];
-      return [{ respondent: 'PJM', type: 'D', ...(value !== undefined && { value }) }];
+      return [
+        { respondent: 'PJM', type: 'D', ...(value !== undefined && { value }) },
+        // What bears out a demand of 0.
+        { respondent: 'PJM', type: 'NG', value: '1001' },
+        { respondent: 'PJM', type: 'TI', value: '1014' },
+      ];
     });
     const series = await load(
       open(apiWith(rows)),
@@ -321,8 +343,403 @@ describe('the fuel mix', () => {
   it('is not asked for past the hour that is running', async () => {
     const eia = open(apiWith([]));
     const series = await generation(eia, 'PJM', range('2026-12-23T16:00Z', '2026-12-25T00:00Z'));
+    // One request: without any fuels there is nothing for the totals to bear out.
     expect(askedApi(eia).map(hoursOf)).toEqual(['2026-12-23T17..2026-12-23T19']);
     expect(gapsOf(series)).toEqual(['not_published_yet 2026-12-23T16:00Z..2026-12-25T00:00Z']);
+  });
+});
+
+/** Totals of the hour for one authority, as `region-data` has them. */
+const totals = (
+  respondent: string,
+  values: Partial<Record<'D' | 'DF' | 'NG' | 'TI', number>>,
+): Omit<ApiRow, 'period'>[] =>
+  Object.entries(values).map(([type, value]) => ({ respondent, type, value: String(value) }));
+
+/** Gas alone, of as many MW as `mw` gives an hour. */
+const gas = (respondent: string, mw: number): Omit<ApiRow, 'period'>[] => [
+  { respondent, fueltype: 'NG', 'type-name': 'Natural Gas', value: String(mw) },
+  { respondent, fueltype: 'COL', 'type-name': 'Coal', value: '0' },
+];
+
+describe('a 0 that the hour does not bear out', () => {
+  it('is no generation, in EIA’s own reply', async () => {
+    const eia = open(apiTables(savedTables('eia-api-isne-20250625.json')), {
+      ...BALANCE,
+      BALANCE_2025_Jan_Jun: status(404),
+    });
+    const window = range('2025-06-25T20:00Z', '2025-06-25T23:00Z');
+    const series = await generation(eia, 'ISNE', window);
+    expect(rowsOf(series).map((row) => [isoMinute(row.startMs), totalMw(row)])).toEqual([
+      ['2025-06-25T20:00Z', 22_066],
+      ['2025-06-25T22:00Z', 22_892],
+    ]);
+    // The file that failed may have the hour, so that stays the reason.
+    expect(gapsOf(series)).toEqual(['upstream_unavailable 2025-06-25T21:00Z..2025-06-25T22:00Z']);
+  });
+
+  it('is no demand, in EIA’s own reply, two days on', async () => {
+    const eia = openEia(
+      '2026-12-24T18:00:00Z',
+      {
+        api: apiTables(savedTables('eia-api-nwmt-20261222.json')),
+        files: { BALANCE_2026_Jul_Dec: status(404) },
+      },
+      KEY,
+    );
+    const window = range('2026-12-22T16:00Z', '2026-12-22T19:00Z');
+    const series = await load(eia, 'NWMT', window);
+    expect(
+      rowsOf(series).map(({ dayAheadForecastMw, demandMw, netInterchangeMw }) => [
+        demandMw,
+        dayAheadForecastMw,
+        netInterchangeMw,
+      ]),
+    ).toEqual([
+      [1_779, 1_746, 1_513],
+      [undefined, 1_722, 1_418],
+      [1_758, 1_690, 1_453],
+    ]);
+    expect(gapsOf(series)).toEqual(['upstream_unavailable 2026-12-22T17:00Z..2026-12-22T18:00Z']);
+  });
+
+  it.each<[string, Parameters<typeof totals>[1], Partial<LoadRow>]>([
+    ['neither is there', { D: 0 }, {}],
+    ['generation is not there', { D: 0, TI: 1_039 }, { netInterchangeMw: 1_039 }],
+    ['interchange is not there', { D: 0, NG: 12 }, {}],
+    ['both are 0', { D: 0, NG: 0, TI: 0 }, {}],
+    ['they are apart', { D: 0, NG: 5_102, TI: 0 }, {}],
+  ])('is no demand where %s, however old the hour is', async (_, values, rest) => {
+    const rows = hourly('2026-12-22T05:00Z', '2026-12-23T18:00Z', (period) =>
+      totals('PJM', period === '2026-12-22T06' ? { DF: 91_000, ...values } : { D: 80_000 }),
+    );
+    const window = range('2026-12-22T05:00Z', '2026-12-22T07:00Z');
+    const series = await load(open(apiWith(rows)), 'PJM', window);
+    expect(rowsOf(series)[0]).toEqual({
+      startMs: utc('2026-12-22T05:00Z'),
+      lengthSec: 3600,
+      dayAheadForecastMw: 91_000,
+      ...rest,
+    });
+    // EIA can still fill it when its files get there.
+    expect(gapsOf(series)).toEqual(['not_published_yet 2026-12-22T05:00Z..2026-12-22T06:00Z']);
+  });
+
+  it('is no interchange where generation and demand are apart', async () => {
+    const rows = hourly('2026-12-22T05:00Z', '2026-12-22T07:00Z', (period) =>
+      totals('PJM', { D: 7_002, NG: period === '2026-12-22T06' ? 6_437 : 7_010, TI: 0 }),
+    );
+    const series = await load(open(apiWith(rows)), 'PJM', AFTER_FILES);
+    expect(rowsOf(series).map(({ netInterchangeMw }) => netInterchangeMw)).toEqual([undefined, 0]);
+    expect(series.gaps).toEqual([]);
+  });
+});
+
+describe('a demand of 0 that the hour bears out', () => {
+  it('is no stand-in, though the hour before was 0 too', async () => {
+    // As Southwestern Power has it for a night at a time: generation leaves, and serves nobody there.
+    const rows = hourly('2026-12-23T14:00Z', '2026-12-23T18:00Z', () =>
+      totals('PJM', { D: 0, DF: 31, NG: 1_001, TI: 1_014 }),
+    );
+    const eia = open(apiWith(rows));
+    const series = await load(eia, 'PJM', range('2026-12-23T14:00Z', '2026-12-23T18:00Z'));
+    expect(rowsOf(series).map(({ demandMw }) => demandMw)).toEqual([0, 0, 0, 0]);
+    expect(series.gaps).toEqual([]);
+    expect(demandOf(await load(eia, 'PJM', LATEST))).toEqual(['2026-12-23T17:00Z 0']);
+  });
+});
+
+describe('the totals beside a fuel mix', () => {
+  const mix = (
+    fuels: (period: string) => Omit<ApiRow, 'period'>[],
+    region: Site = apiWith([]),
+    [start, end]: readonly [string, string] = ['2026-12-22T05:00Z', '2026-12-22T07:00Z'],
+  ): Site =>
+    apiTables({ 'fuel-type-data': apiWith(hourly(start, end, fuels)), 'region-data': region });
+
+  /** How long the ask took on the clock of the test. */
+  async function timed<T>(ask: () => Promise<T>): Promise<{ given: T; ms: number }> {
+    const startMs = Date.now();
+    const given = await ask();
+    return { given, ms: Date.now() - startMs };
+  }
+
+  it('are there where the fuels add up to something else, and so is their report', async () => {
+    const eia = open(apiTables(savedTables('eia-api-soco-20250221.json')), {
+      ...BALANCE,
+      BALANCE_2025_Jan_Jun: status(404),
+    });
+    const series = await generation(eia, 'SOCO', range('2025-02-21T21:00Z', '2025-02-21T23:00Z'));
+    expect(rowsOf(series).map((row) => [totalMw(row), row.eiaTotalMw])).toEqual([
+      [28_361, undefined],
+      [86_198, 34_565],
+    ]);
+    expect(series.segments).toHaveLength(1);
+    expect(series.segments[0]?.sources.map(({ supplies, url }) => [supplies, url])).toEqual([
+      ['fuels', 'https://api.eia.gov/v2/electricity/rto/fuel-type-data/data/'],
+      ['total', 'https://api.eia.gov/v2/electricity/rto/region-data/data/'],
+    ]);
+    // The first hour alone has one report, and nothing for a second to give.
+    const plain = await generation(eia, 'SOCO', range('2025-02-21T21:00Z', '2025-02-21T22:00Z'));
+    expect(plain.segments[0]?.sources.map(({ supplies, url }) => [supplies, url])).toEqual([
+      [undefined, 'https://api.eia.gov/v2/electricity/rto/fuel-type-data/data/'],
+    ]);
+  });
+
+  it('are asked for at the same time, and take no longer', async () => {
+    const answer = mix(
+      () => gas('PJM', 90_000),
+      apiWith(hourly('2026-12-22T05:00Z', '2026-12-22T07:00Z', () => totals('PJM', { NG: 1 }))),
+    );
+    const eia = open(async (url, request) => after(1_100, await answer(url, request), request));
+    // The file is held from here on.
+    await load(eia, 'PJM', range('2026-12-22T02:00Z', '2026-12-22T05:00Z'));
+    const { given, ms } = await timed(() => generation(eia, 'PJM', AFTER_FILES));
+    expect(rowsOf(given).map(({ eiaTotalMw }) => eiaTotalMw)).toEqual([1, 1]);
+    expect(askedApi(eia).map(tableOf)).toEqual(['fuel-type-data', 'region-data']);
+    // One reply, and the pause between two requests.
+    expect(ms).toBeLessThanOrEqual(1_400);
+  });
+
+  it('say that a mix of 0 is real, or that it was never filed', async () => {
+    const eia = open(
+      mix(
+        () => gas('PJM', 0),
+        apiWith(
+          hourly('2026-12-22T05:00Z', '2026-12-22T07:00Z', (period) =>
+            totals(
+              'PJM',
+              period === '2026-12-22T06'
+                ? { D: 53, NG: 0, TI: -53 }
+                : { D: 80_000, NG: 81_000, TI: 1_000 },
+            ),
+          ),
+        ),
+      ),
+    );
+    const series = await generation(eia, 'PJM', AFTER_FILES);
+    expect(rowsOf(series)).toEqual([
+      {
+        startMs: utc('2026-12-22T05:00Z'),
+        lengthSec: 3600,
+        mw: { natural_gas: 0, coal: 0 },
+      },
+    ]);
+    expect(gapsOf(series)).toEqual(['not_published_yet 2026-12-22T06:00Z..2026-12-22T07:00Z']);
+  });
+
+  it('without a total for the hour leave a mix of 0 unconfirmed', async () => {
+    const region = apiWith(
+      hourly('2026-12-22T05:00Z', '2026-12-22T07:00Z', () => totals('PJM', { D: 80_000 })),
+    );
+    const series = await generation(open(mix(() => gas('PJM', 0), region)), 'PJM', AFTER_FILES);
+    expect(series.segments).toEqual([]);
+    expect(gapsOf(series)).toEqual(['not_published_yet 2026-12-22T05:00Z..2026-12-22T07:00Z']);
+  });
+
+  it.each([
+    // As EIA has El Paso Electric on 2021-04-04, when the output of its gas plants was left out.
+    ['unconfirmed where it has some as a rule', 'PJM', []],
+    ['real where it never has any', 'SEPA', [0, 0]],
+  ])('without a total or demand leave a mix of 0 %s', async (_, authority, made) => {
+    const region = apiWith(
+      hourly('2026-12-22T05:00Z', '2026-12-22T07:00Z', () => totals(authority, { TI: -503 })),
+    );
+    const eia = open(mix(() => gas(authority, 0), region));
+    expect(rowsOf(await generation(eia, authority, AFTER_FILES)).map(totalMw)).toEqual(made);
+  });
+
+  describe('that do not come', () => {
+    /** PJM has a mix, and TVA is all 0 in the first of the two hours. */
+    const fuels = (period: string) => [
+      ...gas('PJM', 90_000),
+      ...gas('TVA', period === '2026-12-22T06' ? 0 : 18_000),
+    ];
+    const files = {
+      BALANCE_2026_Jul_Dec: eiaFile(
+        eiaFixture('eia-balance-2026-jul-dec.csv').replaceAll(
+          'TVA,12/21/2026,24,12/22/2026 12:00:00 AM,12/22/2026 6:00:00 AM',
+          'TVA,12/21/2026,23,12/21/2026 11:00:00 PM,12/22/2026 5:00:00 AM',
+        ),
+      ),
+    };
+    const mixes = async (eia: Eia, keys: string[], window: Window = AFTER_FILES) => {
+      const found = await eia.call((service, call) =>
+        service.generation(keys.map(regionRef), window, call),
+      );
+      return keys.map((key) => found.get(key) ?? { gaps: [], segments: [] });
+    };
+
+    it.each<[string, Site]>([
+      ['refused', status(403)],
+      ['not found', status(404)],
+      ['limited', status(429, { 'retry-after': '90' })],
+      ['out of order', status(503)],
+      ['a dropped connection', dropped],
+      ['a page', () => new Response('<html>', { headers: { 'content-type': 'text/html' } })],
+      ['another shape', () => Response.json({ response: {} })],
+      ['silence', (_, request) => silence(request)],
+    ])('leave every mix that is not all 0: %s', async (_, region) => {
+      const eia = open(mix(fuels, region), files);
+      const [pjm, tva] = await mixes(eia, ['PJM', 'TVA']);
+      if (!pjm || !tva) throw new Error('No series.');
+      expect(rowsOf(pjm).map(totalMw)).toEqual([90_000, 90_000]);
+      expect(pjm.gaps).toEqual([]);
+      expect(rowsOf(tva).map((row) => [isoMinute(row.startMs), totalMw(row)])).toEqual([
+        ['2026-12-22T06:00Z', 18_000],
+      ]);
+      expect(gapsOf(tva)).toEqual(['upstream_unavailable 2026-12-22T05:00Z..2026-12-22T06:00Z']);
+    });
+
+    it('hold up no answer that can do without them', async () => {
+      const eia = open(
+        mix(
+          () => gas('PJM', 90_000),
+          (_, request) => silence(request),
+        ),
+        files,
+      );
+      await load(eia, 'PJM', range('2026-12-22T02:00Z', '2026-12-22T05:00Z'));
+      const { given, ms } = await timed(() => mixes(eia, ['PJM']));
+      expect(given.map((series) => rowsOf(series).length)).toEqual([2]);
+      expect(ms).toBeLessThanOrEqual(2_500);
+    });
+
+    it('are waited for longer where a mix needs them, and not to the end of the call', async () => {
+      const region = apiWith(
+        hourly('2026-12-22T05:00Z', '2026-12-22T07:00Z', () =>
+          totals('TVA', { D: 19_000, NG: 0, TI: -19_000 }),
+        ),
+      );
+      const late = open(
+        mix(fuels, async (url, request) => after(8_000, await region(url, request), request)),
+        files,
+      );
+      const [tva] = await mixes(late, ['TVA']);
+      expect(tva && rowsOf(tva).map(totalMw)).toEqual([0, 18_000]);
+
+      const never = open(
+        mix(fuels, (_, request) => silence(request)),
+        files,
+      );
+      const { ms } = await timed(() => mixes(never, ['PJM', 'TVA']));
+      expect(ms).toBeLessThanOrEqual(15_000);
+    });
+
+    it('do not end the series when the call runs out of time on them', async () => {
+      const eia = open(
+        mix(fuels, (_, request) => silence(request)),
+        files,
+      );
+      await load(eia, 'PJM', range('2026-12-22T02:00Z', '2026-12-22T05:00Z'));
+      const endsMs = Date.now() + 3_000;
+      const found = await eia.call((service, call) =>
+        service.generation(['PJM', 'TVA'].map(regionRef), AFTER_FILES, {
+          ...call,
+          remainingMs: () => Math.max(0, endsMs - Date.now()),
+          signal: AbortSignal.any([call.signal, AbortSignal.timeout(3_000)]),
+        }),
+      );
+      const [pjm, tva] = ['PJM', 'TVA'].map((key) => found.get(key));
+      expect(pjm && rowsOf(pjm)).toHaveLength(2);
+      expect(pjm?.gaps).toEqual([]);
+      expect(tva && gapsOf(tva)).toEqual([
+        'upstream_unavailable 2026-12-22T05:00Z..2026-12-22T06:00Z',
+      ]);
+    });
+
+    it('let the caller leave', async () => {
+      const eia = open(
+        mix(fuels, (_, request) => silence(request)),
+        files,
+      );
+      const { call, leave } = startCall();
+      setTimeout(leave, 3_000);
+      const error = await rejection(
+        eia.call((service) => service.generation([regionRef('TVA')], AFTER_FILES, call)),
+      );
+      expect(error).toMatchObject({ code: JsonRpcErrorCode.RequestCancelled });
+      // Nothing is asked for after that.
+      eia.asked();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(eia.asked()).toEqual([]);
+    });
+  });
+
+  describe('over several pages', () => {
+    /** Sixty days of 24 rows an hour are seven pages of fuels, and two of totals. */
+    const days = ['2019-01-02T00:00Z', '2019-03-03T00:00Z'] as const;
+    const window = range(...days);
+    const files = { BALANCE_2019_Jan_Jun: status(404) };
+    /** All 0 from 03:00 to 05:00 every day, and really so. */
+    const isZero = (period: string) => ['04', '05'].includes(period.slice(-2));
+    const fuels = apiWith(hourly(...days, (period) => gas('HST', isZero(period) ? 0 : 40)));
+    const region = apiWith(
+      hourly(...days, (period) =>
+        totals('HST', { D: 50, NG: isZero(period) ? 0 : 40, TI: isZero(period) ? -50 : -10 }),
+      ),
+    );
+
+    it('are asked for once every page of fuels has been', async () => {
+      const eia = open(apiTables({ 'fuel-type-data': fuels, 'region-data': region }), files);
+      const series = await generation(eia, 'HST', window);
+      expect(rowsOf(series)).toHaveLength(60 * 24);
+      expect(series.gaps).toEqual([]);
+      expect(askedApi(eia).map(tableOf)).toEqual([
+        ...Array.from({ length: 7 }, () => 'fuel-type-data'),
+        'region-data',
+        'region-data',
+      ]);
+    });
+
+    it('settle the hours of the pages that came', async () => {
+      const eia = open(
+        apiTables({
+          'fuel-type-data': fuels,
+          // The second page begins 1,250 hours in, on 23 February at 02:00.
+          'region-data': (url, request) =>
+            (url.searchParams.get('start') ?? '') > '2019-02'
+              ? status(404)()
+              : region(url, request),
+        }),
+        files,
+      );
+      const series = await generation(eia, 'HST', window);
+      const gaps = gapsOf(series);
+      expect(gaps).toHaveLength(8);
+      expect(gaps[0]).toBe('upstream_unavailable 2019-02-23T03:00Z..2019-02-23T05:00Z');
+      expect(gaps.at(-1)).toBe('upstream_unavailable 2019-03-02T03:00Z..2019-03-02T05:00Z');
+      expect(rowsOf(series)).toHaveLength(60 * 24 - 8 * 2);
+    });
+  });
+
+  describe('for the latest hour', () => {
+    const upTo = ['2026-12-21T19:00Z', '2026-12-23T05:00Z'] as const;
+    const mostly = (zeroAt: string) => (period: string) =>
+      gas('PJM', period === zeroAt ? 0 : 90_000 + Number(period.slice(-2)));
+
+    it('leave out a newest hour that was never filed', async () => {
+      const region = apiWith(hourly(...upTo, () => totals('PJM', { D: 1, NG: 95_000, TI: 1 })));
+      const eia = open(mix(mostly('2026-12-23T05'), region, upTo));
+      const series = await generation(eia, 'PJM', LATEST);
+      expect(rowsOf(series).map((row) => [isoMinute(row.startMs), totalMw(row)])).toEqual([
+        ['2026-12-23T03:00Z', 90_004],
+      ]);
+    });
+
+    it('are not missed for an older hour that is all 0', async () => {
+      const eia = open(mix(mostly('2026-12-22T09'), status(404), upTo));
+      const series = await generation(eia, 'PJM', LATEST);
+      expect(rowsOf(series).map((row) => isoMinute(row.startMs))).toEqual(['2026-12-23T04:00Z']);
+      expect(series.gaps).toEqual([]);
+    });
+
+    it('are the reason there is none when the newest is all 0', async () => {
+      const eia = open(mix(mostly('2026-12-23T05'), status(404), upTo));
+      const series = await generation(eia, 'PJM', LATEST);
+      expect(series.segments).toEqual([]);
+      expect(gapsOf(series)).toEqual(['upstream_unavailable 2026-12-21T19:00Z..2026-12-23T19:00Z']);
+    });
   });
 });
 
@@ -343,9 +760,10 @@ describe('pages', () => {
     const eia = open(apiWith(halfYear), files);
     const series = await load(eia, 'PJM', window);
     expect(askedApi(eia).map(hoursOf)).toEqual([
-      '2019-01-01T06..2019-03-11T15',
-      '2019-03-11T16..2019-05-20T01',
-      '2019-05-20T02..2019-07-01T04',
+      '2019-01-01T06..2019-02-22T07',
+      '2019-02-22T08..2019-04-15T09',
+      '2019-04-15T10..2019-06-06T11',
+      '2019-06-06T12..2019-07-01T04',
     ]);
     const rows = rowsOf(series);
     expect(rows).toHaveLength(4_343);
@@ -364,10 +782,10 @@ describe('pages', () => {
   it('are shorter for more regions', async () => {
     const eia = open(apiWith([]), files);
     await loads(eia, ['PJM', 'NYIS', 'ISNE', 'MISO', 'SWPP', 'ERCO', 'CISO', 'TVA'], window);
-    // 24 rows an hour leave room for 208 hours.
+    // 32 rows an hour leave room for 156 hours.
     expect(askedApi(eia).slice(0, 2).map(hoursOf)).toEqual([
-      '2019-01-01T06..2019-01-09T21',
-      '2019-01-09T22..2019-01-18T13',
+      '2019-01-01T06..2019-01-07T17',
+      '2019-01-07T18..2019-01-14T05',
     ]);
   });
 
@@ -375,25 +793,25 @@ describe('pages', () => {
     const answer = apiWith(halfYear);
     const eia = open(
       (url, request) =>
-        url.searchParams.get('start') === '2019-03-11T16' ? status(404)() : answer(url, request),
+        url.searchParams.get('start') === '2019-02-22T08' ? status(404)() : answer(url, request),
       files,
     );
     const series = await load(eia, 'PJM', window);
-    expect(gapsOf(series)).toEqual(['upstream_unavailable 2019-03-11T15:00Z..2019-05-20T01:00Z']);
-    expect(rowsOf(series)).toHaveLength(4_343 - 1_666);
+    expect(gapsOf(series)).toEqual(['upstream_unavailable 2019-02-22T07:00Z..2019-04-15T09:00Z']);
+    expect(rowsOf(series)).toHaveLength(4_343 - 1_250);
   });
 
   it('that were answered stay when the key is refused on another', async () => {
     const answer = apiWith(halfYear);
     const eia = open(
       (url, request) =>
-        url.searchParams.get('start') === '2019-03-11T16' ? status(403)() : answer(url, request),
+        url.searchParams.get('start') === '2019-02-22T08' ? status(403)() : answer(url, request),
       files,
     );
     const series = await load(eia, 'PJM', window);
     // The file is what failed, and may be back, so that stays the reason.
-    expect(gapsOf(series)).toEqual(['upstream_unavailable 2019-03-11T15:00Z..2019-05-20T01:00Z']);
-    expect(rowsOf(series)).toHaveLength(4_343 - 1_666);
+    expect(gapsOf(series)).toEqual(['upstream_unavailable 2019-02-22T07:00Z..2019-04-15T09:00Z']);
+    expect(rowsOf(series)).toHaveLength(4_343 - 1_250);
   });
 
   it('cut short by the API are not taken for the whole', async () => {

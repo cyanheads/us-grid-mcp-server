@@ -25,6 +25,19 @@ export const silence = (request: Request): Promise<Response> =>
     request.signal.addEventListener('abort', () => reject(request.signal.reason), { once: true });
   });
 
+/** A reply that begins like this and never goes on, until the request is given up. */
+export const stalled =
+  (start: string) =>
+  ({ signal }: Request): Response => {
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(start));
+        signal.addEventListener('abort', () => controller.error(signal.reason), { once: true });
+      },
+    });
+    return new Response(body, { headers: { 'content-type': 'text/csv' } });
+  };
+
 /** A connection cut before any reply. */
 export const dropped = (): Promise<Response> =>
   Promise.reject(new TypeError('fetch failed', { cause: new Error('read ECONNRESET') }));

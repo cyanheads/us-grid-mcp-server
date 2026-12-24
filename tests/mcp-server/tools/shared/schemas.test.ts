@@ -421,7 +421,11 @@ describe('output pieces', () => {
 
   it('gives one entry per report, and numbers segments only when there are several', () => {
     const demand = sourceRef({ supplies: 'demand', publishedAtMs: utc('2026-12-23T10:05Z') });
-    const forecast = sourceRef({ supplies: 'forecast', url: 'https://mis.nyiso.com/isolf.csv' });
+    const forecast = sourceRef({
+      basis: 'forecast',
+      supplies: 'forecast',
+      url: 'https://mis.nyiso.com/isolf.csv',
+    });
     const first = segment([price('2026-12-23T10:00Z', 60, 1)], { sources: [demand, forecast] });
     const entry = {
       source: 'NYISO',
@@ -441,7 +445,12 @@ describe('output pieces', () => {
         published_at: '2026-12-23T10:05:00Z',
         url: 'https://mis.nyiso.com/public/csv/realtime/20261101realtime_zone.csv',
       },
-      { ...entry, supplies: 'forecast', url: 'https://mis.nyiso.com/isolf.csv' },
+      {
+        ...entry,
+        basis: 'forecast',
+        supplies: 'forecast',
+        url: 'https://mis.nyiso.com/isolf.csv',
+      },
     ]);
     expect(z.array(sourceOutput.strict()).parse(alone)).toEqual(alone);
 

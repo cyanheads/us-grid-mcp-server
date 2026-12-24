@@ -16,6 +16,7 @@ import {
   summarizeLoad,
   summarizePrices,
   totalMw,
+  wholeHourPrices,
 } from '@/services/grid/intervals.js';
 import type { GenerationRow, PriceRow } from '@/services/grid/types.js';
 import { utc } from '../../helpers/clock.js';
@@ -119,6 +120,38 @@ describe('hourlyPrices', () => {
 
   it('has nothing for no rows', () => {
     expect(hourlyPrices([])).toEqual([]);
+  });
+});
+
+describe('wholeHourPrices', () => {
+  /** Five-minute prices of the hour from 10:00, 0 to 11, without the ones at these steps. */
+  const fives = (...missing: number[]) =>
+    Array.from({ length: 12 }, (_, step) => step)
+      .filter((step) => !missing.includes(step))
+      .map((step) => ({
+        startMs: utc('2026-12-23T10:00Z') + step * 300_000,
+        lengthSec: 300,
+        price: step,
+      }));
+
+  it('are the means of hours that have all of their prices', () => {
+    expect(wholeHourPrices(fives())).toEqual([price('2026-12-23T10:00Z', 60, 5.5)]);
+    const uneven = [
+      { ...price('2026-12-23T10:00Z', 45, 10), lengthSec: 2_595 },
+      { startMs: utc('2026-12-23T10:43:15Z'), lengthSec: 1_005, price: 100 },
+    ];
+    // (10 × 2,595 + 100 × 1,005) / 3,600
+    expect(wholeHourPrices(uneven)).toEqual([price('2026-12-23T10:00Z', 60, 35.125)]);
+  });
+
+  it.each([
+    ['the first', [0]],
+    ['one in the middle', [6]],
+    ['the last', [11]],
+    ['all but one', [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]],
+  ])('leave out an hour that lacks %s of its prices, and keep the next', (_, missing) => {
+    const next = price('2026-12-23T11:00Z', 60, 7);
+    expect(wholeHourPrices([...fives(...missing), next])).toEqual([next]);
   });
 });
 
@@ -264,6 +297,22 @@ describe('summarizePrices', () => {
     });
   });
 
+  it('weighs a price that reaches past the window by its time inside', () => {
+    const rows = [
+      price('2026-12-23T09:30Z', 60, -10, { congestion: -30 }),
+      price('2026-12-23T10:30Z', 60, 20, { congestion: 0 }),
+      price('2026-12-23T11:30Z', 60, -40, { congestion: -30 }),
+    ];
+    expect(summarizePrices(series(rows), window)).toMatchObject({
+      minutesCovered: 120,
+      // (−10 × 30 + 20 × 60 − 40 × 30) / 120
+      mean: -2.5,
+      meanCongestion: -15,
+      negativeIntervals: 2,
+      negativeMinutes: 60,
+    });
+  });
+
   it('reads every segment', () => {
     const early = price('2026-12-23T10:00Z', 60, 10);
     const late = price('2026-12-23T11:00Z', 60, 30);
@@ -337,6 +386,20 @@ describe('summarizeLoad', () => {
     });
   });
 
+  it('weighs an hour that reaches past the window by its time inside', () => {
+    const rows = [
+      load('2026-12-23T09:30Z', 60, { demandMw: 100, dayAheadForecastMw: 70 }),
+      load('2026-12-23T10:30Z', 90, { demandMw: 60, dayAheadForecastMw: 70 }),
+    ];
+    expect(summarizeLoad(series(rows), window, nowMs)).toMatchObject({
+      minutesCovered: 120,
+      meanDemandMw: 70,
+      // (30 × 30 − 10 × 90) / 120
+      meanErrorMw: 0,
+      meanAbsoluteErrorMw: 15,
+    });
+  });
+
   it('leaves filled demand out of the errors, and marks a peak that is one', () => {
     const rows = [
       load('2026-12-23T10:00Z', 60, { demandMw: 90, dayAheadForecastMw: 100 }),
@@ -396,6 +459,64 @@ describe('summarizeGeneration', () => {
       { fuel: 'solar', averageMw: 0 },
       { fuel: 'battery', averageMw: -50 },
     ]);
+  });
+
+  it('has fuels that add up to the total when a source lists one of them under other', () => {
+    const half = span('2026-12-23T10:00Z', '2026-12-23T12:00Z');
+    const rows = [
+      generation('2026-12-23T10:00Z', 60, { coal: 800, hydro: 100, other: 100 }),
+      generation('2026-12-23T11:00Z', 60, { coal: 800, other: 200 }),
+    ];
+    expect(summarizeGeneration(series(rows), half)).toMatchObject({
+      averageTotalMw: 1000,
+      fuels: [
+        { fuel: 'coal', averageMw: 800, share: 0.8 },
+        { fuel: 'other', averageMw: 150, share: 0.15 },
+        { fuel: 'hydro', averageMw: 50, share: 0.05 },
+      ],
+    });
+  });
+
+  it('spreads a fuel that ran for one hour in four over all four', () => {
+    // EIA leaves New England's coal blank in the hours it doesn't run.
+    const day = span('2026-12-23T10:00Z', '2026-12-23T14:00Z');
+    const rows = [
+      generation('2026-12-23T10:00Z', 180, { natural_gas: 900 }),
+      generation('2026-12-23T13:00Z', 60, { natural_gas: 500, coal: 400 }),
+    ];
+    expect(summarizeGeneration(series(rows), day)).toMatchObject({
+      averageTotalMw: 900,
+      fuels: [
+        { fuel: 'natural_gas', averageMw: 800 },
+        { fuel: 'coal', averageMw: 100 },
+      ],
+    });
+  });
+
+  it('weighs an hour that reaches past the window by its time inside', () => {
+    const rows = [
+      generation('2026-12-23T09:30Z', 60, { solar: 100 }),
+      generation('2026-12-23T10:30Z', 90, { solar: 300 }),
+    ];
+    expect(summarizeGeneration(series(rows), window)).toMatchObject({
+      minutesCovered: 60,
+      averageTotalMw: 200,
+      fuels: [{ fuel: 'solar', averageMw: 200, share: 1 }],
+    });
+  });
+
+  it('averages imports by time, and only when every row lists them', () => {
+    const rows = [
+      generation('2026-12-23T10:00Z', 45, { solar: 100 }, { importsMw: 4000 }),
+      generation('2026-12-23T10:45Z', 15, { solar: 100 }, { importsMw: -2000 }),
+    ];
+    expect(summarizeGeneration(series(rows), window)).toMatchObject({
+      averageImportsMw: 2500,
+      averageTotalMw: 100,
+    });
+    const mixed = [generation('2026-12-23T09:00Z', 60, { solar: 100 }), ...rows];
+    const longer = span('2026-12-23T09:00Z', '2026-12-23T11:00Z');
+    expect(summarizeGeneration(series(mixed), longer)).not.toHaveProperty('averageImportsMw');
   });
 
   it('is absent for a series with no rows', () => {

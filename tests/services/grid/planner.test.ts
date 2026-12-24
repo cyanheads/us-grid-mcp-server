@@ -276,6 +276,70 @@ describe('the switch between an operator and EIA', () => {
     expect(grid.asked().every((asked) => asked.startsWith('www.caiso.com '))).toBe(true);
   });
 
+  describe('when EIA skips a daily rewrite of its file', () => {
+    /** Demand ends a day short of the switch, with the forecast a day further, as ever. */
+    const LATE = '2026-12-20T08:00Z';
+    const late = () =>
+      eiaHost({ BALANCE_2026_Jul_Dec: balanceFile([{ ...CISO, end: LATE, forecastTo: SWITCH }]) });
+
+    it('moves back to where EIA has demand, for as long as the operator keeps it', async () => {
+      const grid = california(outlookHost(NOW), late());
+      const window = range('2026-11-10T08:00Z', '2026-12-23T22:00Z');
+      const series = only(await grid.load(['CISO'], window));
+      expect(partsOf(series)).toEqual([
+        `EIA 2026-11-10T08:00Z..${LATE}`,
+        `CAISO ${LATE}..2026-12-23T22:00Z`,
+      ]);
+      // EIA's forecast for the late day has gone: the operator has the day's demand.
+      expect(rowsOf(series)).toEqual([
+        ...eiaRows('2026-11-10T08:00Z', LATE),
+        ...caisoRows(LATE, '2026-12-23T22:00Z'),
+      ]);
+      expect(series.gaps).toEqual([]);
+      const mix = only(await grid.generation(['CISO'], window));
+      expect(partsOf(mix)).toEqual(partsOf(series));
+      expect(mix.gaps).toEqual([]);
+    });
+
+    it('does so for a window that ends before the switch', async () => {
+      const grid = california(outlookHost(NOW), late());
+      const window = range('2026-11-02T08:00Z', SWITCH);
+      const series = only(await grid.load(['CISO'], window));
+      expect(partsOf(series)).toEqual([
+        `EIA 2026-11-02T08:00Z..${LATE}`,
+        `CAISO ${LATE}..${SWITCH}`,
+      ]);
+      expectWhole(series, spanOf(window));
+      expect(series.gaps).toEqual([]);
+    });
+
+    it('leaves a gap when the file is further behind than the operator is read for', async () => {
+      const stale = { ...CISO, end: '2026-11-15T08:00Z', forecastTo: '2026-11-16T08:00Z' };
+      const eia = eiaHost({ BALANCE_2026_Jul_Dec: balanceFile([stale]) });
+      const grid = california(outlookHost(NOW), eia);
+      const window = range('2026-11-10T08:00Z', '2026-12-23T22:00Z');
+      const series = only(await grid.load(['CISO'], window));
+      expect(partsOf(series).at(-1)).toBe(`CAISO ${SWITCH}..2026-12-23T22:00Z`);
+      expect(reasonsOf(series)).toEqual([`EIA: needs_eia_key 2026-11-15T08:00Z..${SWITCH}`]);
+      // The three days after the switch.
+      expect(grid.asked().filter((asked) => asked.startsWith('www.caiso.com'))).toHaveLength(3);
+    });
+
+    it('keeps to the share of rows, and says where it stopped', async () => {
+      const grid = california(outlookHost(NOW), late());
+      const window = range('2026-11-10T08:00Z', '2026-12-23T22:00Z');
+      // 960 hours of EIA's come before the late day, and an hour of it is 12 rows.
+      const changes = { rowsPerSeries: 1_000 };
+      const series = only(await grid.load(['CISO'], window, { changes }));
+      expect(rowsOf(series).length).toBeLessThanOrEqual(1_000);
+      expect(rowsOf(series).length).toBeGreaterThan(960);
+      expect(series.gaps).toMatchObject([
+        { reason: 'row_ceiling', source: 'CAISO', endMs: spanOf(window).endMs },
+      ]);
+      expectWhole(series, spanOf(window));
+    });
+  });
+
   it('keeps the hour that a window starts in the middle of, as the operators do', async () => {
     const series = only(
       await california().load(['CISO'], range('2026-11-10T08:30Z', '2026-12-23T22:00Z')),
@@ -400,6 +464,27 @@ describe('hours that the operator fails on or lacks', () => {
       ...caisoRows('2026-12-04T08:00Z', '2026-12-05T07:55Z'),
       ...caisoRows('2026-12-06T07:55Z', '2026-12-07T08:00Z'),
     ]);
+  });
+
+  it('are not filled with a 0 of EIA’s that its other values don’t bear out', async () => {
+    const zeroAt = utc('2026-12-05T10:00Z');
+    const file = balanceFile([
+      { key: 'CISO', start: '2026-12-01T08:00Z', end: '2026-12-22T08:00Z' },
+    ]).replaceAll(`,${eiaDemand(zeroAt)}`, ',0');
+    const grid = california(
+      without(OUTLOOK_FAILS, '2026-12-05'),
+      eiaHost({ BALANCE_2026_Jul_Dec: file }),
+    );
+    const series = only(await grid.load(['CISO'], WINDOW));
+    expect(rowsOf(series).filter(({ lengthSec }) => lengthSec === 3600)).toEqual([
+      ...eiaRows('2026-12-05T08:00Z', '2026-12-05T10:00Z'),
+      ...eiaRows('2026-12-05T11:00Z', '2026-12-06T07:00Z'),
+    ]);
+    // The operator's failure stays the reason for the hour that nobody has.
+    expect(reasonsOf(series)).toContain(
+      'CAISO: upstream_unavailable 2026-12-05T10:00Z..2026-12-05T11:00Z',
+    );
+    expectWhole(series, spanOf(WINDOW));
   });
 
   it('are filled as far as EIA has demand, and not with a forecast alone', async () => {

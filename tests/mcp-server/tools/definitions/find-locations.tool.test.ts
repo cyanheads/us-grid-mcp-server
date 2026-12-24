@@ -227,6 +227,23 @@ describe('a search as people type or paste it', () => {
     for (const form of forms) expect((await idsFor(form))[0]).toBe(found[0]);
   });
 
+  it.each([
+    ['PJM RTO', ['PJM', 'PJM']],
+    ['Zone J (NYC)', ['N.Y.C.', 'NYIS:ZONJ']],
+    ['NYISO Zone J', ['N.Y.C.', 'NYIS:ZONJ']],
+    ['Commonwealth Edison (PJM:CE)', ['PJM:CE', 'PJM:CE']],
+    ['the ERCOT grid', ['ERCO', 'ERCO']],
+    ['Dairyland Power Company', ['MISO:0001', 'MISO:0001']],
+    ['Finger Lakes, NY', ['CENTRL', 'NYIS:ZONC']],
+    ['Tampa Bay, Florida', ['FPC', 'FPC']],
+  ])('finds %s, which the data tools take too', async (query, [id, regionId]) => {
+    const { matches, outcome } = foundIn(
+      await openGrid(NOW, ALL_DOWN).run(findLocationsTool, { query }),
+    );
+    expect(outcome).toBe('ok');
+    expect(matches[0]).toMatchObject({ id, region: { id: regionId } });
+  });
+
   it.each(['ISO-NE', 'isone', 'ISO NE', 'iso ne'])('takes %s for the market', async (market) => {
     const { matches } = foundIn(
       await openGrid(NOW, ALL_DOWN).run(findLocationsTool, { query: 'Maine', market }),
@@ -310,6 +327,13 @@ describe('a search that finds nothing', () => {
       { query: 'Zone J', types: ['interface'] },
       'no_match',
       /^This name matches only these kinds: .*load_zone.*\. Drop types to see them\.$/,
+    ],
+    [
+      // ERCOT and New York have load zones of this name.
+      'of the kinds asked for, in the market asked for',
+      { query: 'North', market: 'SPP', types: ['load_zone'] },
+      'no_match',
+      /^This name matches only these kinds in SPP: hub and region\. Drop types to see them\.$/,
     ],
     ['at all', { query: 'Xyzzyville' }, 'no_match', /^No hub, zone, city, county, or node matches/],
     [

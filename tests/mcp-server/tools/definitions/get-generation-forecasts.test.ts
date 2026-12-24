@@ -229,6 +229,15 @@ describe('ERCOT’s forecast', () => {
         { start: '2026-12-25T06:00:00Z', end: '2026-12-27T06:00:00Z', reason: 'not_published_yet' },
       ],
     });
+    // Nothing in tomorrow has been generated, and its forecast is what there is to read.
+    const ahead = await readOne(open(), {
+      regions: ['ERCOT'],
+      start: '2026-12-24',
+      end: '2026-12-24',
+    });
+    expect(ahead).toMatchObject({ outcome: 'no_data', forecast_outcome: 'ok' });
+    expect(ahead.guidance).toMatch(/still to come.*forecast_rows has the wind and solar forecast/);
+    expect(ahead.guidance).not.toMatch(/again/i);
     // The hours before today were on a dashboard that has moved on since.
     const past = await readOne(open(), {
       regions: ['ERCOT'],
@@ -535,6 +544,7 @@ describe('both in one call', () => {
         ...FUEL_COLUMNS,
         'imports_mw',
         'total_mw',
+        'eia_total_mw',
         'source',
         'basis',
         'revision',

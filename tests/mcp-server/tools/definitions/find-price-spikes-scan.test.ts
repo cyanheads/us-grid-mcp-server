@@ -5,8 +5,9 @@
  * @module tests/mcp-server/tools/definitions/find-price-spikes-scan
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { findPriceSpikesTool } from '@/mcp-server/tools/definitions/find-price-spikes.tool.js';
+import { getGridService } from '@/services/grid/grid-service.js';
 import { restoreClockAfterEach, utc } from '../../../helpers/clock.js';
 import { dateAfter, dayStart } from '../../../helpers/local-time.js';
 import { after, isoMinute, type Site } from '../../../helpers/market.js';
@@ -22,7 +23,9 @@ import {
   siteWith,
 } from '../../../helpers/nyiso.js';
 import { nyisoDays, priceFile, type Spikes } from '../../../helpers/nyiso-days.js';
+import { series } from '../../../helpers/series.js';
 import type { Surfaces } from '../../../helpers/surfaces.js';
+import { checkedData, flatOasis, oasisHost } from '../../../helpers/tool-sites.js';
 import { status } from '../../../helpers/upstream.js';
 import {
   balanceFile,
@@ -50,6 +53,7 @@ const filesOf = (asked: readonly string[], kind: string): string[] =>
 interface Peak {
   interval_start: string;
   location_id: string;
+  minutes: number;
   price: number;
 }
 interface Event {
@@ -66,7 +70,7 @@ interface Market {
   events_total?: number;
   gaps?: { end: string; reason: string; start: string }[];
   guidance?: string;
-  method?: { intervals_kept: number; threshold_used?: number };
+  method?: { intervals_kept: number; rule: string; threshold_used?: number };
   most_extreme?: Peak;
   next_start?: string;
   outcome: string;
@@ -166,6 +170,29 @@ describe('a scan with a threshold', () => {
         mw: { nuclear: 700, wind: 140 },
       },
     ]);
+  });
+
+  it('shows the total that EIA gives an hour whose fuels add up to something else', async () => {
+    const grid = openGrid(NOW, { [HOSTS.nyiso]: newYork(SPIKES) });
+    const rows = [
+      { startMs: utc('2026-12-10T13:00Z'), lengthSec: 3_600, mw: { nuclear: 500 } },
+      {
+        startMs: utc('2026-12-10T14:00Z'),
+        lengthSec: 3_600,
+        mw: { nuclear: 510 },
+        eiaTotalMw: 9_000.4,
+      },
+    ];
+    vi.spyOn(getGridService().planner, 'generation').mockResolvedValue(
+      new Map([['NYIS', series(rows)]]),
+    );
+    const result = await grid.run(findPriceSpikesTool, { ...ASK, limit: 1 });
+    const { markets } = checkedData<{ markets: Market[] }>(result);
+    const [before, during] = markets[0]?.events?.[0]?.context ?? [];
+    expect(before).toMatchObject({ mw: { nuclear: 500 } });
+    expect(before).not.toHaveProperty('eia_total_mw');
+    expect(during).toMatchObject({ mw: { nuclear: 510 }, eia_total_mw: 9_000.4 });
+    expect(result.text).toMatch(/^\|.* eia\\?_total\\?_mw \|/m);
   });
 
   it('reads conditions for the events on the page and no others', async () => {
@@ -330,6 +357,50 @@ describe('what is scanned', () => {
     ]);
   });
 
+  it('has the length of each peak, where NYISO breaks an interval early, and is no mix of lengths', async () => {
+    // The day of 25 hours has a label at 09:08:45, between 09:05 and 09:10.
+    const early = utc('2026-11-01T14:08:45Z');
+    const ends = [...endsIn(...dayOf('2026-11-01'), 5), early].toSorted((a, b) => a - b);
+    const spikes: Spikes = {
+      '2026-11-01T14:05Z': { WEST: 700 },
+      '2026-10-31T14:05Z': { WEST: 600 },
+    };
+    const file = priceFile(ends, spikes).replace(
+      /("11\/01\/2026 09:08:45","WEST",\d+),[\d.]+/,
+      '$1,900.00',
+    );
+    const grid = openGrid(NOW, {
+      [HOSTS.nyiso]: newYork(spikes, { '20261101realtime_zone.csv': sent(file) }),
+    });
+    const ask = {
+      where: ['NYISO'],
+      start: '2026-10-31',
+      end: '2026-11-02',
+      include_context: false,
+    };
+    for (const threshold of [undefined, 500]) {
+      const result = await grid.run(findPriceSpikesTool, {
+        ...ask,
+        ...(threshold !== undefined && { threshold }),
+      });
+      const market = marketOf(result);
+      // Without a threshold, the calm price that ties at the line makes one event of the three days.
+      expect(market.events?.map(({ peak }) => [peak.price, peak.minutes])).toEqual(
+        threshold === undefined
+          ? [[900, 3.75]]
+          : [
+              [900, 3.75],
+              [600, 5],
+            ],
+      );
+      expect(market.most_extreme).toMatchObject({ price: 900, minutes: 3.75 });
+      // Three days, the second of 25 hours.
+      expect(market.scanned?.minutes_covered).toBe(4_380);
+      expect(market.method?.rule).toContain('in each interval');
+      expect(result.structured.notice).not.toContain('prices in this window');
+    }
+  });
+
   it('names a zone of the market that has no price at all', async () => {
     const zones = LOAD_ZONES.filter((zone) => zone !== 'WEST');
     const days = ['20261210', '20261211', '20261212'].map((date) => {
@@ -433,6 +504,199 @@ describe('what is scanned', () => {
     });
     const { scanned } = marketOf(result);
     expect(scanned).toMatchObject({ start: '2026-12-17T05:00:00Z', end: '2026-12-23T22:15:00Z' });
+  });
+});
+
+describe('a scan of the named places alone', () => {
+  const ASK = { ...WINDOW, only_named: true, include_context: false };
+  const idsOf = ({ scanned }: Market): string[] | undefined =>
+    scanned?.locations.map(({ id }) => id);
+  const run = async (ask: Record<string, unknown>, others?: Record<string, Answer>) => {
+    const grid = openGrid(NOW, { [HOSTS.nyiso]: newYork(SPIKES, others) });
+    const result = await grid.run(findPriceSpikesTool, { ...ASK, ...ask });
+    return { market: marketOf(result), notice: String(result.structured.notice) };
+  };
+  /** 2026-12-10 with the external point NPX beside the zones, where no other day has it. */
+  const withNpx = {
+    '20261210realtime_zone.csv': sent(
+      priceFile(
+        endsIn(...dayOf('2026-12-10'), 5),
+        {
+          ...SPIKES,
+          '2026-12-10T20:00Z': { NPX: 950 },
+        },
+        POINTS,
+      ),
+    ),
+  };
+
+  it('ranks the prices of that place, and not those of its market', async () => {
+    const { market, notice } = await run({ where: ['Zone J'], threshold: 200 });
+    expect(shortOf(market)).toEqual([
+      '2026-12-10T14:00..2026-12-10T14:10, 10 min, 260 at N.Y.C. 14:05',
+    ]);
+    expect(market.events?.[0]?.prices_at_peak).toEqual([
+      expect.objectContaining({ location_id: 'N.Y.C.', price: 260, requested: true }),
+    ]);
+    expect(market.scanned).toMatchObject({
+      locations: [{ id: 'N.Y.C.', minutes_covered: 4_320 }],
+      minutes_covered: 4_320,
+    });
+    expect(notice).not.toContain('a scan covers all of');
+    expect(notice).not.toContain('only_named');
+    expect(notice).not.toContain('stands for');
+  });
+
+  it('sets the line by that place when no threshold is sent', async () => {
+    const [alone, whole] = [
+      await run({ where: ['Zone J'], direction: 'low' }),
+      await run({ where: ['Zone J'], direction: 'low', only_named: false }),
+    ];
+    // Its usual price, where the market's lowest is WEST's -40.
+    expect(alone.market.method).toMatchObject({ threshold_used: 38 });
+    expect(alone.market.most_extreme).toMatchObject({ location_id: 'N.Y.C.', price: 38 });
+    expect(whole.market.most_extreme).toMatchObject({ location_id: 'NYISO:WEST', price: -40 });
+  });
+
+  it.each([
+    ['one zone under two names', ['Zone J', 'New York City'], ['N.Y.C.']],
+    ['two zones, in the market’s order', ['Long Island', 'Zone J'], ['N.Y.C.', 'LONGIL']],
+    ['the zones of a utility', ['Con Edison'], ['MILLWD', 'DUNWOD', 'N.Y.C.']],
+    [
+      'those and one more, each once',
+      ['Con Edison', 'Zone J', 'Zone K'],
+      ['MILLWD', 'DUNWOD', 'N.Y.C.', 'LONGIL'],
+    ],
+    ['the market by its name, whatever is beside it', ['Zone J', 'NYISO'], undefined],
+    ['the market by its state', ['New York'], undefined],
+  ])('covers %s', async (_, where, ids) => {
+    const { market } = await run({ where, threshold: 200 });
+    expect(market.outcome).toBe('ok');
+    expect(market.requested.map(({ text }) => text)).toEqual(where);
+    if (ids) expect(idsOf(market)).toEqual(ids);
+    else expect(idsOf(market)).toHaveLength(11);
+  });
+
+  it('says how many hubs and zones a name stands for, and nothing of the market’s own name', async () => {
+    const several = await run({ where: ['Con Edison', 'Zone K'] });
+    expect(several.notice).toContain(
+      '"Con Edison" stands for 3 hubs or zones, and all of them were scanned. To scan one alone, send its id.',
+    );
+    for (const where of [['NYISO', 'Zone J'], ['New York']]) {
+      const { notice } = await run({ where });
+      expect(notice).not.toContain('stands for');
+      expect(notice).not.toContain('a scan covers all of');
+    }
+  });
+
+  it('is offered where it would scan less, and only there', async () => {
+    const offered = 'To scan only what where names, set only_named to true.';
+    const noticeFor = async (...where: string[]) =>
+      (await run({ where, only_named: false }, withNpx)).notice;
+    expect(await noticeFor('Con Edison')).toContain(
+      `where named "Con Edison", and a scan covers all of NYISO, so events can be anywhere in it. ${offered} For every price at one location, call usgrid_get_prices.`,
+    );
+    expect(await noticeFor('NYISO:NPX')).toContain(offered);
+    for (const where of [
+      ['NYISO', 'Zone J'],
+      ['NYISO:NPX', 'New York'],
+    ]) {
+      const notice = await noticeFor(...where);
+      expect(notice).toContain('For one location alone, call usgrid_get_prices.');
+      expect(notice).not.toContain('only_named');
+    }
+    expect(await noticeFor('NYISO')).not.toContain('only_named');
+  });
+
+  it('is not cut short by a point beside a zone, and says how much that point has', async () => {
+    const { market, notice } = await run(
+      { where: ['NYISO:NPX', 'Zone J'], threshold: 200 },
+      withNpx,
+    );
+    expect(market).toMatchObject({
+      outcome: 'ok',
+      gaps: [],
+      scanned: {
+        locations: [
+          { id: 'N.Y.C.', minutes_covered: 4_320 },
+          { id: 'NYISO:NPX', minutes_covered: 1_440 },
+        ],
+      },
+    });
+    expect(market.events?.map(({ peak }) => peak.location_id)).toEqual(['NYISO:NPX', 'N.Y.C.']);
+    expect(notice).toContain(
+      'NYISO:NPX has prices for 1440 of the 4320 minutes scanned, so an event there can be missing.',
+    );
+  });
+
+  it('has the gaps of a point that is alone', async () => {
+    const { market, notice } = await run({ where: ['NYISO:NPX'], threshold: 200 }, withNpx);
+    expect(market).toMatchObject({
+      outcome: 'partial',
+      gaps: [
+        {
+          start: '2026-12-11T05:00:00Z',
+          end: '2026-12-13T05:00:00Z',
+          reason: 'missing_upstream',
+        },
+      ],
+      scanned: { minutes_covered: 1_440, minutes_expected: 4_320 },
+    });
+    expect(market.events?.map(({ peak }) => peak.price)).toEqual([950]);
+    // Its gaps say it, and no other place has more.
+    expect(notice).not.toContain('minutes scanned');
+  });
+
+  it('names each place that lacks a part, also where the places make up for each other', async () => {
+    const without = (zone: string) => LOAD_ZONES.filter((one) => one !== zone);
+    const day = (date: string, zones: typeof LOAD_ZONES) =>
+      sent(priceFile(endsIn(...dayOf(date), 5), {}, zones));
+    const { market, notice } = await run(
+      { where: ['Zone J', 'Zone K', 'Zone A'] },
+      {
+        '20261210realtime_zone.csv': day('2026-12-10', without('N.Y.C.')),
+        '20261211realtime_zone.csv': day('2026-12-11', without('LONGIL')),
+      },
+    );
+    expect(market).toMatchObject({ outcome: 'ok', gaps: [] });
+    for (const id of ['N.Y.C.', 'LONGIL']) {
+      expect(notice).toContain(`${id} has prices for 2880 of the 4320 minutes scanned`);
+    }
+    expect(notice).not.toContain('WEST has');
+  });
+
+  it('names a place that has no price at all, once', async () => {
+    const days = ['20261210', '20261211', '20261212'].map((date) => {
+      const day = date.replace(/(....)(..)(..)/, '$1-$2-$3');
+      const zones = LOAD_ZONES.filter((zone) => zone !== 'LONGIL');
+      return [`${date}realtime_zone.csv`, sent(priceFile(endsIn(...dayOf(day), 5), {}, zones))];
+    });
+    const { market, notice } = await run({ where: ['Zone J', 'Zone K'] }, Object.fromEntries(days));
+    expect(market.outcome).toBe('ok');
+    expect(notice).toContain('LONGIL has no price in this window.');
+    expect(notice).not.toContain('LONGIL has prices for');
+  });
+
+  it('is the same scan as without it for a western point, which has no market around it', async () => {
+    const grid = openGrid(NOW, {
+      [HOSTS.caisoOasis]: oasisHost((ask) => flatOasis(ask, NOW)),
+    });
+    const ask = { where: ['Seattle', 'SP15'], start: '2026-12-22', end: '2026-12-22' };
+    for (const [only_named, count] of [
+      [true, 1],
+      [false, 7],
+    ] as const) {
+      const { structured } = await grid.run(findPriceSpikesTool, {
+        ...ask,
+        only_named,
+        include_context: false,
+      });
+      const { markets } = structured as unknown as { markets: Market[] };
+      expect(markets.map((market) => idsOf(market)?.length)).toEqual([1, count]);
+      expect(markets[0]?.scanned?.locations).toEqual([
+        { id: 'ELAP_SCL-APND', minutes_covered: 1_440 },
+      ]);
+    }
   });
 });
 

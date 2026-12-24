@@ -458,6 +458,7 @@ const ARIZONA_MIX: GenerationRow[] = [
   {
     startMs: utc('2026-12-03T15:00Z'),
     lengthSec: 3600,
+    eiaTotalMw: 9_000,
     importsMw: 1342,
     mw: {
       coal: 985,
@@ -508,12 +509,13 @@ describe('a table of generation', () => {
       unknown_mw: null,
       imports_mw: null,
       total_mw: 2921,
+      eia_total_mw: null,
       source: 'NYISO',
       basis: 'market_result',
       revision: 'not_stated',
     });
     // Imports stand beside the total, never in it.
-    expect(second).toMatchObject({ imports_mw: 1342, total_mw: 11_557 });
+    expect(second).toMatchObject({ imports_mw: 1342, total_mw: 11_557, eia_total_mw: 9_000 });
   });
 });
 

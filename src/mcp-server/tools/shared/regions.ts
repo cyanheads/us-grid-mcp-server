@@ -7,8 +7,15 @@
 import type { z } from '@cyanheads/mcp-ts-core';
 import { internalError } from '@cyanheads/mcp-ts-core/errors';
 import { getGridService } from '@/services/grid/grid-service.js';
-import type { CallScope, Interval, LoadRow, Series, Window } from '@/services/grid/types.js';
-import { regionOf, regionText } from '@/services/places/bundled-places.js';
+import type {
+  CallScope,
+  GenerationRow,
+  Interval,
+  LoadRow,
+  Series,
+  Window,
+} from '@/services/grid/types.js';
+import { authorityNote, regionOf, regionText } from '@/services/places/bundled-places.js';
 import type { Matched, RegionMatch } from '@/services/places/types.js';
 import { describeFailures, type FailureReport } from './errors.js';
 import { type Outcome, type outcomeFields, seriesOutcome, toCandidates } from './schemas.js';
@@ -58,7 +65,8 @@ export function resolveRegions(texts: readonly string[], call: CallScope): Promi
 
 /**
  * The items with each sub-region replaced by its whole authority. `noteFor` says why, from the
- * authority's name and the sub-region's, such as `Commonwealth Edison (PJM:CE)`.
+ * authority's name and the sub-region's, such as `Commonwealth Edison (PJM:CE)`. Around it stand the
+ * notes on what the text was taken for, and on what the authority leaves out.
  */
 export function wholeAuthorities(
   items: readonly RegionItem[],
@@ -66,11 +74,12 @@ export function wholeAuthorities(
 ): RegionItem[] {
   return items.map((item) => {
     if (item.unresolved) return item;
-    const { authority, subRegion, subRegionName } = item.match.region;
+    const { authority, note, subRegion, subRegionName } = item.match.region;
     if (subRegion === undefined) return item;
     const whole = regionOf(authority);
     const part = `${subRegionName ?? subRegion} (${regionText(item.match.region)})`;
-    const region = { ...whole, note: noteFor(whole.name, part) };
+    const notes = [note, noteFor(whole.name, part), authorityNote(whole)];
+    const region = { ...whole, note: notes.filter((text) => text !== undefined).join(' ') };
     return { ...item, match: { ...item.match, region } };
   });
 }
@@ -195,9 +204,25 @@ export function chargingNotices(
   );
   return countsCharging
     ? [
-        "EIA's demand for CISO and its sub-regions counts batteries as they charge, up to about 10,000 MW around midday by late 2026. The day-ahead forecast leaves charging out, so midday errors run high.",
+        "EIA's demand for CISO and its sub-regions counts batteries as they charge, which can add about 10,000 MW around midday. The day-ahead forecast leaves charging out, so midday errors run high.",
       ]
     : [];
+}
+
+/** How many of EIA's hours have fuels far from its own total, for each region that has any. */
+export function eiaTotalNotices(
+  mixes: readonly { region: RegionMatch; series: Series<GenerationRow> }[],
+): string[] {
+  const notices = mixes.flatMap(({ region, series: { segments } }) => {
+    const hours = segments
+      .filter(({ sources }) => sources.some(({ source }) => source === 'EIA'))
+      .flatMap(({ rows }) => rows);
+    const apart = hours.filter(({ eiaTotalMw }) => eiaTotalMw !== undefined).length;
+    if (apart === 0) return [];
+    const where = hours.length === 1 ? 'the hour' : `${apart} of ${hours.length} hours`;
+    return `In ${where} from EIA for ${regionText(region)}, the fuels add up to something other than EIA's own total, by more than 100 MW and 10% of it. eia_total_mw has EIA's total there; total_mw and every average and share come from the fuels.`;
+  });
+  return [...new Set(notices)];
 }
 
 /** What to say when the rows of a result hold more than one kind of number. */
