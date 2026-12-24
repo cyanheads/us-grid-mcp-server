@@ -1,7 +1,7 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
   "name": "us-grid-mcp-server",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Get US wholesale electricity prices, demand, forecasts, and generation by fuel from grid operators (CAISO, ERCOT, MISO, NYISO, ISO-NE, SPP) and the EIA via MCP. STDIO or Streamable HTTP.",
   "author": {
     "name": "cyanheads",

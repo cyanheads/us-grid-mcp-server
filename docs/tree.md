@@ -1,6 +1,6 @@
 # us-grid-mcp-server - Directory Structure
 
-Generated on: 2026-12-24 12:57:17
+Generated on: 2026-12-24 21:56:48
 
 ```text
 us-grid-mcp-server/
@@ -25,6 +25,7 @@ us-grid-mcp-server/
 │   └── settings.json
 ├── changelog/
 │   ├── 0.1.x/
+│   ├── 0.2.x/
 │   └── template.md
 ├── docs/
 │   └── design.md
@@ -136,6 +137,9 @@ us-grid-mcp-server/
 │   ├── prune-musl-packages.ts
 │   ├── release-github.ts
 │   └── tree.ts
+├── skills/
+│   └── us-grid-guide/
+│       └── SKILL.md
 ├── src/
 │   ├── config/
 │   │   └── server-config.ts
@@ -154,10 +158,13 @@ us-grid-mcp-server/
 │   │       │   └── list-reference.tool.ts
 │   │       ├── shared/
 │   │       │   ├── errors.ts
+│   │       │   ├── event-context.ts
 │   │       │   ├── guidance.ts
+│   │       │   ├── neighbors.ts
 │   │       │   ├── prices.ts
 │   │       │   ├── regions.ts
 │   │       │   ├── render.ts
+│   │       │   ├── scan-targets.ts
 │   │       │   ├── schemas.ts
 │   │       │   └── series-results.ts
 │   │       └── index.ts
@@ -169,13 +176,18 @@ us-grid-mcp-server/
 │   │   │   ├── sql-tree.ts
 │   │   │   └── text-size.ts
 │   │   ├── eia/
+│   │   │   ├── authorities.ts
 │   │   │   ├── columns.ts
 │   │   │   ├── eia-api.ts
 │   │   │   ├── eia-files.ts
-│   │   │   └── eia-service.ts
+│   │   │   ├── eia-service.ts
+│   │   │   ├── half-years.ts
+│   │   │   ├── interchange-files.ts
+│   │   │   └── unfiled.ts
 │   │   ├── grid/
 │   │   │   ├── call-scope.ts
 │   │   │   ├── clock.ts
+│   │   │   ├── daily-prices.ts
 │   │   │   ├── fuels.ts
 │   │   │   ├── grid-service.ts
 │   │   │   ├── intervals.ts
@@ -195,6 +207,7 @@ us-grid-mcp-server/
 │   │   │   ├── ercot-page.ts
 │   │   │   ├── ercot.ts
 │   │   │   ├── isone.ts
+│   │   │   ├── load-rows.ts
 │   │   │   ├── miso-api.ts
 │   │   │   ├── miso-grid.ts
 │   │   │   ├── miso-prices.ts
@@ -219,15 +232,20 @@ us-grid-mcp-server/
 │   │       │   ├── ambiguous-names.data.ts
 │   │       │   ├── cities.data.ts
 │   │       │   ├── counties.data.ts
+│   │       │   ├── foreign-neighbors.data.ts
 │   │       │   ├── named-areas.data.ts
 │   │       │   ├── regions.data.ts
 │   │       │   ├── sub-regions.data.ts
 │   │       │   ├── towns.data.ts
 │   │       │   └── trading-points.data.ts
 │   │       ├── bundled-places.ts
+│   │       ├── candidates.ts
 │   │       ├── node-index.ts
 │   │       ├── normalize.ts
+│   │       ├── reading.ts
 │   │       ├── resolver.ts
+│   │       ├── search.ts
+│   │       ├── served.ts
 │   │       └── types.ts
 │   └── index.ts
 ├── tests/
@@ -246,9 +264,20 @@ us-grid-mcp-server/
 │   │   ├── caiso-renewable-forecast.zip
 │   │   ├── caiso-sp15-dayahead-20261222.zip
 │   │   ├── caiso-sp15-realtime-20261222.zip
+│   │   ├── eia-api-isne-20250625.json
+│   │   ├── eia-api-nwmt-20261222.json
+│   │   ├── eia-api-soco-20250221.json
+│   │   ├── eia-balance-2015-jul-dec.csv
+│   │   ├── eia-balance-2018-jul-dec.csv
 │   │   ├── eia-balance-2019-jan-jun.csv
+│   │   ├── eia-balance-2024-jan-jun.csv
+│   │   ├── eia-balance-2025-jan-jun.csv
+│   │   ├── eia-balance-2026-jan-jun.csv
 │   │   ├── eia-balance-2026-jul-dec.csv
 │   │   ├── eia-balance-20261221-three-regions.csv
+│   │   ├── eia-interchange-2015-jul-dec.csv
+│   │   ├── eia-interchange-2024-jan-jun.csv
+│   │   ├── eia-interchange-2026-jul-dec.csv
 │   │   ├── eia-local-and-utc-hours.csv
 │   │   ├── ercot-dayahead-workbook-20261101.csv
 │   │   ├── ercot-fuel-mix-20261223.json
@@ -330,6 +359,7 @@ us-grid-mcp-server/
 │   │       │   ├── get-conditions.tool.test.ts
 │   │       │   ├── get-generation-forecasts.test.ts
 │   │       │   ├── get-generation.tool.test.ts
+│   │       │   ├── get-load-neighbors.test.ts
 │   │       │   ├── get-load-refused-key.test.ts
 │   │       │   ├── get-load.tool.test.ts
 │   │       │   ├── get-prices.tool.test.ts
@@ -357,10 +387,13 @@ us-grid-mcp-server/
 │   │   ├── eia/
 │   │   │   ├── eia-api.test.ts
 │   │   │   ├── eia-files.test.ts
-│   │   │   └── eia-service.test.ts
+│   │   │   ├── eia-service.test.ts
+│   │   │   ├── interchange-files.test.ts
+│   │   │   └── unfiled.test.ts
 │   │   ├── grid/
 │   │   │   ├── call-scope.test.ts
 │   │   │   ├── clock.test.ts
+│   │   │   ├── daily-prices.test.ts
 │   │   │   ├── fuels.test.ts
 │   │   │   ├── grid-service.test.ts
 │   │   │   ├── intervals.test.ts
@@ -404,6 +437,7 @@ us-grid-mcp-server/
 │   │       ├── long-text.test.ts
 │   │       ├── named-areas.test.ts
 │   │       ├── node-index.test.ts
+│   │       ├── reading.test.ts
 │   │       ├── resolver.test.ts
 │   │       ├── towns.test.ts
 │   │       ├── typed-names.test.ts
