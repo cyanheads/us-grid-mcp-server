@@ -1,0 +1,839 @@
+#!/usr/bin/env node
+/**
+ * @fileoverview Writes the county table and checks every bundled place table against its source.
+ *
+ * Source of the county table: the yearly Form EIA-861 zip. Each utility's counties are joined to the
+ * balancing authority it reports for that state.
+ *
+ * The checks:
+ *   - regions and sub-regions: the codes are those in EIA's reference tables, and each clock gives
+ *     the local times in EIA's hourly file
+ *   - trading points and cities: every id and code they name exists
+ *   - cities: `sameNameIn` is what the Census Bureau's population estimates give
+ *   - names: no ID, alias, or state has a second meaning that `ambiguous-names.data.ts` doesn't list
+ *   - ids: every id a result can hold resolves to the same place
+ *
+ * Modes:
+ *   - default    write `counties.data.ts`, then check
+ *   - `--check`  write nothing; also compare the county table with the one on disk
+ *   - `--prices` also ask every operator for a price at each trading point, which takes some minutes
+ *
+ * Exits with 1 when anything differs. Reads about 60 MB from EIA and the Census Bureau, so run it by
+ * hand when EIA posts a new year (set `DATA_YEAR`) or a table changes.
+ *
+ * @module scripts/build-place-data
+ */
+
+import { readFileSync, writeFileSync } from 'node:fs';
+import process from 'node:process';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+import { createMockContext } from '@cyanheads/mcp-ts-core/testing';
+import { createCallScope } from '@/services/grid/call-scope.js';
+import { utcIso, wallAt, wallTime } from '@/services/grid/clock.js';
+import type {
+  LocationRecord,
+  MarketType,
+  OperatorId,
+  OperatorModule,
+} from '@/services/grid/types.js';
+import { eachLine, findColumns, readLines, splitCells } from '@/services/net/csv.js';
+import { openZip } from '@/services/net/zip.js';
+import { OPERATOR_IDS } from '@/services/operators/operator-ids.js';
+import {
+  bundledNames,
+  findPoint,
+  findRegion,
+  type Place,
+  pointText,
+  readState,
+  regionText,
+  stateName,
+} from '@/services/places/bundled-places.js';
+import { AMBIGUOUS_NAMES } from '@/services/places/data/ambiguous-names.data.js';
+import { CITIES } from '@/services/places/data/cities.data.js';
+import { REGIONS } from '@/services/places/data/regions.data.js';
+import { SUB_REGIONS } from '@/services/places/data/sub-regions.data.js';
+import { TRADING_POINTS } from '@/services/places/data/trading-points.data.js';
+import { compactName } from '@/services/places/normalize.js';
+import { createPlaceResolver } from '@/services/places/resolver.js';
+
+const DATA_YEAR = 2025;
+const EIA = 'https://www.eia.gov/electricity';
+const FORM_861_URL = `${EIA}/data/eia861/zip/f861${DATA_YEAR}.zip`;
+const REFERENCE_TABLES_URL = `${EIA}/930-content/EIA930_Reference_Tables.xlsx`;
+const CITY_ESTIMATES_URL = `https://www2.census.gov/programs-surveys/popest/datasets/2020-${DATA_YEAR}/cities/totals/sub-est${DATA_YEAR}.csv`;
+const COUNTIES_PATH = fileURLToPath(
+  new URL('../src/services/places/data/counties.data.ts', import.meta.url),
+);
+
+const MINUTE_MS = 60_000;
+const DAY_MS = 24 * 60 * MINUTE_MS;
+
+const problems: string[] = [];
+
+async function download(url: string): Promise<Response> {
+  console.log(`Reading ${url}`);
+  const reply = await fetch(url, { signal: AbortSignal.timeout(5 * MINUTE_MS) });
+  if (!reply.ok || !reply.body) throw new Error(`${url} answered ${reply.status}.`);
+  return reply;
+}
+
+// ---- Workbooks ----
+
+const ENTITIES: ReadonlyMap<string, string> = new Map([
+  ['amp', '&'],
+  ['apos', "'"],
+  ['gt', '>'],
+  ['lt', '<'],
+  ['quot', '"'],
+]);
+
+function decodeXml(text: string): string {
+  return text.replace(/&(#x?)?(\w+);/g, (whole, numeric: string | undefined, body: string) =>
+    numeric
+      ? String.fromCodePoint(Number.parseInt(body, numeric === '#x' ? 16 : 10))
+      : (ENTITIES.get(body) ?? whole),
+  );
+}
+
+interface XmlTag {
+  attributes: ReadonlyMap<string, string>;
+  isClose: boolean;
+  isEmpty: boolean;
+  name: string;
+  /** What follows, up to the next tag. */
+  text: string;
+}
+
+/** The tags of a document in order. Enough for workbooks, which hold no CDATA. */
+function* xmlTags(xml: string): Generator<XmlTag> {
+  for (const [, inside = '', text = ''] of xml.matchAll(/<([^<>]*)>([^<]*)/g)) {
+    yield {
+      attributes: new Map(
+        [...inside.matchAll(/([\w:]+)="([^"]*)"/g)].map(([, key = '', value = '']) => [
+          key,
+          decodeXml(value),
+        ]),
+      ),
+      isClose: inside.startsWith('/'),
+      isEmpty: inside.endsWith('/'),
+      name: /^\/?([\w:]+)/.exec(inside)?.[1] ?? '',
+      text: decodeXml(text),
+    };
+  }
+}
+
+/** 0 for `A7`, 26 for `AA7`. */
+function columnOf(cellRef: string): number {
+  let column = 0;
+  for (const letter of cellRef) {
+    const digit = letter.charCodeAt(0) - 64;
+    if (digit < 1) break;
+    column = column * 26 + digit;
+  }
+  return column - 1;
+}
+
+/** One sheet of an `.xlsx` file as text cells, a blank one for each that is missing. */
+function readSheet(workbook: Uint8Array, sheetName: string): string[][] {
+  const parts = new Map(openZip(workbook).map((entry) => [entry.name, entry]));
+  const readPart = (name: string): string => {
+    const part = parts.get(name);
+    if (!part) throw new Error(`The workbook has no ${name}.`);
+    return new TextDecoder().decode(part.read());
+  };
+
+  const sheet = [...xmlTags(readPart('xl/workbook.xml'))].find(
+    (tag) => tag.name === 'sheet' && tag.attributes.get('name') === sheetName,
+  );
+  const relation = [...xmlTags(readPart('xl/_rels/workbook.xml.rels'))].find(
+    (tag) => tag.attributes.get('Id') === sheet?.attributes.get('r:id'),
+  );
+  const target = relation?.attributes.get('Target');
+  if (!sheet || !target) throw new Error(`The workbook has no sheet "${sheetName}".`);
+
+  const strings: string[] = [];
+  if (parts.has('xl/sharedStrings.xml')) {
+    for (const tag of xmlTags(readPart('xl/sharedStrings.xml'))) {
+      if (tag.name === 'si' && !tag.isClose) strings.push('');
+      if (tag.name === 't' && !tag.isClose) strings.push((strings.pop() ?? '') + tag.text);
+    }
+  }
+
+  const rows: string[][] = [];
+  let column = 0;
+  let isShared = false;
+  for (const tag of xmlTags(readPart(`xl/${target}`))) {
+    if (tag.isClose) continue;
+    const row = rows.at(-1);
+    if (tag.name === 'row') rows.push([]);
+    else if (tag.name === 'c') {
+      column = columnOf(tag.attributes.get('r') ?? '');
+      isShared = tag.attributes.get('t') === 's';
+    } else if ((tag.name === 'v' || tag.name === 't') && row) {
+      while (row.length < column) row.push('');
+      row[column] = isShared ? (strings[Number(tag.text)] ?? '') : tag.text;
+    }
+  }
+  return rows;
+}
+
+/** The rows under a sheet's header, which is the first row that has `Utility Number` or `BA Code`. */
+function readTable<Column extends string>(
+  workbook: Uint8Array,
+  sheetName: string,
+  columns: Readonly<Record<Column, string>>,
+): Record<Column, string>[] {
+  const rows = readSheet(workbook, sheetName);
+  const headerAt = rows.findIndex(
+    (row) => row.includes('Utility Number') || row.includes('BA Code'),
+  );
+  const at = findColumns(rows[headerAt] ?? [], sheetName, columns);
+  const names = Object.keys(columns) as Column[];
+  return rows
+    .slice(headerAt + 1)
+    .map(
+      (row) =>
+        Object.fromEntries(names.map((name) => [name, (row[at[name]] ?? '').trim()])) as Record<
+          Column,
+          string
+        >,
+    );
+}
+
+// ---- Counties ----
+
+interface AuthorityOverride {
+  /** What the form says. An override whose code has changed there no longer applies. */
+  from: readonly string[];
+  states?: readonly string[];
+  /** What takes its place. Nothing drops the utility's rows. */
+  to: readonly string[];
+  utilities: readonly { name: string; number: string }[];
+  /** Where that is shown. */
+  why: string;
+}
+
+/** Codes on the form that are wrong today. */
+const OVERRIDES: readonly AuthorityOverride[] = [
+  {
+    utilities: [
+      { number: '3461', name: 'Cheyenne Light Fuel & Power' },
+      { number: '19545', name: 'Black Hills Power, Inc.' },
+    ],
+    from: ['WACM'],
+    to: ['BHBA'],
+    why: `Moved on 2026-04-01: sub-regions BHBA:WYE and BHBA:SDE in ${REFERENCE_TABLES_URL}`,
+  },
+  {
+    // Basin Electric's member cooperatives, from https://www.basinelectric.com/About-Us/Members/index.
+    // EIA names the sub-region and not its members, and Basin Electric also joined SPP's western area
+    // the same day, so both authorities stay possible.
+    utilities: [
+      { number: '2655', name: 'Butte Electric Coop, Inc' },
+      { number: '10558', name: 'LaCreek Electric Assn, Inc' },
+      { number: '19156', name: 'Powder River Energy Corp' },
+    ],
+    from: ['WACM'],
+    to: ['BHBA', 'SWPW'],
+    why: `Moved on 2026-04-01: sub-region BHBA:BASI in ${REFERENCE_TABLES_URL}, and https://www.rtoinsider.com/wp-content/uploads/2026/04/First-RTOE-Entities.pdf`,
+  },
+  {
+    utilities: [
+      { number: '5997', name: 'Town of Estes Park' },
+      { number: '6604', name: 'City of Fort Collins - (CO)' },
+      { number: '11187', name: 'City of Longmont' },
+      { number: '11256', name: 'City of Loveland - (CO)' },
+    ],
+    from: ['PSCO'],
+    to: ['SWPW'],
+    why: `Moved on 2026-04-01: sub-region SWPW:PRPA in ${REFERENCE_TABLES_URL}, and its four owners at https://prpa.org/about-prpa/`,
+  },
+  {
+    utilities: [{ number: '19840', name: 'Valley Electric Assn, Inc' }],
+    from: ['NEVP'],
+    to: ['CISO'],
+    why: `Sub-region CISO:VEA in ${REFERENCE_TABLES_URL}`,
+  },
+  {
+    // SWPW lies wholly in the Western Interconnection.
+    utilities: [
+      { number: '2285', name: 'City of Brookings - (SD)' },
+      { number: '3236', name: 'Central Electric Coop, Inc - (SD)' },
+      { number: '4720', name: 'Dakota Energy Coop Inc' },
+      { number: '11272', name: 'Lower Yellowstone R E A, Inc' },
+      { number: '12539', name: 'Midwest Electric Member Corp - (NE)' },
+    ],
+    from: ['WACM', 'WAUW'],
+    to: ['SWPP'],
+    why: "Eastern Interconnection: the form's Utility_Data sheet puts them in NERC region MRO or SPP, not WECC",
+  },
+  {
+    utilities: [
+      { number: '5350', name: 'Village of Dorchester - (NE)' },
+      { number: '10632', name: 'Lake Region Electric Assn, Inc - (SD)' },
+      { number: '12896', name: 'City of Morrill - (KS)' },
+      { number: '15134', name: 'City of Plankinton - (SD)' },
+      { number: '16778', name: 'City of Schuyler - (NE)' },
+      { number: '40440', name: 'City of Stanton - (ND)' },
+    ],
+    from: ['WACM'],
+    to: ['SWPP'],
+    why: "Eastern Interconnection: the form's Service_Territory sheet has only SWPP and MISO utilities around them",
+  },
+  {
+    // It sells to federal sites and irrigators, and gives one code for each state.
+    utilities: [{ number: '27000', name: 'WAPA-- Western Area Power Administration' }],
+    states: ['KS', 'MT', 'NE', 'SD'],
+    from: ['SWPP', 'WACM'],
+    to: [],
+    why: "These states have counties on both sides of SPP, so the form's one code is wrong in many",
+  },
+];
+
+/** Codes that EIA's hourly files replaced on 2026-04-01. */
+const RENAMED: ReadonlyMap<string, string> = new Map([
+  ['WACM', 'SWPW'],
+  ['WAUW', 'SWPW'],
+]);
+
+/** Authorities with no EIA data: New Brunswick's system operator serves part of northern Maine. */
+const OUTSIDE_COVERAGE: ReadonlySet<string> = new Set(['NBSO']);
+
+const NOT_COVERED_STATES: ReadonlySet<string> = new Set(['AK', 'HI']);
+
+const byText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+
+/** The utility's name without the state some carry: `City of Brookings - (SD)`. */
+const cleanUtility = (name: string): string =>
+  name
+    .replace(/ ?- ?\([A-Z]{2}\)$/, '')
+    .replace(/^WAPA-- ?/, '')
+    .replace(/\s+/g, ' ');
+
+function buildCounties(form: Uint8Array): string {
+  const workbooks = new Map(openZip(form).map((entry) => [entry.name, entry]));
+  const open = (name: string): Uint8Array => {
+    const workbook = workbooks.get(`${name}_${DATA_YEAR}.xlsx`);
+    if (!workbook) throw new Error(`The Form EIA-861 zip has no ${name}_${DATA_YEAR}.xlsx.`);
+    return workbook.read();
+  };
+
+  const columns = { authority: 'BA Code', state: 'State', utility: 'Utility Number' };
+  const authorities = new Map<string, Set<string>>();
+  for (const [workbook, sheet] of [
+    ['Sales_Ult_Cust', 'States'],
+    ['Delivery_Companies', 'Delivery Companies'],
+    ['Short_Form', '861S'],
+  ] as const) {
+    for (const { authority, state, utility } of readTable(open(workbook), sheet, columns)) {
+      if (authority === '' || authority === 'NA' || authority === '.') continue;
+      const key = `${utility}|${state}`;
+      authorities.set(key, (authorities.get(key) ?? new Set()).add(authority));
+    }
+  }
+
+  const overrides = new Map(
+    OVERRIDES.flatMap((override) =>
+      override.utilities.map((utility) => [
+        utility.number,
+        { ...override, name: utility.name, isUsed: false },
+      ]),
+    ),
+  );
+  const territory = readTable(open('Service_Territory'), 'Counties_States', {
+    county: 'County',
+    name: 'Utility Name',
+    state: 'State',
+    utility: 'Utility Number',
+  });
+
+  const counties = new Map<string, Map<string, Set<string>>>();
+  let withoutCode = 0;
+  let rowCount = 0;
+  for (const { county, name, state, utility } of territory) {
+    if (county === '') continue;
+    rowCount++;
+    const codes = authorities.get(`${utility}|${state}`) ?? new Set();
+    if (codes.size === 0) withoutCode++;
+    if (NOT_COVERED_STATES.has(state)) continue;
+    const key = `${state}|${county.replace(/\s+/g, ' ')}`;
+    const inCounty = counties.get(key) ?? new Map<string, Set<string>>();
+    counties.set(key, inCounty);
+    const override = overrides.get(utility);
+    for (const code of codes) {
+      const applies =
+        override?.from.includes(code) && (override.states?.includes(state) ?? true)
+          ? override
+          : undefined;
+      if (applies && applies.name !== name) {
+        problems.push(
+          `override: utility ${utility} is "${name}" on the form, not "${applies.name}"`,
+        );
+      }
+      if (applies) applies.isUsed = true;
+      for (const authority of applies ? applies.to : [RENAMED.get(code) ?? code]) {
+        inCounty.set(authority, (inCounty.get(authority) ?? new Set()).add(cleanUtility(name)));
+      }
+    }
+  }
+  for (const [utility, { from, isUsed, name }] of overrides) {
+    if (!isUsed) {
+      problems.push(
+        `override: ${name} (${utility}) no longer reports ${from.join(' or ')}; remove it`,
+      );
+    }
+  }
+
+  const known = new Set([...REGIONS.map((row) => row.id), ...OUTSIDE_COVERAGE]);
+  const names = new Set<string>();
+  const lines: { key: string; served: [string, string[]][] }[] = [];
+  const seen = new Map<string, string>();
+  for (const key of [...counties.keys()].sort(byText)) {
+    const served = [...(counties.get(key) ?? [])]
+      .map(([authority, utilities]): [string, string[]] => [authority, [...utilities].sort(byText)])
+      .sort(([a], [b]) => byText(a, b));
+    if (served.length === 0) problems.push(`counties: no utility in ${key} gives an authority`);
+    for (const [authority] of served) {
+      if (!known.has(authority)) problems.push(`counties: ${key} has unknown code ${authority}`);
+    }
+    const [state = '', county = ''] = key.split('|');
+    const compared = `${state}|${compactName(county)}`;
+    const other = seen.get(compared);
+    if (other) problems.push(`counties: ${key} and ${other} are one name once normalized`);
+    seen.set(compared, key);
+    // The utility on a bill settles a county with several authorities. Elsewhere it adds nothing.
+    if (served.length > 1)
+      for (const [, utilities] of served) for (const u of utilities) names.add(u);
+    lines.push({ key, served });
+  }
+
+  const utilities = [...names].sort(byText);
+  const position = new Map(utilities.map((name, index) => [name, index]));
+  const text = lines.map(({ key, served }) => {
+    const authoritiesText = served.map(([authority, own]) =>
+      served.length > 1
+        ? `${authority}:${own.map((name) => position.get(name)).join(',')}`
+        : authority,
+    );
+    return `${key}|${authoritiesText.join(';')}`;
+  });
+  const several = lines.filter(({ served }) => served.length > 1).length;
+  console.log(
+    `Counties: ${lines.length}, ${several} with several authorities. ${withoutCode} of ${rowCount} utility rows have no code.`,
+  );
+  return renderCounties(utilities, text);
+}
+
+function renderCounties(utilities: readonly string[], counties: readonly string[]): string {
+  const literal = [...utilities, ...counties].find((line) => /[`\\$\n]/.test(line));
+  if (literal !== undefined)
+    throw new Error(`"${literal}" can't go in a template literal as it is.`);
+  return `/**
+ * @fileoverview The balancing authorities that serve each county of the Lower 48 and the District of
+ * Columbia, from Form EIA-861. Written by \`scripts/build-place-data.ts\`: change that, not this file.
+ * @module services/places/data/counties.data
+ */
+
+import type { CountyRow } from '@/services/places/types.js';
+
+/** The year the utilities reported for. */
+export const COUNTY_DATA_YEAR = ${DATA_YEAR};
+
+/** One name a line, for the utilities in counties that have several authorities. */
+const UTILITIES = \`
+${utilities.join('\n')}
+\`;
+
+/**
+ * \`state|county|AUTHORITY:utility,utility;AUTHORITY:…\`. A utility is the position of its name above,
+ * from 0. A county with one authority has no utilities listed.
+ */
+const COUNTIES = \`
+${counties.join('\n')}
+\`;
+
+let rows: readonly CountyRow[] | undefined;
+
+/** Every county. Parsed on the first call. */
+export function countyRows(): readonly CountyRow[] {
+  if (rows) return rows;
+  const names = UTILITIES.trim().split('\\n');
+  rows = COUNTIES.trim()
+    .split('\\n')
+    .map((line) => {
+      const [state = '', county = '', authorities = ''] = line.split('|');
+      return {
+        state,
+        county,
+        authorities: authorities.split(';').map((entry) => {
+          const [authority = '', utilities] = entry.split(':');
+          return {
+            authority,
+            utilities: utilities?.split(',').map((position) => names[Number(position)] ?? '') ?? [],
+          };
+        }),
+      };
+    });
+  return rows;
+}
+`;
+}
+
+// ---- Checks ----
+
+function compareSets(what: string, ours: Iterable<string>, theirs: Iterable<string>): void {
+  const mine = new Set(ours);
+  const source = new Set(theirs);
+  for (const item of source.difference(mine)) problems.push(`${what}: ${item} is missing`);
+  for (const item of mine.difference(source)) problems.push(`${what}: ${item} isn't in the source`);
+}
+
+function checkRegions(referenceTables: Uint8Array): void {
+  const authorities = readTable(referenceTables, 'BAs', {
+    code: 'BA Code',
+    isUs: 'U.S. BA',
+  }).filter((row) => row.isUs === 'Yes');
+  compareSets(
+    'regions.data.ts',
+    REGIONS.map((row) => row.id),
+    authorities.map((row) => row.code),
+  );
+  const subRegions = readTable(referenceTables, 'BA Subregions', {
+    authority: 'BA Code',
+    code: 'BA Subregion Code',
+    isActive: 'Active Subregion',
+  }).filter((row) => row.isActive === 'Yes');
+  compareSets(
+    'sub-regions.data.ts',
+    SUB_REGIONS.map((row) => `${row.authority}:${row.id}`),
+    subRegions.map((row) => `${row.authority}:${row.code}`),
+  );
+}
+
+/**
+ * The half-year file to check clocks against: the newest that has both summer and winter hours, so
+ * at least 20 weeks into its half.
+ */
+function hourlyFileUrl(): string {
+  const date = new Date(Date.now() - 135 * DAY_MS);
+  const half = date.getUTCMonth() < 6 ? 'Jan_Jun' : 'Jul_Dec';
+  return `${EIA}/gridmonitor/sixMonthFiles/EIA930_BALANCE_${date.getUTCFullYear()}_${half}.csv`;
+}
+
+/** Epoch milliseconds the digits of `07/01/2026 1:00:00 AM` would have in UTC. */
+function readStamp(text: string): number {
+  const [, month, day, year, hour, minute, second, half] =
+    /^(\d+)\/(\d+)\/(\d+) (\d+):(\d+):(\d+) ([AP])M$/.exec(text) ?? [];
+  if (half === undefined) throw new Error(`"${text}" isn't a time EIA's hourly file has used.`);
+  const hour24 = (Number(hour) % 12) + (half === 'P' ? 12 : 0);
+  return wallTime(Number(year), Number(month), Number(day), hour24, Number(minute), Number(second));
+}
+
+async function checkClocks(): Promise<void> {
+  const url = hourlyFileUrl();
+  const { body } = await download(url);
+  if (!body) return;
+  const zones = new Map(REGIONS.map((row) => [row.id, row.timeZone]));
+  const offsets = new Map<string, Set<number>>();
+  const wrong = new Map<string, string>();
+  const stamps = new Map<string, number>();
+  const read = (text: string): number => {
+    const known = stamps.get(text) ?? readStamp(text);
+    stamps.set(text, known);
+    return known;
+  };
+  let columns: Record<'authority' | 'local' | 'utc', number> | undefined;
+  await readLines(body, (line) => {
+    const cells = splitCells(line);
+    if (!columns) {
+      columns = findColumns(cells, 'EIA930_BALANCE', {
+        authority: 'Balancing Authority',
+        local: 'Local Time at End of Hour',
+        utc: 'UTC Time at End of Hour',
+      });
+      return;
+    }
+    const authority = cells[columns.authority] ?? '';
+    const zone = zones.get(authority);
+    if (zone === undefined) {
+      wrong.set(
+        authority,
+        `regions.data.ts: ${authority} is in the hourly file and not in the table`,
+      );
+      return;
+    }
+    const local = read(cells[columns.local] ?? '');
+    const utcMs = read(cells[columns.utc] ?? '');
+    offsets.set(authority, (offsets.get(authority) ?? new Set()).add(local - utcMs));
+    if (wallAt(utcMs, zone) !== local && !wrong.has(authority)) {
+      wrong.set(
+        authority,
+        `regions.data.ts: ${authority} is ${(local - utcMs) / (60 * MINUTE_MS)} hours from UTC at ${utcIso(utcMs)}, which ${zone} isn't`,
+      );
+    }
+  });
+  problems.push(...wrong.values());
+  const changing = [...offsets.values()].filter((seen) => seen.size > 1).length;
+  console.log(
+    `Clocks: ${offsets.size} authorities, ${changing} of them with summer and winter hours in the file.`,
+  );
+}
+
+/** Every `authority`, `pointId`, and `hubId` in the hand-kept tables is a row somewhere. */
+function checkReferences(): void {
+  const checkRegion = (where: string, authority: string, subRegion?: string): void => {
+    if (!findRegion(authority, subRegion)) {
+      problems.push(`${where}: no region ${authority}${subRegion ? `:${subRegion}` : ''}`);
+    }
+  };
+  for (const point of TRADING_POINTS) {
+    checkRegion(
+      `trading-points.data.ts ${point.market}:${point.id}`,
+      point.authority,
+      point.subRegion,
+    );
+  }
+  for (const { candidates, city, state } of CITIES) {
+    const where = `cities.data.ts ${city}, ${state}`;
+    for (const { authority, hubId, pointId, subRegion } of candidates) {
+      checkRegion(where, authority, subRegion);
+      for (const id of [pointId, hubId]) {
+        if (id === undefined) continue;
+        const point = findPoint(id);
+        if (!point) problems.push(`${where}: no trading point ${id}`);
+        else if (point.authority !== authority) {
+          problems.push(`${where}: ${id} is in ${point.authority}, not ${authority}`);
+        }
+      }
+    }
+  }
+  const covered = new Set(TRADING_POINTS.map((point) => point.authority));
+  for (const { id, market } of REGIONS) {
+    if (market && !covered.has(id)) {
+      problems.push(`trading-points.data.ts: ${id} is in ${market} and has no point`);
+    }
+  }
+}
+
+/** `Nashville-Davidson metropolitan government (balance)` and `Cary town` as people write them. */
+function placeNames(censusName: string): string[] {
+  const name = censusName.replace(/ \(balance\)$/, '');
+  const merged = /^(.+?)[-/].* (?:government|urban county|County)$/.exec(name);
+  if (merged?.[1]) return [merged[1]];
+  const plain = name.replace(/ (?:borough|CDP|city|municipality|town|township|village)$/, '');
+  const former = /^(.+) \((.+)\)$/.exec(plain);
+  return former?.[1] && former[2] ? [former[1], former[2]] : [plain];
+}
+
+/** Where towns and townships are municipalities that people name like cities. */
+const TOWN_STATES = new Set(['CT', 'MA', 'ME', 'NH', 'NJ', 'NY', 'PA', 'RI', 'VT']);
+const INCORPORATED_PLACE = '162';
+const MINOR_CIVIL_DIVISION = '061';
+const LARGE_CITY = 50_000;
+
+async function checkSameNames(): Promise<void> {
+  const reply = await download(CITY_ESTIMATES_URL);
+  const statesByCity = new Map<string, Set<string>>();
+  let columns: Record<'level' | 'name' | 'people' | 'state', number> | undefined;
+  // The file is Latin-1: `Cañon City` is one byte short of UTF-8.
+  const text = new TextDecoder('latin1').decode(await reply.arrayBuffer());
+  eachLine(text, (line) => {
+    const cells = splitCells(line);
+    if (!columns) {
+      columns = findColumns(cells, 'sub-est', {
+        level: 'SUMLEV',
+        name: 'NAME',
+        people: `POPESTIMATE${DATA_YEAR}`,
+        state: 'STNAME',
+      });
+      return;
+    }
+    const level = cells[columns.level];
+    const state = readState(cells[columns.state] ?? '') ?? '';
+    const isCity =
+      level === INCORPORATED_PLACE || (level === MINOR_CIVIL_DIVISION && TOWN_STATES.has(state));
+    if (!isCity || Number(cells[columns.people]) < LARGE_CITY || state === 'outside') return;
+    for (const name of placeNames(cells[columns.name] ?? '')) {
+      const key = compactName(name);
+      statesByCity.set(key, (statesByCity.get(key) ?? new Set()).add(state));
+    }
+  });
+
+  const listed = new Map<string, Set<string>>();
+  for (const { city, state } of CITIES) {
+    const key = compactName(city);
+    listed.set(key, (listed.get(key) ?? new Set()).add(state));
+  }
+  for (const { city, sameNameIn, state } of CITIES) {
+    const key = compactName(city);
+    const others = statesByCity.get(key)?.difference(listed.get(key) ?? new Set()) ?? new Set();
+    const expected = [...others].sort(byText);
+    if (expected.join() !== [...sameNameIn].sort(byText).join()) {
+      const literal = `[${expected.map((code) => `'${code}'`).join(', ')}]`;
+      problems.push(`cities.data.ts ${city}, ${state}: set sameNameIn to ${literal}`);
+    }
+  }
+}
+
+const textOf = (place: Place): string =>
+  place.kind === 'point' ? pointText(place.point) : regionText(place.region);
+
+/** A point and the area it prices are one meaning: `Zone J` names both. */
+function isSameMeaning(a: Place, b: Place): boolean {
+  if (a.kind === b.kind) return textOf(a) === textOf(b);
+  const [point, region] = a.kind === 'point' ? [a.point, b] : [b as typeof a & Place, a];
+  if (!('authority' in point) || region.kind !== 'region') return false;
+  return (
+    point.authority === region.region.authority &&
+    (region.region.subRegion ?? point.subRegion) === point.subRegion
+  );
+}
+
+function checkNames(): void {
+  const listed = new Set(AMBIGUOUS_NAMES.map((row) => compactName(row.text)));
+  const meanings = new Map<string, { matchedName: string; place: Place }[]>();
+  for (const names of bundledNames()) {
+    for (const [key, places] of names) {
+      meanings.set(key, [...(meanings.get(key) ?? []), ...places]);
+    }
+  }
+  for (const [key, places] of meanings) {
+    if (listed.has(key)) continue;
+    const [first, ...rest] = places;
+    const other = first && rest.find(({ place }) => !isSameMeaning(first.place, place));
+    if (first && other) {
+      problems.push(
+        `names: "${first.matchedName}" is ${textOf(first.place)} and ${textOf(other.place)}, and isn't in ambiguous-names.data.ts`,
+      );
+    }
+    const state = first && readState(first.matchedName);
+    // California, New York, and Texas name their markets on purpose.
+    const isMarketState = places.some(
+      ({ place }) => place.kind === 'region' && place.region.market !== undefined,
+    );
+    if (first && state !== undefined && state !== 'outside' && !isMarketState) {
+      problems.push(
+        `names: "${first.matchedName}" is ${textOf(first.place)} and also the state ${stateName(state)}, and isn't in ambiguous-names.data.ts`,
+      );
+    }
+  }
+}
+
+/** Sends every id a result can hold back through the resolver. */
+async function checkIds(): Promise<void> {
+  // Bundled ids resolve without asking an operator, so these only have to be there.
+  const operators = new Map(
+    OPERATOR_IDS.map((id): [OperatorId, OperatorModule] => [
+      id,
+      {
+        id,
+        timeZone: 'UTC',
+        coverage: () => undefined,
+        locations: () => Promise.resolve([]),
+        prices: () => Promise.resolve(new Map()),
+      },
+    ]),
+  );
+  const resolver = createPlaceResolver({ operators });
+  const call = createCallScope(createMockContext());
+  for (const point of TRADING_POINTS) {
+    const text = pointText(point);
+    const answer = await resolver.resolve(text, 'price', call);
+    if (
+      answer.kind !== 'point' ||
+      answer.point.id !== point.id ||
+      answer.point.market !== point.market
+    ) {
+      problems.push(`ids: ${text} doesn't resolve to ${point.market}:${point.id} (${answer.kind})`);
+    }
+  }
+  const regions = [
+    ...REGIONS.map((row) => findRegion(row.id)),
+    ...SUB_REGIONS.map((row) => findRegion(row.authority, row.id)),
+  ];
+  for (const region of regions) {
+    if (!region) continue;
+    const text = regionText(region);
+    const answer = await resolver.resolve(text, 'region', call);
+    if (answer.kind !== 'region' || answer.region.key !== region.key) {
+      problems.push(`ids: ${text} doesn't resolve to region ${region.key} (${answer.kind})`);
+    }
+  }
+  for (const { price, region, text } of AMBIGUOUS_NAMES) {
+    for (const [want, ids] of [
+      ['price', price],
+      ['region', region],
+    ] as const) {
+      for (const id of ids) {
+        const { kind } = await resolver.resolve(id, want, call);
+        if (kind === 'not_found') {
+          problems.push(`ambiguous-names.data.ts ${text}: candidate ${id} matches nothing`);
+        }
+      }
+    }
+  }
+}
+
+/** Being in an operator's list isn't enough: some listed points never return a price. */
+async function checkPrices(): Promise<void> {
+  const { createPacers } = await import('@/services/net/pacers.js');
+  const { createOperatorBudgets } = await import('@/services/operators/operator-deps.js');
+  const { createOperatorRegistry } = await import('@/services/operators/registry.js');
+  using pacers = createPacers();
+  const operators = createOperatorRegistry(
+    { disabledMarkets: new Set(), pjmApiKey: process.env.PJM_API_KEY },
+    { budgets: createOperatorBudgets(), pacers },
+  );
+  const endMs = Math.floor(Date.now() / DAY_MS) * DAY_MS;
+  const window = { kind: 'range', startMs: endMs - 60 * MINUTE_MS, endMs } as const;
+  const byMarket = Map.groupBy<OperatorId, LocationRecord>(TRADING_POINTS, (point) => point.market);
+  for (const [market, points] of byMarket) {
+    const operator = operators.get(market);
+    if (!operator) {
+      console.log(`Prices: ${market} not checked, no key.`);
+      continue;
+    }
+    for (const type of ['real_time', 'day_ahead'] satisfies MarketType[]) {
+      for (const point of points.filter((candidate) => candidate.marketTypes.includes(type))) {
+        const call = createCallScope(createMockContext());
+        const series = (await operator.prices([point.id], type, window, call)).get(point.id);
+        if (!series?.segments.some((segment) => segment.rows.length > 0)) {
+          problems.push(`trading-points.data.ts ${market}:${point.id}: no ${type} price`);
+        }
+      }
+    }
+    console.log(`Prices: ${market} checked.`);
+  }
+}
+
+// ---- Main ----
+
+// A flag it doesn't know stops the run, since a run without `--check` writes.
+const { check: isCheck, prices: withPrices } = parseArgs({
+  options: {
+    check: { type: 'boolean', default: false },
+    prices: { type: 'boolean', default: false },
+  },
+}).values;
+
+const form = await download(FORM_861_URL);
+const counties = buildCounties(new Uint8Array(await form.arrayBuffer()));
+if (!isCheck) writeFileSync(COUNTIES_PATH, counties);
+else if (readFileSync(COUNTIES_PATH, 'utf8') !== counties) {
+  problems.push('counties.data.ts: differs from a new build; run this script without --check');
+}
+
+const referenceTables = await download(REFERENCE_TABLES_URL);
+checkRegions(new Uint8Array(await referenceTables.arrayBuffer()));
+await checkClocks();
+checkReferences();
+await checkSameNames();
+checkNames();
+await checkIds();
+if (withPrices) await checkPrices();
+
+for (const problem of problems) console.error(problem);
+console.log(problems.length === 0 ? 'Every table agrees.' : `${problems.length} to fix.`);
+process.exitCode = problems.length === 0 ? 0 : 1;

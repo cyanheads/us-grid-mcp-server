@@ -1,0 +1,226 @@
+/**
+ * @fileoverview The shared contract: every operator module and the EIA service return these
+ * types, and nothing outside those services sees an upstream field name.
+ * @module services/grid/types
+ */
+
+import type { Context } from '@cyanheads/mcp-ts-core';
+
+export type OperatorId = 'CAISO' | 'ERCOT' | 'MISO' | 'NYISO' | 'ISO-NE' | 'SPP' | 'PJM';
+export type SourceId = OperatorId | 'EIA';
+export type MarketType = 'real_time' | 'day_ahead';
+export type LocationType = 'hub' | 'load_zone' | 'western_load_point' | 'interface' | 'node';
+
+/** Half-open UTC range in epoch milliseconds. */
+export interface Span {
+  endMs: number;
+  startMs: number;
+}
+
+/** Every row is an interval: its start in UTC, and its length. Never an end label. */
+export interface Interval {
+  lengthSec: number;
+  startMs: number;
+}
+
+/** price = energy + congestion + loss + ghg, within 0.02, wherever all are published. */
+export interface PriceRow extends Interval {
+  congestion?: number;
+  energy?: number;
+  ghg?: number;
+  loss?: number;
+  price: number; // USD/MWh
+}
+
+export interface LoadRow extends Interval {
+  dayAheadForecastMw?: number;
+  demandMw?: number;
+  /** EIA only: the source replaced or filled the reported value. */
+  estimated?: boolean;
+  latestForecastMw?: number;
+  /** Generation minus demand. Positive is a net export. */
+  netInterchangeMw?: number;
+  /** EIA only, on an estimated row: the value the authority reported, when it reported one. */
+  reportedDemandMw?: number;
+}
+
+export type Fuel =
+  | 'natural_gas'
+  | 'coal'
+  | 'nuclear'
+  | 'wind'
+  | 'solar'
+  | 'hydro'
+  | 'pumped_storage'
+  | 'battery'
+  | 'other_storage'
+  | 'oil'
+  | 'dual_fuel'
+  | 'geothermal'
+  | 'biomass'
+  | 'other'
+  | 'unknown';
+
+export interface GenerationRow extends Interval {
+  estimatedFuels?: Fuel[];
+  /** CAISO and MISO list imports beside generation. Never part of `mw`. */
+  importsMw?: number;
+  /** MW by fuel. Storage is negative while charging. A fuel the source doesn't report is absent. */
+  mw: Partial<Record<Fuel, number>>;
+}
+
+export interface RenewableForecastRow extends Interval {
+  forecast: 'day_ahead' | 'latest';
+  solarMw?: number;
+  windMw?: number;
+}
+
+export type Revision = 'preliminary' | 'final' | 'not_stated';
+/**
+ * What kind of number a segment holds. Two bases are never merged into one segment.
+ * On load rows it describes the demand; `forecast` is for wind and solar forecast series.
+ */
+export type Basis = 'market_result' | 'telemetry' | 'forecast' | 'eia_adjusted' | 'eia_as_reported';
+
+export interface SourceRef {
+  publishedAtMs?: number; // stated by the source, else Last-Modified, else absent
+  report: string;
+  retrievedAtMs: number;
+  source: SourceId;
+  /** Set when a segment draws on several reports: what this one gave, such as 'demand' or 'forecast'. */
+  supplies?: string;
+  url: string; // no key or token ever
+}
+
+export type GapReason =
+  | 'not_published_yet' // the source publishes this later
+  | 'publication_lag' // SPP full days: five days later
+  | 'before_history' // older than the source keeps
+  | 'missing_upstream' // the source's archive lacks it
+  | 'needs_eia_key' // past the end of EIA's files, no key set
+  | 'upstream_unavailable' // the source failed after retries
+  | 'key_rejected' // PJM refused this server's key
+  | 'time_budget' // the call ran out of time; always the end of the window
+  | 'row_ceiling'; // the series reached its share of the row ceiling; always the end
+
+export interface Gap extends Span {
+  availableFromMs?: number; // when the source is expected to publish it
+  availableThroughMs?: number; // needs_eia_key: how far the keyless data runs
+  /** EIA's hourly rows stand in for the failed operator read. */
+  filledBy?: 'EIA';
+  reason: GapReason;
+  /** upstream_unavailable or time_budget: how long the source, or its queue here, needs. */
+  retryAfterSec?: number;
+  /** Who was asked, where a window is split between an operator and EIA. The planner sets it. */
+  source?: SourceId;
+}
+
+/**
+ * One operator or EIA, one basis, one revision. A series is one or more, in time order, never
+ * overlapping. NYISO demand and its forecast come from two reports, so `sources` is a list.
+ */
+export interface Segment<Row extends Interval> {
+  basis: Basis;
+  nativeLengthSec: number;
+  revision: Revision;
+  rows: readonly Row[];
+  sources: readonly SourceRef[];
+  span: Span;
+}
+
+export interface Series<Row extends Interval> {
+  gaps: readonly Gap[];
+  segments: readonly Segment<Row>[];
+}
+
+export type Window = { kind: 'latest' } | ({ kind: 'range' } & Span);
+
+export interface LocationRecord {
+  id: string;
+  market: OperatorId;
+  marketTypes: readonly MarketType[];
+  name: string;
+  type: LocationType;
+}
+
+/** An EIA authority code, and one of its sub-region codes. `key` is `PJM` or `PJM:CE`. */
+export interface RegionRef {
+  authority: string;
+  key: string;
+  subRegion?: string;
+}
+
+/** Per-call budget. Passed explicitly to every service method. */
+export interface CallScope {
+  readonly ctx: Context;
+  readonly deadlineMs: number;
+  remainingMs(): number;
+  /** Each series' equal share of the row ceiling, fixed before the first read. */
+  readonly rowsPerSeries: number;
+  readonly signal: AbortSignal; // the caller's signal joined with the deadline
+}
+
+export interface OperatorModule {
+  /**
+   * What this module's own feeds serve for a region, from the first whole local day to the last
+   * forecast hour, so the planner can choose without a request. Undefined when no feed covers it:
+   * SPP answers for SWPP and SWPW, NYISO for its zones, the rest for one whole authority.
+   */
+  coverage(kind: 'load' | 'generation', region: RegionRef, nowMs: number): Span | undefined;
+  generation?(region: RegionRef, window: Window, call: CallScope): Promise<Series<GenerationRow>>;
+  readonly id: OperatorId;
+  load?(region: RegionRef, window: Window, call: CallScope): Promise<Series<LoadRow>>;
+  locations(call: CallScope): Promise<readonly LocationRecord[]>;
+  prices(
+    points: readonly string[],
+    type: MarketType,
+    window: Window,
+    call: CallScope,
+  ): Promise<ReadonlyMap<string, Series<PriceRow>>>;
+  renewableForecast?(
+    region: RegionRef,
+    window: Window,
+    call: CallScope,
+  ): Promise<Series<RenewableForecastRow>>;
+  status?(call: CallScope): Promise<OperatorStatus>;
+  /** The clock a bare date means in this market. */
+  readonly timeZone: string;
+}
+
+/** NYISO: the newest message and its time. ERCOT: the condition and emergency level. */
+export interface OperatorStatus {
+  asOfMs: number;
+  condition: string;
+  emergencyLevel?: number;
+  source: SourceRef;
+}
+
+/** Takes every region the call needs at once, so one pass over a file serves them all. Keyed by `RegionRef.key`. */
+export interface EiaService {
+  generation(
+    regions: readonly RegionRef[],
+    window: Window,
+    call: CallScope,
+  ): Promise<ReadonlyMap<string, Series<GenerationRow>>>;
+  load(
+    regions: readonly RegionRef[],
+    window: Window,
+    call: CallScope,
+  ): Promise<ReadonlyMap<string, Series<LoadRow>>>;
+}
+
+/** Chooses between operator and EIA. The load, generation, conditions, and spike tools call this, never a module. */
+export interface Planner {
+  generation(
+    regions: readonly RegionRef[],
+    window: Window,
+    source: 'auto' | 'eia',
+    call: CallScope,
+  ): Promise<ReadonlyMap<string, Series<GenerationRow>>>;
+  load(
+    regions: readonly RegionRef[],
+    window: Window,
+    source: 'auto' | 'eia',
+    call: CallScope,
+  ): Promise<ReadonlyMap<string, Series<LoadRow>>>;
+}

@@ -17,17 +17,38 @@
       "environmentVariables": [
         {
           "name": "EIA_API_KEY",
-          "description": "Optional. Free key from https://www.eia.gov/opendata/register.php; adds demand, forecasts, and generation for every Lower 48 balancing authority.",
+          "description": "Free key from https://www.eia.gov/opendata/register.php. Adds the most recent hours, about the last two days, of demand and generation for areas without a public operator feed. Everything older works without it.",
           "format": "string",
           "isRequired": false,
           "isSecret": true
         },
         {
           "name": "PJM_API_KEY",
-          "description": "Optional. Your own PJM Data Miner 2 API key; turns on PJM prices. PJM limits non-members to internal use.",
+          "description": "Your own PJM Data Miner 2 key. Turns on PJM prices. PJM limits non-members to internal use and bars republishing, so leave it unset on a server other people use.",
           "format": "string",
           "isRequired": false,
           "isSecret": true
+        },
+        {
+          "name": "USGRID_DISABLED_MARKETS",
+          "description": "Comma-separated operators to switch off: CAISO, ERCOT, MISO, NYISO, ISO-NE, SPP, PJM. Their demand and generation then come from EIA.",
+          "format": "string",
+          "isRequired": false
+        },
+        {
+          "name": "USGRID_DATAFRAME_DROP_ENABLED",
+          "description": "true registers usgrid_dataframe_drop. Default false.",
+          "format": "boolean",
+          "isRequired": false,
+          "default": "false"
+        },
+        {
+          "name": "CANVAS_PROVIDER_TYPE",
+          "description": "Framework setting; this server defaults it to duckdb. none turns staging off.",
+          "format": "string",
+          "isRequired": false,
+          "default": "duckdb",
+          "choices": ["duckdb", "none"]
         },
         {
           "name": "MCP_LOG_LEVEL",
@@ -50,17 +71,38 @@
       "environmentVariables": [
         {
           "name": "EIA_API_KEY",
-          "description": "Optional. Free key from https://www.eia.gov/opendata/register.php; adds demand, forecasts, and generation for every Lower 48 balancing authority.",
+          "description": "Free key from https://www.eia.gov/opendata/register.php. Adds the most recent hours, about the last two days, of demand and generation for areas without a public operator feed. Everything older works without it.",
           "format": "string",
           "isRequired": false,
           "isSecret": true
         },
         {
           "name": "PJM_API_KEY",
-          "description": "Optional. Your own PJM Data Miner 2 API key; turns on PJM prices. PJM limits non-members to internal use.",
+          "description": "Your own PJM Data Miner 2 key. Turns on PJM prices. PJM limits non-members to internal use and bars republishing, so leave it unset on a server other people use.",
           "format": "string",
           "isRequired": false,
           "isSecret": true
+        },
+        {
+          "name": "USGRID_DISABLED_MARKETS",
+          "description": "Comma-separated operators to switch off: CAISO, ERCOT, MISO, NYISO, ISO-NE, SPP, PJM. Their demand and generation then come from EIA.",
+          "format": "string",
+          "isRequired": false
+        },
+        {
+          "name": "USGRID_DATAFRAME_DROP_ENABLED",
+          "description": "true registers usgrid_dataframe_drop. Default false.",
+          "format": "boolean",
+          "isRequired": false,
+          "default": "false"
+        },
+        {
+          "name": "CANVAS_PROVIDER_TYPE",
+          "description": "Framework setting; this server defaults it to duckdb. none turns staging off.",
+          "format": "string",
+          "isRequired": false,
+          "default": "duckdb",
+          "choices": ["duckdb", "none"]
         },
         {
           "name": "MCP_TRANSPORT_TYPE",

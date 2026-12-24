@@ -10,7 +10,10 @@
     },
     "env_vars": [
       "EIA_API_KEY",
-      "PJM_API_KEY"
+      "PJM_API_KEY",
+      "USGRID_DISABLED_MARKETS",
+      "USGRID_DATAFRAME_DROP_ENABLED",
+      "CANVAS_PROVIDER_TYPE"
     ]
   }
 }

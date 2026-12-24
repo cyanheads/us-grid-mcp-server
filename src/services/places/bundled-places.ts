@@ -1,0 +1,489 @@
+/**
+ * @fileoverview The bundled place tables, indexed by the forms a caller's text is compared in: exact
+ * IDs, aliases, states, cities, and counties. Synchronous, and the same whatever is cached.
+ * @module services/places/bundled-places
+ */
+
+import type { LocationRecord, OperatorId } from '@/services/grid/types.js';
+import { parseOperatorId } from '@/services/operators/operator-ids.js';
+import { AMBIGUOUS_NAMES } from './data/ambiguous-names.data.js';
+import { CITIES } from './data/cities.data.js';
+import { countyRows } from './data/counties.data.js';
+import { REGIONS } from './data/regions.data.js';
+import { SUB_REGIONS } from './data/sub-regions.data.js';
+import { TRADING_POINTS } from './data/trading-points.data.js';
+import { compactName, normalizeName } from './normalize.js';
+import type {
+  AmbiguousNameRow,
+  CityRow,
+  CountyRow,
+  RegionMatch,
+  RegionRow,
+  SubRegionRow,
+  TradingPointRow,
+} from './types.js';
+
+/** What a name can mean: somewhere with a price, or an area with demand. */
+export type Place =
+  { kind: 'point'; point: TradingPointRow } | { kind: 'region'; region: RegionMatch };
+
+export interface NamedPlace {
+  /** The entry that matched, as the table spells it. */
+  matchedName: string;
+  place: Place;
+}
+
+/** The Lower 48 and the District of Columbia, by postal code. */
+const STATE_NAMES: ReadonlyMap<string, string> = new Map([
+  ['AL', 'Alabama'],
+  ['AR', 'Arkansas'],
+  ['AZ', 'Arizona'],
+  ['CA', 'California'],
+  ['CO', 'Colorado'],
+  ['CT', 'Connecticut'],
+  ['DC', 'District of Columbia'],
+  ['DE', 'Delaware'],
+  ['FL', 'Florida'],
+  ['GA', 'Georgia'],
+  ['IA', 'Iowa'],
+  ['ID', 'Idaho'],
+  ['IL', 'Illinois'],
+  ['IN', 'Indiana'],
+  ['KS', 'Kansas'],
+  ['KY', 'Kentucky'],
+  ['LA', 'Louisiana'],
+  ['MA', 'Massachusetts'],
+  ['MD', 'Maryland'],
+  ['ME', 'Maine'],
+  ['MI', 'Michigan'],
+  ['MN', 'Minnesota'],
+  ['MO', 'Missouri'],
+  ['MS', 'Mississippi'],
+  ['MT', 'Montana'],
+  ['NC', 'North Carolina'],
+  ['ND', 'North Dakota'],
+  ['NE', 'Nebraska'],
+  ['NH', 'New Hampshire'],
+  ['NJ', 'New Jersey'],
+  ['NM', 'New Mexico'],
+  ['NV', 'Nevada'],
+  ['NY', 'New York'],
+  ['OH', 'Ohio'],
+  ['OK', 'Oklahoma'],
+  ['OR', 'Oregon'],
+  ['PA', 'Pennsylvania'],
+  ['RI', 'Rhode Island'],
+  ['SC', 'South Carolina'],
+  ['SD', 'South Dakota'],
+  ['TN', 'Tennessee'],
+  ['TX', 'Texas'],
+  ['UT', 'Utah'],
+  ['VA', 'Virginia'],
+  ['VT', 'Vermont'],
+  ['WA', 'Washington'],
+  ['WI', 'Wisconsin'],
+  ['WV', 'West Virginia'],
+  ['WY', 'Wyoming'],
+]);
+
+/** Where no source has data, as a whole text or after a city. `CA` stays California. */
+const OUTSIDE_NAMES = [
+  ...['AK', 'Alaska', 'HI', 'Hawaii', 'PR', 'Puerto Rico', 'GU', 'Guam', 'American Samoa'],
+  ...['VI', 'USVI', 'US Virgin Islands', 'Virgin Islands', 'Northern Mariana Islands'],
+  ...['Canada', 'AB', 'Alberta', 'BC', 'British Columbia', 'MB', 'Manitoba', 'NB'],
+  ...['New Brunswick', 'NL', 'Newfoundland', 'NS', 'Nova Scotia', 'Ontario', 'QC', 'Quebec'],
+  ...['Prince Edward Island', 'SK', 'Saskatchewan', 'Yukon', 'Mexico', 'Baja California'],
+];
+
+/** A code (`TX`), or `outside` for a place no source covers. */
+export type StateKey = string | 'outside';
+
+const STATE_BY_NAME: ReadonlyMap<string, StateKey> = new Map([
+  ...OUTSIDE_NAMES.map((name) => [normalizeName(name), 'outside'] as const),
+  ...[...STATE_NAMES].flatMap(([code, name]) => [
+    [normalizeName(code), code] as const,
+    [normalizeName(name), code] as const,
+  ]),
+]);
+
+/** Words in the longest state name, `District of Columbia`. */
+const MAX_STATE_WORDS = 3;
+
+export function stateName(code: string): string {
+  return STATE_NAMES.get(code) ?? code;
+}
+
+/** The state a whole text names. `Washington State` and `US-WA` count, `Washington DC` doesn't. */
+export function readState(text: string): StateKey | undefined {
+  const name = normalizeName(text);
+  return STATE_BY_NAME.get(name) ?? STATE_BY_NAME.get(name.replace(/ state$|^us (?=\w\w$)/, ''));
+}
+
+const COUNTRY = /[\s,]+(?:u\.?\s?s\.?(?:\s?a\.?)?|(?:the )?united states(?: of america)?)\s*$/iu;
+
+/** Whether a text is the whole country and nothing more. */
+export const isCountry = (text: string): boolean =>
+  COUNTRY.test(` ${text}`) ||
+  /^(?:contiguous|continental|lower 48)(?: (?:us|states))?$/.test(normalizeName(text));
+
+/** `Houston, Texas` for `Houston, Texas, USA`. `undefined` when no country comes at the end. */
+export function withoutCountry(text: string): string | undefined {
+  const name = text.replace(COUNTRY, '');
+  return name === text || name.trim() === '' ? undefined : name;
+}
+
+/**
+ * Splits off a state at the end, longest name first, with or without a comma before it. Between a
+ * name and a state, `Co.` is short for County.
+ */
+export function splitState(text: string): { name: string; state: StateKey } | undefined {
+  const words = normalizeName(text).split(' ');
+  for (let count = Math.min(MAX_STATE_WORDS, words.length - 1); count > 0; count--) {
+    const state = STATE_BY_NAME.get(words.slice(-count).join(' '));
+    if (state === undefined) continue;
+    return { name: words.slice(0, -count).join(' ').replace(/ co$/, ' county'), state };
+  }
+  return;
+}
+
+/** The form exact IDs are compared in. */
+export function idForm(text: string): string {
+  return text
+    .normalize('NFKC')
+    .replace(/\p{Cf}/gu, '')
+    .replace(/[\p{Pd}−]/gu, '-')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toUpperCase();
+}
+
+const regionsById: ReadonlyMap<string, RegionRow> = new Map(REGIONS.map((row) => [row.id, row]));
+
+const subRegionsByKey: ReadonlyMap<string, SubRegionRow> = new Map(
+  SUB_REGIONS.map((row) => [idForm(`${row.authority}:${row.id}`), row]),
+);
+
+const pointsById = Map.groupBy(TRADING_POINTS, (point) => idForm(point.id));
+
+const ambiguousByName: ReadonlyMap<string, AmbiguousNameRow> = new Map(
+  AMBIGUOUS_NAMES.map((row) => [compactName(row.text), row]),
+);
+
+function toMatch(row: RegionRow, sub?: SubRegionRow): RegionMatch {
+  return {
+    authority: row.id,
+    key: sub ? `${row.id}:${sub.id}` : row.id,
+    name: row.name,
+    timeZone: row.timeZone,
+    ...(row.market !== undefined && { market: row.market }),
+    ...(sub && { subRegion: sub.id, subRegionName: sub.name }),
+  };
+}
+
+/** What to know about an authority that was asked for by name. A city in it needs no such note. */
+export function authorityNote({ authority, subRegion }: RegionMatch): string | undefined {
+  return subRegion === undefined ? regionsById.get(authority)?.note : undefined;
+}
+
+/** A region from `SOCO`, or a sub-region from `PJM` and `CE`. */
+export function findRegion(authority: string, subRegion?: string): RegionMatch | undefined {
+  const row = regionsById.get(idForm(authority));
+  if (!row) return;
+  if (subRegion === undefined) return toMatch(row);
+  const sub = subRegionsByKey.get(idForm(`${row.id}:${subRegion}`));
+  return sub && toMatch(row, sub);
+}
+
+/** @throws {Error} When a bundled table names a region that isn't bundled. */
+export function regionOf(authority: string, subRegion?: string): RegionMatch {
+  const region = findRegion(authority, subRegion);
+  if (!region) throw new Error(`No bundled region ${authority}:${subRegion ?? ''}`);
+  return region;
+}
+
+/** The sub-region that is a whole state: ISO New England has five of them. */
+export function stateSubRegion(state: string): RegionMatch | undefined {
+  const row = SUB_REGIONS.find((candidate) => candidate.name === stateName(state));
+  return row && regionOf(row.authority, row.id);
+}
+
+/** Sub-regions with this code. A code alone is no ID: `ME` is Maine, not Metropolitan Edison. */
+export function subRegionsCoded(code: string): readonly RegionMatch[] {
+  return SUB_REGIONS.filter((row) => idForm(row.id) === idForm(code)).map((row) =>
+    regionOf(row.authority, row.id),
+  );
+}
+
+/** The main authority of a market. */
+export function marketRegion(market: OperatorId): RegionMatch {
+  const row = REGIONS.find((candidate) => candidate.market === market);
+  if (!row) throw new Error(`No bundled region for ${market}`);
+  return toMatch(row);
+}
+
+/**
+ * Trading points with this exact ID. Without a market, one named after a neighbor is left out, since
+ * `PJM` means PJM and not NYISO's border with it.
+ */
+export function findPoint(id: string, market?: OperatorId): TradingPointRow | undefined {
+  return pointsById
+    .get(idForm(id))
+    ?.find((point) => (market ? point.market === market : point.type !== 'interface'));
+}
+
+/** @throws {Error} When a bundled table names a point that isn't bundled. */
+export function pointOf(id: string): TradingPointRow {
+  const point = findPoint(id);
+  if (!point) throw new Error(`No bundled trading point ${id}`);
+  return point;
+}
+
+/** The hubs and zones that price an area: a sub-region's own, or else its authority's. */
+export function pointsIn(region: RegionMatch): readonly TradingPointRow[] {
+  const inAuthority = TRADING_POINTS.filter(
+    (point) => point.authority === region.authority && point.type !== 'interface',
+  );
+  const own = inAuthority.filter((point) => point.subRegion === region.subRegion);
+  return region.subRegion !== undefined && own.length > 0 ? own : inAuthority;
+}
+
+/** A market's own hubs and zones, over every authority it runs. */
+export function pointsOfMarket(market: OperatorId): readonly TradingPointRow[] {
+  return TRADING_POINTS.filter(
+    (point) =>
+      point.type !== 'interface' &&
+      point.market === market &&
+      regionsById.get(point.authority)?.market === market,
+  );
+}
+
+export function bundledPoints(market: OperatorId): readonly TradingPointRow[] {
+  return TRADING_POINTS.filter((point) => point.market === market);
+}
+
+/** Every name a bundled point or region answers to beside its exact ID, by {@link compactName}. */
+function indexNames(entries: Iterable<[names: readonly string[], place: Place]>) {
+  const index = new Map<string, NamedPlace[]>();
+  for (const [names, place] of entries) {
+    for (const matchedName of names) {
+      const key = compactName(matchedName);
+      const places = index.get(key) ?? [];
+      if (!places.some((known) => known.place === place)) places.push({ matchedName, place });
+      index.set(key, places);
+    }
+  }
+  return index;
+}
+
+const pointNames = indexNames(
+  TRADING_POINTS.filter((point) => point.type !== 'interface').map((point) => [
+    [...point.aliases, point.name, point.id],
+    { kind: 'point', point },
+  ]),
+);
+
+const regionNames = indexNames([
+  ...REGIONS.map((row): [string[], Place] => [
+    [...row.aliases, row.name, row.id],
+    { kind: 'region', region: toMatch(row) },
+  ]),
+  ...SUB_REGIONS.map((row): [readonly string[], Place] => [
+    row.aliases,
+    { kind: 'region', region: regionOf(row.authority, row.id) },
+  ]),
+]);
+
+/** Trading points that answer to a name. More than one is a mistake in the tables. */
+export function pointsNamed(text: string): readonly NamedPlace[] {
+  return pointNames.get(compactName(text)) ?? [];
+}
+
+/** Regions and sub-regions that answer to a name. More than one is a mistake in the tables. */
+export function regionsNamed(text: string): readonly NamedPlace[] {
+  return regionNames.get(compactName(text)) ?? [];
+}
+
+/** The keys behind {@link pointsNamed} and {@link regionsNamed}, for checking them. */
+export function bundledNames(): ReadonlyMap<string, readonly NamedPlace[]>[] {
+  return [pointNames, regionNames];
+}
+
+/** An underscore, a digit, or a period inside a word: an ID more likely than a place. */
+const ID_MARKS = /[_\d]|\.\S/;
+
+export function looksLikeId(text: string): boolean {
+  return ID_MARKS.test(text);
+}
+
+/** `Texas hub` is ambiguous. `TEXAS.HUB` is an exact ID that no one types for anything else. */
+export function findAmbiguousName(text: string): AmbiguousNameRow | undefined {
+  return looksLikeId(text) && findPoint(text) ? undefined : ambiguousByName.get(compactName(text));
+}
+
+/** Splits `NYISO:WEST` at its colon. `undefined` when there is none, or nothing on one side of it. */
+export function splitPrefix(text: string): { prefix: string; rest: string } | undefined {
+  const at = text.search(/[:\uff1a]/);
+  const prefix = text.slice(0, Math.max(at, 0)).trim();
+  const rest = text.slice(at + 1).trim();
+  return prefix === '' || rest === '' ? undefined : { prefix, rest };
+}
+
+/** What an exact ID means, with or without its prefix. */
+export function placeWithId(id: string): Place | undefined {
+  const split = splitPrefix(id);
+  if (!split) {
+    const point = findPoint(id);
+    if (point) return { kind: 'point', point };
+    const region = findRegion(id);
+    return region && { kind: 'region', region };
+  }
+  const { prefix, rest } = split;
+  if (idForm(prefix) === 'EIA') {
+    const inner = splitPrefix(rest);
+    const region = inner ? findRegion(inner.prefix, inner.rest) : findRegion(rest);
+    return region && { kind: 'region', region };
+  }
+  const market = parseOperatorId(prefix);
+  const point = market && findPoint(rest, market);
+  if (point) return { kind: 'point', point };
+  const region = findRegion(prefix, rest);
+  return region && { kind: 'region', region };
+}
+
+const citiesByName = new Map<string, CityRow[]>();
+for (const row of CITIES) {
+  for (const key of new Set([row.city, ...row.aliases].map(compactName))) {
+    citiesByName.set(key, [...(citiesByName.get(key) ?? []), row]);
+  }
+}
+
+/** Cities, and areas listed like one, with this name in any state. */
+export function citiesNamed(name: string): readonly CityRow[] {
+  return citiesByName.get(compactName(name)) ?? [];
+}
+
+/** The hub beside a zone, where every city the zone prices has the same one. */
+const hubByZone: ReadonlyMap<string, string | undefined> = new Map(
+  [
+    ...Map.groupBy(
+      CITIES.flatMap(({ candidates }) => (candidates.length === 1 ? candidates : [])),
+      (candidate) => candidate.pointId,
+    ),
+  ].flatMap(([pointId, candidates]) => {
+    const hubs = new Set(candidates.map((candidate) => candidate.hubId));
+    return pointId !== undefined && hubs.size === 1 ? [[pointId, [...hubs][0]] as const] : [];
+  }),
+);
+
+export function hubBeside(zoneId: string): TradingPointRow | undefined {
+  const hubId = hubByZone.get(zoneId);
+  return hubId === undefined ? undefined : pointOf(hubId);
+}
+
+/** `Norfolk City`, a city outside any county, against `James City`, a county that ends the same. */
+const COUNTIES_NAMED_CITY = new Set(['VA|James City', 'VA|Charles City']);
+
+const isIndependentCity = ({ county, state }: CountyRow): boolean =>
+  county.endsWith(' City') && !COUNTIES_NAMED_CITY.has(`${state}|${county}`);
+
+interface CountyIndex {
+  byBareCityName: ReadonlyMap<string, readonly CountyRow[]>;
+  byName: ReadonlyMap<string, readonly CountyRow[]>;
+  byState: ReadonlyMap<string, readonly CountyRow[]>;
+}
+
+let countyIndex: CountyIndex | undefined;
+
+/** Built on first use: most calls name a hub or a city and never need 3,100 counties. */
+function counties(): CountyIndex {
+  const rows = countyRows();
+  countyIndex ??= {
+    byBareCityName: Map.groupBy(rows.filter(isIndependentCity), ({ county }) =>
+      compactName(county.slice(0, -' City'.length)),
+    ),
+    byName: Map.groupBy(rows, ({ county }) => compactName(county)),
+    byState: Map.groupBy(rows, ({ state }) => state),
+  };
+  return countyIndex;
+}
+
+export function countiesIn(state: string): readonly CountyRow[] {
+  return counties().byState.get(state) ?? [];
+}
+
+const COUNTY_WORD = /^(?:(.*) )?(county|parish)$/;
+
+/** A name with `County` or `Parish` at its end. `name` is empty when nothing comes before it. */
+export function readCountyName(text: string): { isParish: boolean; name: string } | undefined {
+  const match = COUNTY_WORD.exec(normalizeName(text));
+  return match ? { name: match[1] ?? '', isParish: match[2] === 'parish' } : undefined;
+}
+
+/**
+ * Counties by name. `Roanoke, VA` is the city, since a county would be called `Roanoke County`.
+ * Without a state or the word County, only a full `Norfolk City` counts: a bare town name would
+ * otherwise land in Virginia.
+ */
+export function countiesNamed(text: string, state?: string): readonly CountyRow[] {
+  const named = readCountyName(text);
+  const inState = (rows: readonly CountyRow[] = []) =>
+    rows.filter((row) => state === undefined || row.state === state);
+  const { byBareCityName, byName } = counties();
+  if (named) {
+    const rows = inState(byName.get(compactName(named.name)));
+    const sameWord = rows.filter((row) => (row.state === 'LA') === named.isParish);
+    return state !== undefined || sameWord.length === 0 ? rows : sameWord;
+  }
+  const key = compactName(text);
+  if (state === undefined) {
+    return inState(byName.get(key)).filter((row) => row.county.endsWith(' City'));
+  }
+  const cities = inState(byBareCityName.get(key));
+  return cities.length > 0 ? cities : inState(byName.get(key));
+}
+
+/** `Cook County, IL`, `Orleans Parish, LA`, or `Norfolk City, VA`: text that gives this county again. */
+export function countyLabel(row: CountyRow): string {
+  const { county, state } = row;
+  if (state === 'DC') return county;
+  if (isIndependentCity(row)) return `${county}, ${state}`;
+  return `${county} ${state === 'LA' ? 'Parish' : 'County'}, ${state}`;
+}
+
+/** Whether a bare ID or code could also be read as a state or a listed ambiguous name. */
+function hasOtherReading(id: string): boolean {
+  return findAmbiguousName(id) !== undefined || readState(id) !== undefined;
+}
+
+/** What an ID looks like in the operators that give theirs a form of their own. */
+const ID_SHAPES: readonly (readonly [RegExp, OperatorId])[] = [
+  [/^(?:LZ|HB)_/, 'ERCOT'],
+  [/-APND$/, 'CAISO'],
+  [/^\.[ZH]\./, 'ISO-NE'],
+];
+
+/** The operator whose IDs look like this one, if any does. */
+export function marketOfShape(text: string): OperatorId | undefined {
+  const id = idForm(text);
+  return ID_SHAPES.find(([shape]) => shape.test(id))?.[1];
+}
+
+/**
+ * Text the resolver turns back into this point. A bundled point goes by its bare ID unless that has
+ * another reading. Any other node has its market in front, since whether another market uses the same
+ * ID depends on lists that change, except where the ID's shape names its market.
+ */
+export function pointText({ id, market }: Pick<LocationRecord, 'id' | 'market'>): string {
+  const bundled = findPoint(id);
+  const isBare = bundled
+    ? bundled.market === market && !hasOtherReading(id) && !regionsById.has(idForm(id))
+    : marketOfShape(id) === market;
+  return isBare ? id : `${market}:${id}`;
+}
+
+/** Text the resolver turns back into this region. `SC` alone is a state, so it comes as `EIA:SC`. */
+export function regionText({ key }: Pick<RegionMatch, 'key'>): string {
+  // A sub-region's key has a prefix of its own.
+  const isBare = key.includes(':') || (!hasOtherReading(key) && !findPoint(key));
+  return isBare ? key : `EIA:${key}`;
+}

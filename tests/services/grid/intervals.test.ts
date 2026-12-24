@@ -1,0 +1,407 @@
+/**
+ * @fileoverview Hourly means and summaries, weighted by time. The uneven hour is NYISO's 08:00 to
+ * 09:00 on 2026-11-05, with six labels off the five-minute grid. Expected means are worked by hand or
+ * by exact fractions outside this project.
+ * @module tests/services/grid/intervals
+ */
+
+import { describe, expect, it } from 'vitest';
+import {
+  forecastError,
+  holesIn,
+  hourlyGeneration,
+  hourlyLoad,
+  hourlyPrices,
+  summarizeGeneration,
+  summarizeLoad,
+  summarizePrices,
+  totalMw,
+} from '@/services/grid/intervals.js';
+import type { GenerationRow, PriceRow } from '@/services/grid/types.js';
+import { utc } from '../../helpers/clock.js';
+import { fixtureRows, usDateTime } from '../../helpers/fixtures.js';
+import { load, price, segment, series, span } from '../../helpers/series.js';
+
+/** Eastern Standard Time, which the November day in the fixture is on. */
+const EST_OFFSET_MS = 5 * 3_600_000;
+
+/** Every label ends an interval that began at the label before it. */
+function nyisoHour(): PriceRow[] {
+  const labels = fixtureRows('nyiso-realtime-zone-20261105-hour.csv').map((cells) => ({
+    endMs: usDateTime(cells[0] ?? '') + EST_OFFSET_MS,
+    price: Number(cells[3]),
+    loss: Number(cells[4]),
+  }));
+  return labels.slice(1).map(({ endMs, loss, price: usd }, index) => {
+    const startMs = labels[index]?.endMs ?? Number.NaN;
+    return { startMs, lengthSec: (endMs - startMs) / 1000, price: usd, loss };
+  });
+}
+
+const generation = (
+  start: string,
+  minutes: number,
+  mw: GenerationRow['mw'],
+  values: Partial<GenerationRow> = {},
+): GenerationRow => ({ startMs: utc(start), lengthSec: minutes * 60, mw, ...values });
+
+describe('hourlyPrices', () => {
+  it("weights NYISO's uneven intervals by their length", () => {
+    const rows = nyisoHour();
+    expect(rows).toHaveLength(18);
+    const [hour, ...more] = hourlyPrices(rows);
+    expect(more).toEqual([]);
+    expect(hour).toMatchObject({ startMs: utc('2026-11-05T13:00Z'), lengthSec: 3600 });
+    // The plain average of the 18 rows is 28.2906.
+    expect(hour?.price).toBeCloseTo(28.337541666666667, 10);
+    expect(hour?.loss).toBeCloseTo(1.44355, 10);
+  });
+
+  it('says how much of an hour with a hole had prices, and averages only that', () => {
+    const rows = [
+      price('2026-12-23T10:00Z', 15, 20),
+      price('2026-12-23T10:30Z', 5, 60),
+      price('2026-12-23T12:45Z', 15, 7),
+    ];
+    // (20 × 15 + 60 × 5) / 20. The empty hour from 11:00 has no row.
+    expect(hourlyPrices(rows)).toEqual([
+      { startMs: utc('2026-12-23T10:00Z'), lengthSec: 1200, price: 30 },
+      { startMs: utc('2026-12-23T12:00Z'), lengthSec: 900, price: 7 },
+    ]);
+  });
+
+  it('divides a row that crosses the hour, however many hours it crosses', () => {
+    const rows = [price('2026-12-23T10:50Z', 20, 30), price('2026-12-23T11:10Z', 120, 90)];
+    expect(hourlyPrices(rows)).toEqual([
+      { startMs: utc('2026-12-23T10:00Z'), lengthSec: 600, price: 30 },
+      // (30 × 10 + 90 × 50) / 60
+      { startMs: utc('2026-12-23T11:00Z'), lengthSec: 3600, price: 80 },
+      { startMs: utc('2026-12-23T12:00Z'), lengthSec: 3600, price: 90 },
+      { startMs: utc('2026-12-23T13:00Z'), lengthSec: 600, price: 90 },
+    ]);
+  });
+
+  it('averages a component over the intervals that publish it', () => {
+    const rows = [
+      price('2026-12-23T10:00Z', 30, 40, { energy: 35, congestion: 5, loss: 0 }),
+      price('2026-12-23T10:30Z', 30, 50),
+    ];
+    const [hour] = hourlyPrices(rows);
+    expect(hour).toEqual({
+      startMs: utc('2026-12-23T10:00Z'),
+      lengthSec: 3600,
+      price: 45,
+      energy: 35,
+      congestion: 5,
+      loss: 0,
+    });
+    expect(hour).not.toHaveProperty('ghg');
+  });
+
+  it("returns an hourly source's rows as they are", () => {
+    const rows = [price('2026-12-23T10:00Z', 60, 0.1 + 0.2), price('2026-12-23T11:00Z', 60, -3.33)];
+    const hours = hourlyPrices(rows);
+    expect(hours[0]).toBe(rows[0]);
+    expect(hours[1]).toBe(rows[1]);
+  });
+
+  it('keeps 25 hours of the day that repeats one', () => {
+    const startMs = utc('2026-11-01T04:00Z');
+    const rows = Array.from({ length: 300 }, (_, index) => ({
+      startMs: startMs + index * 300_000,
+      lengthSec: 300,
+      price: Math.floor(index / 12),
+    }));
+    expect(hourlyPrices(rows).map((row) => row.price)).toEqual(
+      Array.from({ length: 25 }, (_, hour) => hour),
+    );
+  });
+
+  it('has nothing for no rows', () => {
+    expect(hourlyPrices([])).toEqual([]);
+  });
+});
+
+describe('hourlyLoad', () => {
+  it('compares demand with the forecast for the same minutes of an hour in progress', () => {
+    const rows = [
+      load('2026-12-23T10:00Z', 20, { demandMw: 100, dayAheadForecastMw: 110 }),
+      load('2026-12-23T10:20Z', 40, { dayAheadForecastMw: 200 }),
+    ];
+    expect(hourlyLoad(rows)).toEqual([
+      {
+        startMs: utc('2026-12-23T10:00Z'),
+        lengthSec: 1200,
+        demandMw: 100,
+        dayAheadForecastMw: 110,
+      },
+    ]);
+  });
+
+  it('averages the forecasts of an hour with no demand yet', () => {
+    const rows = [
+      load('2026-12-23T10:00Z', 30, { latestForecastMw: 100, dayAheadForecastMw: 90 }),
+      load('2026-12-23T10:30Z', 30, { latestForecastMw: 200 }),
+    ];
+    expect(hourlyLoad(rows)).toEqual([
+      {
+        startMs: utc('2026-12-23T10:00Z'),
+        lengthSec: 3600,
+        latestForecastMw: 150,
+        dayAheadForecastMw: 90,
+      },
+    ]);
+  });
+
+  it('marks an hour estimated when any measured part of it is', () => {
+    const rows = [
+      load('2026-12-23T10:00Z', 30, { demandMw: 100 }),
+      load('2026-12-23T10:30Z', 30, { demandMw: 200, estimated: true, reportedDemandMw: 900 }),
+      load('2026-12-23T11:00Z', 30, { demandMw: 100 }),
+      load('2026-12-23T11:30Z', 30, { estimated: true, latestForecastMw: 5 }),
+    ];
+    const [marked, clean] = hourlyLoad(rows);
+    expect(marked).toMatchObject({ demandMw: 150, estimated: true, reportedDemandMw: 900 });
+    expect(clean).toEqual({ startMs: utc('2026-12-23T11:00Z'), lengthSec: 1800, demandMw: 100 });
+  });
+});
+
+describe('hourlyGeneration', () => {
+  it('averages each fuel over the intervals that report it, and imports beside them', () => {
+    const rows = [
+      generation('2026-12-23T10:00Z', 45, { wind: 100, battery: -40 }, { importsMw: 10 }),
+      generation(
+        '2026-12-23T10:45Z',
+        15,
+        { wind: 500, coal: 8 },
+        { importsMw: 50, estimatedFuels: ['coal'] },
+      ),
+    ];
+    expect(hourlyGeneration(rows)).toEqual([
+      {
+        startMs: utc('2026-12-23T10:00Z'),
+        lengthSec: 3600,
+        mw: { wind: 200, battery: -40, coal: 8 },
+        importsMw: 20,
+        estimatedFuels: ['coal'],
+      },
+    ]);
+  });
+
+  it('totals the fuels, with charging taken off and imports left out', () => {
+    expect(totalMw(generation('2026-12-23T10:00Z', 5, { wind: 100, battery: -40 }))).toBe(60);
+    expect(totalMw(generation('2026-12-23T10:00Z', 5, { wind: 1 }, { importsMw: 9 }))).toBe(1);
+    expect(totalMw(generation('2026-12-23T10:00Z', 5, {}))).toBe(0);
+  });
+});
+
+describe('forecastError', () => {
+  it('is demand minus the day-ahead forecast, or the latest where there is no other', () => {
+    const at = '2026-12-23T10:00Z';
+    const both = load(at, 60, { demandMw: 100, dayAheadForecastMw: 120, latestForecastMw: 99 });
+    expect(forecastError(both)).toEqual({ basis: 'day_ahead', errorMw: -20 });
+    expect(forecastError(load(at, 60, { demandMw: 100, latestForecastMw: 99 }))).toEqual({
+      basis: 'latest',
+      errorMw: 1,
+    });
+  });
+
+  it('is absent without demand or without a forecast', () => {
+    expect(forecastError(load('2026-12-23T10:00Z', 60, { demandMw: 1 }))).toBeUndefined();
+    expect(forecastError(load('2026-12-23T10:00Z', 60, { dayAheadForecastMw: 1 }))).toBeUndefined();
+  });
+});
+
+describe('summarizePrices', () => {
+  const window = span('2026-12-23T10:00Z', '2026-12-23T12:00Z');
+
+  it('uses native rows, so a five-minute spike stays the maximum', () => {
+    const rows = [
+      price('2026-12-23T10:00Z', 55, 20, { congestion: 2 }),
+      price('2026-12-23T10:55Z', 5, 2000, { congestion: 1900 }),
+      price('2026-12-23T11:00Z', 30, -5),
+    ];
+    const summary = summarizePrices(series(rows), window);
+    expect(summary).toEqual({
+      intervals: 3,
+      minutesCovered: 90,
+      minutesExpected: 120,
+      // (20 × 55 + 2000 × 5 − 5 × 30) / 90
+      mean: expect.closeTo(10_950 / 90, 10),
+      // (2 × 55 + 1900 × 5) / 60
+      meanCongestion: expect.closeTo(9_610 / 60, 10),
+      min: rows[2],
+      max: rows[1],
+      negativeIntervals: 1,
+      negativeMinutes: 30,
+    });
+  });
+
+  it('takes the earliest of equal extremes and counts zero as not negative', () => {
+    const rows = [
+      price('2026-12-23T10:00Z', 5, 0),
+      price('2026-12-23T10:05Z', 5, 9),
+      price('2026-12-23T10:10Z', 5, 0),
+      price('2026-12-23T10:15Z', 5, 9),
+    ];
+    const summary = summarizePrices(series(rows), window);
+    expect(summary?.min).toBe(rows[0]);
+    expect(summary?.max).toBe(rows[1]);
+    expect(summary?.negativeIntervals).toBe(0);
+  });
+
+  it('counts only the minutes inside the window', () => {
+    const rows = [price('2026-12-23T09:30Z', 60, 1), price('2026-12-23T11:45Z', 60, 1)];
+    expect(summarizePrices(series(rows), window)).toMatchObject({
+      minutesCovered: 45,
+      minutesExpected: 120,
+    });
+  });
+
+  it('reads every segment', () => {
+    const early = price('2026-12-23T10:00Z', 60, 10);
+    const late = price('2026-12-23T11:00Z', 60, 30);
+    const both = { gaps: [], segments: [segment([early]), segment([late])] };
+    expect(summarizePrices(both, window)).toMatchObject({ intervals: 2, mean: 20, max: late });
+  });
+
+  it('is absent for a series with no rows', () => {
+    expect(summarizePrices(series([]), window)).toBeUndefined();
+  });
+});
+
+describe('summarizeLoad', () => {
+  const window = span('2026-12-23T10:00Z', '2026-12-23T14:00Z');
+  const nowMs = utc('2026-12-23T12:30Z');
+
+  it('separates what was measured from what is only forecast', () => {
+    const rows = [
+      load('2026-12-23T10:00Z', 60, {
+        demandMw: 100,
+        dayAheadForecastMw: 90,
+        latestForecastMw: 500,
+        netInterchangeMw: -7,
+      }),
+      // Past, with only a forecast: a hole.
+      load('2026-12-23T11:00Z', 60, { dayAheadForecastMw: 80 }),
+      // In progress.
+      load('2026-12-23T12:00Z', 60, { dayAheadForecastMw: 300, latestForecastMw: 310 }),
+      load('2026-12-23T13:00Z', 30, { dayAheadForecastMw: 320 }),
+    ];
+    expect(summarizeLoad(series(rows), window, nowMs)).toEqual({
+      minutesCovered: 60 + 60 + 30,
+      minutesExpected: 240,
+      errorRows: 1,
+      estimatedRows: 0,
+      peak: {
+        startMs: utc('2026-12-23T10:00Z'),
+        mw: 100,
+        dayAheadForecastMw: 90,
+        errorMw: 10,
+        netInterchangeMw: -7,
+      },
+      forecastPeak: { basis: 'latest', mw: 500, startMs: utc('2026-12-23T10:00Z') },
+      meanDemandMw: 100,
+      meanErrorMw: 10,
+      meanAbsoluteErrorMw: 10,
+      errorBasis: 'day_ahead',
+    });
+  });
+
+  it('counts a forecast hour that ends right now as past', () => {
+    const rows = [load('2026-12-23T11:30Z', 60, { latestForecastMw: 1 })];
+    expect(summarizeLoad(series(rows), window, nowMs)?.minutesCovered).toBe(0);
+    expect(summarizeLoad(series(rows), window, nowMs - 1)?.minutesCovered).toBe(60);
+  });
+
+  it('weights errors by time, keeps their sign apart from their size, and says the bases mix', () => {
+    const rows = [
+      load('2026-12-23T10:00Z', 60, { demandMw: 110, dayAheadForecastMw: 100 }),
+      load('2026-12-23T11:00Z', 20, { demandMw: 70, latestForecastMw: 100 }),
+      load('2026-12-23T11:20Z', 40, { demandMw: 70, estimated: true }),
+    ];
+    expect(summarizeLoad(series(rows), window, nowMs)).toMatchObject({
+      errorBasis: 'mixed',
+      errorRows: 2,
+      estimatedRows: 1,
+      meanErrorMw: 0,
+      // (10 × 60 + 30 × 20) / 80
+      meanAbsoluteErrorMw: 15,
+      meanDemandMw: 90,
+    });
+  });
+
+  it('takes the earliest of equal peaks', () => {
+    const rows = [
+      load('2026-12-23T10:00Z', 60, { demandMw: 5, latestForecastMw: 6 }),
+      load('2026-12-23T11:00Z', 60, { demandMw: 5, latestForecastMw: 6 }),
+    ];
+    const summary = summarizeLoad(series(rows), window, nowMs);
+    expect(summary?.peak?.startMs).toBe(utc('2026-12-23T10:00Z'));
+    expect(summary?.forecastPeak?.startMs).toBe(utc('2026-12-23T10:00Z'));
+  });
+
+  it('finds a peak below zero, and is absent for a series with no rows', () => {
+    const rows = [load('2026-12-23T10:00Z', 60, { demandMw: -4 })];
+    expect(summarizeLoad(series(rows), window, nowMs)?.peak?.mw).toBe(-4);
+    expect(summarizeLoad(series([]), window, nowMs)).toBeUndefined();
+  });
+});
+
+describe('summarizeGeneration', () => {
+  const window = span('2026-12-23T10:00Z', '2026-12-23T11:00Z');
+
+  it('ranks fuels and shares out only what is generated', () => {
+    const rows = [
+      generation('2026-12-23T10:00Z', 30, { solar: 0, wind: 100, battery: -50, coal: 300 }),
+      generation('2026-12-23T10:30Z', 30, { solar: 0, wind: 300, battery: -150, coal: 300 }),
+    ];
+    expect(summarizeGeneration(series(rows), window)).toEqual({
+      minutesCovered: 60,
+      minutesExpected: 60,
+      averageTotalMw: 400,
+      fuels: [
+        { fuel: 'coal', averageMw: 300, share: 0.6 },
+        { fuel: 'wind', averageMw: 200, share: 0.4 },
+        { fuel: 'solar', averageMw: 0, share: 0 },
+        { fuel: 'battery', averageMw: -100 },
+      ],
+    });
+  });
+
+  it('gives no share when nothing is generated', () => {
+    const rows = [generation('2026-12-23T10:00Z', 60, { battery: -50, solar: 0 })];
+    expect(summarizeGeneration(series(rows), window)?.fuels).toEqual([
+      { fuel: 'solar', averageMw: 0 },
+      { fuel: 'battery', averageMw: -50 },
+    ]);
+  });
+
+  it('is absent for a series with no rows', () => {
+    expect(summarizeGeneration(series([]), window)).toBeUndefined();
+  });
+});
+
+describe('holesIn', () => {
+  const window = span('2026-12-23T10:00Z', '2026-12-23T12:00Z');
+
+  it('finds the holes before, between, and after rows', () => {
+    const rows = [price('2026-12-23T10:15Z', 15, 1), price('2026-12-23T11:00Z', 30, 1)];
+    expect(holesIn(rows, window)).toEqual([
+      span('2026-12-23T10:00Z', '2026-12-23T10:15Z'),
+      span('2026-12-23T10:30Z', '2026-12-23T11:00Z'),
+      span('2026-12-23T11:30Z', '2026-12-23T12:00Z'),
+    ]);
+  });
+
+  it('finds none when rows cover the window, even past its edges', () => {
+    const rows = [price('2026-12-23T09:30Z', 60, 1), price('2026-12-23T10:30Z', 120, 1)];
+    expect(holesIn(rows, window)).toEqual([]);
+  });
+
+  it('is the whole window without a row in it', () => {
+    expect(holesIn([], window)).toEqual([window]);
+    const outside = [price('2026-12-23T08:00Z', 60, 1), price('2026-12-23T13:00Z', 60, 1)];
+    expect(holesIn(outside, window)).toEqual([window]);
+  });
+});

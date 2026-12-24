@@ -1,0 +1,302 @@
+/**
+ * @fileoverview The `guidance` texts: what to do next about an item that came back without all of
+ * its data. `seriesGuidance()` covers every outcome of a series that was read. The other functions
+ * cover items that never reached one.
+ * @module mcp-server/tools/shared/guidance
+ */
+
+import type { ServerConfig } from '@/config/server-config.js';
+import { addDays, utcIso } from '@/services/grid/clock.js';
+import { missingGaps } from '@/services/grid/series.js';
+import type {
+  Gap,
+  GapReason,
+  Interval,
+  MarketType,
+  OperatorId,
+  Series,
+  SourceId,
+} from '@/services/grid/types.js';
+import type { RegionMatch } from '@/services/places/types.js';
+import { nextStart, priceOutcome } from './schemas.js';
+
+/** What a series holds. Prices go by their market type. */
+export type Asked = MarketType | 'demand' | 'generation';
+
+export interface SeriesQuestion {
+  asked: Asked;
+  /** The location's `id`, or the region's `key`, such as `PJM:CE`. */
+  id: string;
+  /**
+   * Set by a price-spike scan. A scan that ran out of time is sent again unchanged, because events
+   * from two part-windows would be measured against two different lines.
+   */
+  isScan?: boolean;
+  series: Series<Interval>;
+  /**
+   * Who was asked: the market for prices; for demand and generation, the operator where its own
+   * feed covers the window, else `EIA`. A gap that names its own source goes by that.
+   */
+  source: SourceId;
+}
+
+/** EIA authorities that report generation and never demand or a demand forecast. */
+export const GENERATION_ONLY_AUTHORITIES: ReadonlySet<string> = new Set([
+  'AVRN',
+  'DEAA',
+  'GRID',
+  'GWA',
+  'SEPA',
+  'SIKE',
+  'YAD',
+]);
+
+/** First day in EIA's half-year files. Demand by authority starts three years before the rest. */
+export const EIA_HISTORY_START = {
+  demand: '2015-07-01',
+  generation: '2018-07-01',
+  subRegionDemand: '2018-07-01',
+} as const;
+
+/** CAISO keeps this many months of prices. */
+export const CAISO_HISTORY_MONTHS = 39;
+
+/** First yearly price workbook for ERCOT's hubs and load zones. */
+export const ERCOT_HISTORY_START = '2010';
+
+/** ERCOT's price files for every other point are kept only this many days. */
+export const ERCOT_NODE_HISTORY_DAYS = { real_time: 7, day_ahead: 31 } as const satisfies Record<
+  MarketType,
+  number
+>;
+
+const isPriceType = (asked: Asked): asked is MarketType =>
+  asked === 'real_time' || asked === 'day_ahead';
+
+const today = (): string => new Date().toISOString().slice(0, 10);
+
+function monthsBefore(date: string, months: number): string {
+  const [year = 0, month = 0, day = 0] = date.split('-').map(Number);
+  // Date.UTC carries a month below zero into the years before.
+  return new Date(Date.UTC(year, month - 1 - months, day)).toISOString().slice(0, 10);
+}
+
+/** Where a source's history begins, when that is known. A `before_history` gap ends with the window. */
+function historyStart({ asked, id, source }: SeriesQuestion): string | undefined {
+  if (source === 'EIA') {
+    if (asked !== 'demand') return EIA_HISTORY_START.generation;
+    return id.includes(':') ? EIA_HISTORY_START.subRegionDemand : EIA_HISTORY_START.demand;
+  }
+  if (!isPriceType(asked)) return;
+  if (source === 'CAISO') return monthsBefore(today(), CAISO_HISTORY_MONTHS);
+  if (source !== 'ERCOT') return;
+  return /^(?:HB|LZ)_/.test(id)
+    ? ERCOT_HISTORY_START
+    : addDays(today(), -ERCOT_NODE_HISTORY_DAYS[asked]);
+}
+
+const HISTORY_POINTER =
+  'usgrid_list_reference with topic "history" lists how far back each source goes.';
+
+/** `<start> to <end>`, and how many more there are. */
+function spansOf([first, ...others]: readonly Gap[]): string {
+  if (!first) return 'part of the window';
+  const span = `${utcIso(first.startMs)} to ${utcIso(first.endMs)}`;
+  if (others.length === 0) return span;
+  return `${span} and ${others.length} more ${others.length === 1 ? 'span' : 'spans'} listed in gaps`;
+}
+
+/** The earliest time any of the gaps is expected to fill. */
+function availableFrom(gaps: readonly Gap[]): string | undefined {
+  const times = gaps.flatMap(({ availableFromMs }) => availableFromMs ?? []);
+  return times.length > 0 ? utcIso(Math.min(...times)) : undefined;
+}
+
+function publicationLagText(gaps: readonly Gap[]): string {
+  const expected = availableFrom(gaps);
+  return `SPP posts full real-time days about five days late${expected ? `; this one is expected ${expected}` : ''}. Until then, ask for day_ahead prices or for a span of up to 2 hours.`;
+}
+
+const keyText = (gaps: readonly Gap[], asked: Asked): string =>
+  needsEiaKeyGuidance(
+    asked === 'generation' ? 'generation' : 'demand',
+    gaps.find(({ availableThroughMs }) => availableThroughMs !== undefined)?.availableThroughMs,
+  );
+
+/** What to say when a reason explains the whole window. */
+function wholeWindowText(
+  reason: GapReason | undefined,
+  gaps: readonly Gap[],
+  question: SeriesQuestion,
+): string {
+  const { id, source } = question;
+  switch (reason) {
+    case 'publication_lag':
+      return publicationLagText(gaps);
+    case 'not_published_yet': {
+      const expected = availableFrom(gaps);
+      return expected
+        ? `${source} has not published this window yet; it is expected around ${expected}. Call again then, or ask for an earlier window.`
+        : `${source} has not published this window yet. Call again later, or ask for an earlier window.`;
+    }
+    case 'before_history': {
+      const start = historyStart(question);
+      const [gap] = gaps;
+      // A start inside the window asked for would contradict the source, so it isn't quoted.
+      const isBeforeStart = start && gap && utcIso(gap.startMs) < start;
+      return `${isBeforeStart ? `${source} starts at ${start}` : `${source} has nothing this far back`}. Ask for a later window; ${HISTORY_POINTER}`;
+    }
+    default:
+      return `${source} has nothing for ${id} in this window. Try another window, or check the id with usgrid_find_locations.`;
+  }
+}
+
+/** What to say about the holes one reason left in a series that has rows, or that stopped early. */
+function partText(
+  reason: GapReason,
+  gaps: readonly Gap[],
+  { asked, isScan, id, source }: SeriesQuestion,
+): string {
+  const spans = spansOf(gaps);
+  const those = gaps.length === 1 ? 'that window' : 'those windows';
+  switch (reason) {
+    case 'time_budget':
+    case 'row_ceiling':
+      return isScan && reason === 'time_budget'
+        ? 'Send the same call again to finish the scan; finished days are kept.'
+        : `Reading stopped at ${nextStart(gaps)}. Call again for this item with start set to that time to get the rest.`;
+    case 'upstream_unavailable':
+      return `${source} did not answer for ${spans}. Ask for ${those} again in a few minutes.`;
+    case 'publication_lag':
+      return publicationLagText(gaps);
+    case 'not_published_yet': {
+      const expected = availableFrom(gaps);
+      return `${source} has not published ${spans} yet${expected ? `; it is expected around ${expected}. Ask for ${those} again then.` : `. Ask for ${those} again later.`}`;
+    }
+    case 'needs_eia_key':
+      return keyText(gaps, asked);
+    case 'key_rejected':
+      return PJM_KEY_TEXT;
+    case 'before_history':
+      return `${source} starts at ${utcIso(Math.max(...gaps.map(({ endMs }) => endMs)))}, so nothing earlier is here; ${HISTORY_POINTER}`;
+    case 'missing_upstream':
+      return `${source} has nothing for ${id} from ${spans}. Asking again will not add it.`;
+  }
+}
+
+/** Reasons in the order a caller can act on them. */
+const PART_ORDER: readonly GapReason[] = [
+  'time_budget',
+  'row_ceiling',
+  'upstream_unavailable',
+  'publication_lag',
+  'not_published_yet',
+  'needs_eia_key',
+  'key_rejected',
+  'before_history',
+  'missing_upstream',
+];
+
+const NO_DATA_ORDER: readonly GapReason[] = [
+  'publication_lag',
+  'not_published_yet',
+  'before_history',
+  'missing_upstream',
+];
+
+/**
+ * What to do next about a series, whatever its outcome: `undefined` when it is complete. A partial
+ * series gets one sentence or two for each reason it has holes. Holes that EIA filled are left out.
+ */
+export function seriesGuidance(question: SeriesQuestion): string | undefined {
+  const { asked, id, series, source } = question;
+  const gaps = missingGaps(series);
+  const byReason = Map.groupBy(gaps, ({ reason }) => reason);
+  const outcome = priceOutcome(series);
+  switch (outcome) {
+    case 'ok':
+      return;
+    case 'partial':
+      return PART_ORDER.flatMap((reason) => {
+        const bySource = Map.groupBy(byReason.get(reason) ?? [], (gap) => gap.source ?? source);
+        return Array.from(bySource, ([who, found]) =>
+          partText(reason, found, { ...question, source: who }),
+        );
+      }).join(' ');
+    case 'upstream_unavailable':
+      return upstreamUnavailableGuidance(byReason.get(outcome)?.[0]?.source ?? source);
+    case 'needs_eia_key':
+      return keyText(byReason.get('needs_eia_key') ?? [], asked);
+    case 'price_not_covered':
+      return PJM_KEY_TEXT;
+    case 'no_data': {
+      if (asked === 'demand' && GENERATION_ONLY_AUTHORITIES.has(id)) {
+        return `${id} reports generation only. Call usgrid_get_generation.`;
+      }
+      const reason = NO_DATA_ORDER.find((candidate) => byReason.has(candidate));
+      const found = (reason && byReason.get(reason)) ?? [];
+      return wholeWindowText(reason, found, { ...question, source: found[0]?.source ?? source });
+    }
+  }
+}
+
+/** `upstream_unavailable`: the source failed and nothing was read. */
+export function upstreamUnavailableGuidance(source: SourceId): string {
+  return `${source} did not answer. Call again in a few minutes; other results in this response are complete.`;
+}
+
+/** `needs_eia_key`: the window is past the end of EIA's files. A key adds little to the fuel mix. */
+export function needsEiaKeyGuidance(
+  asked: 'demand' | 'generation',
+  availableThroughMs: number | undefined,
+): string {
+  const files =
+    availableThroughMs === undefined
+      ? "EIA's keyless files end before this window. Ask for an earlier one"
+      : `EIA's keyless files run through ${utcIso(availableThroughMs)}. Ask for a window ending by then`;
+  const text = `${files}, or have the operator of this server set EIA_API_KEY to add later hours.`;
+  return asked === 'generation'
+    ? `${text} Even with a key, EIA's fuel mix runs only to about the end of yesterday.`
+    : text;
+}
+
+const OTHER_DATA =
+  'Demand and generation are available from usgrid_get_load and usgrid_get_generation.';
+
+const PJM_KEY_TEXT = `PJM prices need a working PJM key on this server. ${OTHER_DATA}`;
+
+/** `price_not_covered`: a market this server gives no prices for, switched off or, for PJM, without a key. */
+export function priceNotCoveredGuidance(
+  market: OperatorId,
+  { disabledMarkets }: Pick<ServerConfig, 'disabledMarkets'>,
+): string {
+  return market === 'PJM' && !disabledMarkets.has(market)
+    ? PJM_KEY_TEXT
+    : `${market} prices are switched off on this server. ${OTHER_DATA}`;
+}
+
+type NamedRegion = Pick<RegionMatch, 'key' | 'name' | 'subRegionName'>;
+
+/** `Commonwealth Edison (PJM:CE)`. */
+const regionLabel = ({ key, name, subRegionName }: NamedRegion): string =>
+  `${subRegionName ?? name} (${key})`;
+
+/** `no_market`: the area has no locational price. */
+export function noMarketGuidance(region: NamedRegion): string {
+  return `${regionLabel(region)} has no locational market price. Call usgrid_get_load or usgrid_get_generation for its demand and fuel mix.`;
+}
+
+/** `forecast_not_published`: no keyless wind and solar forecast for the region. */
+export function forecastNotPublishedGuidance(region: NamedRegion): string {
+  return `No public wind and solar forecast covers ${regionLabel(region)}. CAISO, ERCOT, and SPP publish one.`;
+}
+
+/** `no_data` for a point whose `marketTypes` lack `day_ahead`, such as many western load points. */
+export function realTimeOnlyGuidance(): string {
+  return 'This point has real-time prices only. Call again with market_type "real_time".';
+}
+
+/** `ambiguous`, beside the candidates. */
+export function ambiguousGuidance(): string {
+  return 'Call again with one of the candidate ids.';
+}
