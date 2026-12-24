@@ -1,6 +1,7 @@
 /**
  * @fileoverview Runs one SELECT over the tables that `stage: true` stored, a page at a time. The
- * framework's SQL gate refuses everything that isn't a read of those tables.
+ * framework's SQL gate refuses everything that isn't a read of those tables, and the bridge what is
+ * past the limits of one call.
  * @module mcp-server/tools/definitions/dataframe-query
  */
 
@@ -13,6 +14,7 @@ import { getCanvasBridge } from '@/services/canvas-bridge/canvas-bridge.js';
 
 /** The framework serves no more rows than this from one query. */
 const QUERY_LIMIT_CAP = 10_000;
+const MOST_SQL_CHARACTERS = 10_000;
 
 /** One line of a Markdown table cell. NULL is written out, so it can't be read as empty text. */
 function valueCell(value: unknown): string {
@@ -46,7 +48,7 @@ export const dataframeQueryTool = tool('usgrid_dataframe_query', {
     {
       reason: 'invalid_sql',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'The SELECT has a syntax error, or names a column or function that does not exist.',
+      when: 'The SELECT has a syntax error, names a column or function that does not exist, or groups in more than 64 ways.',
       recovery:
         'Correct what the message names. usgrid_dataframe_describe lists the columns of a table.',
       thrownBy: 'service',
@@ -82,8 +84,9 @@ export const dataframeQueryTool = tool('usgrid_dataframe_query', {
     {
       reason: 'denied_function',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'The SQL calls a function that reads files, settings, or SQL text.',
-      recovery: 'Remove the function the message names and read only the stored tables.',
+      when: 'The SQL calls a function that reads files, settings, or SQL text, waits, or makes a long value or many rows from a count.',
+      recovery:
+        'Remove the function the message names. Joins, aggregates, window functions, and date and text functions over the stored tables work.',
       thrownBy: 'service',
     },
     {
@@ -117,6 +120,21 @@ export const dataframeQueryTool = tool('usgrid_dataframe_query', {
       thrownBy: 'service',
     },
     {
+      reason: 'result_too_large',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'The page holds more than 8 MB, or the SELECT returns more than 500 columns.',
+      recovery: 'Send a lower limit and page with offset, or select fewer columns.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'sql_busy',
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      when: 'Two other queries are running, and this one got no turn within 15 seconds or found eight waiting.',
+      retryable: true,
+      recovery: 'Wait a few seconds, then send the same query again.',
+      thrownBy: 'service',
+    },
+    {
       reason: 'query_timeout',
       code: JsonRpcErrorCode.Timeout,
       when: 'The query ran past the time one call has.',
@@ -131,6 +149,7 @@ export const dataframeQueryTool = tool('usgrid_dataframe_query', {
     sql: z
       .string()
       .min(1)
+      .max(MOST_SQL_CHARACTERS)
       .describe(
         "One SELECT. Tables are the df_ names returned in dataset. For the hourly gap between real-time and day-ahead prices, stage them with interval \"hourly\" and join the table to itself on location_id and interval_start, with market_type 'real_time' on one side and 'day_ahead' on the other. interval_start is UTC without a zone, so the last six hours are WHERE interval_start > (now() - INTERVAL 6 HOUR) AT TIME ZONE 'UTC'.",
       ),

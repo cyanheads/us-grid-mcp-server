@@ -143,6 +143,22 @@ describe('a result', () => {
     ]);
   });
 
+  it('keeps a column named like a part of every object, and refuses the one name it can’t', async () => {
+    const { store } = await openHours();
+    const result = await ask(store, { sql: 'SELECT 1 AS "constructor", 2 AS "toString"' });
+    expect(result.structured.columns).toEqual(['constructor', 'toString']);
+    expect(Object.entries((result.structured.rows as object[])[0] ?? {})).toEqual([
+      ['constructor', 1],
+      ['toString', 2],
+    ]);
+    expect(shownRows(result)).toEqual([['1', '2']]);
+    const error = toldError(await ask(store, { sql: 'SELECT 1 AS "__proto__", 2 AS b' }));
+    expect(error).toMatchObject({
+      message: 'A column of the result cannot be named "__proto__".',
+      data: { reason: 'invalid_sql', recovery: { hint: 'Give the column another name with AS.' } },
+    });
+  });
+
   it('keeps a column name with Markdown in it, and both of two alike', async () => {
     const { store, table } = await openHours();
     const result = await ask(store, {
@@ -236,6 +252,7 @@ describe('pages', () => {
     [{ sql: 'SELECT 1', limit: 2.5 }, 'limit'],
     [{ sql: 'SELECT 1', offset: -1 }, 'offset'],
     [{ sql: '' }, 'sql'],
+    [{ sql: `SELECT ${'1'.padEnd(9_994)}` }, 'sql'],
   ])('are refused for %j', async (input, field) => {
     const { store } = await openHours();
     const { isError, structured, text } = await ask(store, input);
@@ -254,6 +271,8 @@ describe('a refusal', () => {
     ['non_select_statement', ValidationError, 'DROP TABLE T', 'SELECT'],
     ['multi_statement', ValidationError, 'SELECT 1; SELECT 2', 'one SELECT'],
     ['denied_function', ValidationError, "SELECT * FROM read_csv('/etc/hosts')", 'Remove'],
+    ['denied_function', ValidationError, "SELECT repeat('x', 3) FROM T", 'bar(x, 0, 100, 20)'],
+    ['denied_function', ValidationError, 'SELECT list_resize([1], 3)', 'window functions'],
     ['sql_read_only', ValidationError, "SELECT * FROM '/etc/hosts'", 'usgrid_dataframe_describe'],
     [
       'system_catalog_access',
@@ -274,6 +293,48 @@ describe('a refusal', () => {
     expect(result.text).not.toContain('Canvas table');
     // A reader of the text alone can still tell what is stored.
     expect(shownTables(result.text)).toEqual([]);
+  });
+
+  it('for a page over 8 MB says how many of its rows fit, and those come', async () => {
+    const { store, table } = await openHours();
+    const sql = `SELECT i::INTEGER AS i, name FROM range(20) t(i), (SELECT string_agg(location_name, '') AS name FROM ${table}, range(20000)) ORDER BY i`;
+    const error = toldError(await ask(store, { sql }));
+    expect(error).toMatchObject({
+      code: ValidationError,
+      message: 'These 20 rows hold 19.2 MB, and one call returns at most 8 MB.',
+      data: {
+        reason: 'result_too_large',
+        recovery: { hint: 'Send limit 8 or lower, or select fewer columns.' },
+      },
+    });
+    const page = await ask(store, { sql, limit: 8 });
+    expect(page.structured).toMatchObject({ next_offset: 8, truncated: true });
+    expect(page.structured.rows).toHaveLength(8);
+    // The heading, the rule under it, and a line for each row with its whole name.
+    const lines = page.text.split('\n').filter((line) => line.startsWith('|'));
+    expect(lines.slice(2).map((line) => line.split('Capital').length - 1)).toEqual(
+      Array(8).fill(60_000),
+    );
+  });
+
+  it('without a turn says to send the same query again', async () => {
+    stopClock('2026-12-24T08:00:00Z');
+    const { store } = await openHours();
+    const endless =
+      'SELECT count(*) FROM range(1000000000) a, range(1000000000) b WHERE a.range % 7 = b.range % 5';
+    const running = Array.from({ length: 10 }, () => ask(store, { sql: endless }));
+    expect(toldError(await ask(store, { sql: 'SELECT 1' }))).toMatchObject({
+      code: ServiceUnavailable,
+      message: 'This server is running as many queries as it can.',
+      data: {
+        reason: 'sql_busy',
+        retryable: true,
+        recovery: { hint: 'Wait a few seconds, then send the same query again.' },
+      },
+    });
+    await vi.advanceTimersByTimeAsync(45_000);
+    const reasons = (await Promise.all(running)).map((result) => toldError(result).data.reason);
+    expect(reasons).toEqual(['query_timeout', 'query_timeout', ...Array(8).fill('sql_busy')]);
   });
 
   it('for a table that is gone names it and the way to get it back', async () => {

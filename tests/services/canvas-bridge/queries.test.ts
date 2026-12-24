@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
-import type { QueryPage } from '@/services/canvas-bridge/canvas-bridge.js';
+import type { QueryPage } from '@/services/canvas-bridge/caller-sql.js';
 import { restoreClockAfterEach, stopClock, utc } from '../../helpers/clock.js';
 import { price, series } from '../../helpers/series.js';
 import { openTableStore, type TableStore } from '../../helpers/table-store.js';
@@ -302,22 +302,23 @@ describe('a statement that tries', () => {
       message: expect.stringContaining('"prise" not found'),
       data: { recovery: { hint: expect.stringContaining('usgrid_dataframe_describe') } },
     });
-    // The statement runs inside brackets that the caller never sees.
+    // The columns are asked for with a word before it that the caller never sees.
     for (const sql of [`SELECT prise FROM ${table}`, `SELECT price FROM ${table} WHERE`]) {
       const { message } = await refusal(store, sql);
       expect(message).toContain(`LINE 1: ${sql}`);
-      expect(message).not.toContain('SELECT * FROM (');
+      expect(message).not.toContain('DESCRIBE');
+      // DuckDB's line of carets lines up with nothing once spaces are written as `&#32;`.
+      expect(message).not.toContain('^');
     }
   });
 
-  it('is told of a value that can’t be converted in the words it was sent', async () => {
+  it('is told of a value that can’t be converted by the value and its column', async () => {
     const { store, table } = await openDay();
     const sql = `SELECT CAST(location_name AS DOUBLE) FROM ${table}`;
     const { message } = await refusal(store, sql);
-    expect(message).toMatch(/Could not convert string 'Capital \(Zone F\)' to DOUBLE/);
-    // Without DuckDB's line of carets, which lines up with nothing once spaces are written as `&#32;`.
-    expect(message).toContain(`LINE 1: ${sql}`);
-    expect(message).not.toContain('^');
+    expect(message).toMatch(
+      /Could not convert string 'Capital \(Zone F\)' to DOUBLE .*location_name$/,
+    );
   });
 
   it('is told that a word is no SQL, that it is empty, or that a value was left out', async () => {
@@ -327,6 +328,7 @@ describe('a statement that tries', () => {
       'The SQL could not be parsed: no statement starts with "SELEC".',
     );
     expect(await said(' -- later\n')).toBe('The SQL has no statement in it.');
+    expect(await said(`SELECT price FROM ${table}\0`)).toBe('The SQL has a NUL character in it.');
     expect(await said(`SELECT price FROM ${table} WHERE price > $1`)).toBe(
       'The SELECT has a parameter, such as ? or $1, and this tool takes no values for one.',
     );

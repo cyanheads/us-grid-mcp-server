@@ -6,22 +6,10 @@
  */
 
 import type { Context } from '@cyanheads/mcp-ts-core';
-import type {
-  CanvasInstance,
-  ColumnSchema,
-  DataCanvas,
-  QueryResult,
-} from '@cyanheads/mcp-ts-core/canvas';
+import type { CanvasInstance, ColumnSchema, DataCanvas } from '@cyanheads/mcp-ts-core/canvas';
 import type { AppConfig } from '@cyanheads/mcp-ts-core/config';
-import {
-  JsonRpcErrorCode,
-  McpError,
-  notFound,
-  timeout,
-  validationError,
-} from '@cyanheads/mcp-ts-core/errors';
+import { JsonRpcErrorCode, McpError, notFound } from '@cyanheads/mcp-ts-core/errors';
 import { idGenerator } from '@cyanheads/mcp-ts-core/utils';
-import { CALL_BUDGET_MS, createCallScope } from '@/services/grid/call-scope.js';
 import { localIso, wallAt } from '@/services/grid/clock.js';
 import { FUELS } from '@/services/grid/fuels.js';
 import { forecastError, totalMw } from '@/services/grid/intervals.js';
@@ -39,6 +27,8 @@ import type {
 } from '@/services/grid/types.js';
 import { pointText, regionText } from '@/services/places/bundled-places.js';
 import type { RegionMatch } from '@/services/places/types.js';
+import { CallerSql, type PageRequest, type QueryPage } from './caller-sql.js';
+import { reasonOf } from './sql-errors.js';
 
 const HOUR_MS = 3_600_000;
 const TABLE_LIFE_MS = 24 * HOUR_MS;
@@ -284,149 +274,10 @@ function parseTableName(name: string): string | undefined {
   return parts?.[1] && `df_${parts[1].toUpperCase()}`;
 }
 
-/* ── Queries ────────────────────────────────────────────────────────── */
-
-export interface PageRequest {
-  limit: number;
-  offset: number;
-}
-
-export interface QueryPage extends Pick<QueryResult, 'columns' | 'rows'> {
-  /** Whether rows remain after this page. */
-  hasMore: boolean;
-}
-
-/** `sql` without the semicolons and spaces it ends with. A `;` that ends a comment goes too. */
-function withoutFinalSemicolon(sql: string): string {
-  let end = sql.length;
-  while (end > 0 && /[;\s]/.test(sql.charAt(end - 1))) end--;
-  return sql.slice(0, end);
-}
-
-const COMMENT = /--.*|\/\*[\s\S]*?\*\//;
-/** A string, a quoted name, or a comment: a mark inside one means nothing to the statement. */
-const QUOTED = new RegExp(`'(?:[^']|'')*'|"(?:[^"]|"")*"|${COMMENT.source}`);
-/** Every `mark`, and every stretch that could hold one that doesn't count. */
-const outsideQuotes = (mark: RegExp): RegExp => new RegExp(`${QUOTED.source}|${mark.source}`, 'g');
-
-const SEMICOLON_OR_TEXT = outsideQuotes(/;/);
-
-/** Where the last semicolon that ends a statement is. */
-const finalSemicolon = (sql: string): number | undefined =>
-  Array.from(sql.matchAll(SEMICOLON_OR_TEXT)).findLast(([token]) => token === ';')?.index;
-
-/** The refusals that can be about the brackets around a statement and not the statement. */
-const SHAPE_REASONS: ReadonlySet<unknown> = new Set([
-  'invalid_sql',
-  'sql_parse_error',
-  'multi_statement',
-  'non_select_statement',
-]);
-
-const reasonOf = (error: unknown): unknown =>
-  error instanceof McpError ? error.data?.reason : undefined;
-
-const BRACKET_OR_TEXT = outsideQuotes(/[()]/);
-
-/**
- * Whether a bracket closes that the statement never opened. It would close the wrapper's, and make
- * one SELECT out of two halves that are none.
- */
-function closesWrapper(sql: string): boolean {
-  let depth = 0;
-  for (const [token] of sql.matchAll(BRACKET_OR_TEXT)) {
-    if (token === '(') depth++;
-    else if (token === ')' && --depth < 0) return true;
-  }
-  return false;
-}
-
-/** The words that start a statement in DuckDB. */
-const STATEMENT_WORDS: ReadonlySet<string> = new Set(
-  'ALTER ANALYZE ATTACH BEGIN CALL CHECKPOINT COMMENT COMMIT COPY CREATE DEALLOCATE DELETE DESC DESCRIBE DETACH DROP END EXECUTE EXPLAIN EXPORT FORCE FROM IMPORT INSERT INSTALL LOAD MERGE PIVOT PIVOT_WIDER PRAGMA PREPARE REINDEX RESET ROLLBACK SELECT SET SHOW START SUMMARIZE TABLE TRUNCATE UNPIVOT UPDATE USE VACUUM VALUES WITH'.split(
-    ' ',
-  ),
-);
-/** The ones that start a read. */
-const READ_WORDS: ReadonlySet<string> = new Set(['FROM', 'SELECT', 'TABLE', 'VALUES', 'WITH']);
-
-const TEXT_OR_PARAMETER = outsideQuotes(/\?|\$\w+/);
-const COMMENTS = new RegExp(COMMENT.source, 'g');
-
-/**
- * The gate says "not a SELECT" of all it can't parse. This says what is wrong where that isn't it.
- * `undefined` for a statement of another kind.
- */
-function notSelectError(sql: string, options: ErrorOptions): McpError | undefined {
-  const tokens = Array.from(sql.matchAll(TEXT_OR_PARAMETER), ([token]) => token);
-  const code = sql.replace(COMMENTS, ' ').trim();
-  const invalid = (message: string, reason: string, hint: string, literals: string[] = []) =>
-    validationError(message, { reason, recovery: { hint } }, { ...options, literals });
-  if (/^[;\s]*$/.test(code)) {
-    return invalid(
-      'The SQL has no statement in it.',
-      'sql_parse_error',
-      'Send one SELECT over a stored table.',
-    );
-  }
-  const word = /^\(*\s*([^\s(;]+)/.exec(code)?.[1] ?? '';
-  if (!STATEMENT_WORDS.has(word.toUpperCase())) {
-    return invalid(
-      `The SQL could not be parsed: no statement starts with "${word}".`,
-      'sql_parse_error',
-      'Start with SELECT, WITH, or FROM.',
-      [word],
-    );
-  }
-  const hasParameter = tokens.some((token) => token === '?' || token.startsWith('$'));
-  return READ_WORDS.has(word.toUpperCase()) && hasParameter
-    ? invalid(
-        'The SELECT has a parameter, such as ? or $1, and this tool takes no values for one.',
-        'invalid_sql',
-        'Write the value itself into the SQL.',
-      )
-    : undefined;
-}
-
-/** How the framework's hints name a describe tool, since it can't know what a server calls it. */
-const GENERIC_DESCRIBE_TOOL = "this server's dataframe-describe tool";
-
-/** What `query()` puts before a statement, to page it. */
-const WRAPPER = 'SELECT * FROM (';
-/** DuckDB quotes the line at fault. The wrapper isn't the caller's. */
-const QUOTED_WRAPPER = /^(LINE 1: )SELECT \* FROM \(/m;
-/** Below that line, DuckDB points at the fault. It lines up only in a fixed-width font. */
-const CARETS = /\n *\^+ *(?=\n|$)/g;
-
-/** The gate's error in this server's words. A missing table takes the hint in the tool's contract. */
-function toCallerError(error: unknown, sql: string): unknown {
-  if (!(error instanceof McpError)) return error;
-  // `binderMessage` is the message again, wrapper and all.
-  const { binderMessage: _, recovery, ...data } = error.data ?? {};
-  const options = { cause: error, ...(error.literals && { literals: error.literals }) };
-  if (data.reason === 'non_select_statement') {
-    const clearer = notSelectError(sql, options);
-    if (clearer) return clearer;
-  }
-  if (data.reason === 'missing_table') {
-    return notFound(`No table named "${data.tableName}" is stored.`, data, options);
-  }
-  const hint = (recovery as { hint?: unknown } | undefined)?.hint;
-  if (typeof hint !== 'string') return error;
-  return new McpError(
-    error.code,
-    error.message.replace(QUOTED_WRAPPER, '$1').replace(CARETS, ''),
-    {
-      ...data,
-      recovery: { hint: hint.replaceAll(GENERIC_DESCRIBE_TOOL, 'usgrid_dataframe_describe') },
-    },
-    options,
-  );
-}
-
 /* ── The bridge ─────────────────────────────────────────────────────── */
 
 export class CanvasBridge {
+  readonly #callerSql = new CallerSql();
   readonly #canvas: DataCanvas | undefined;
 
   /**
@@ -522,45 +373,12 @@ export class CanvasBridge {
   /**
    * One page of a SELECT over the stored tables.
    *
-   * @throws {McpError} The SQL gate's own reason; `missing_table` when nothing is stored; a
-   * `Timeout` with reason `query_timeout` past the call budget.
+   * @throws {McpError} `missing_table` when nothing is stored, and as `CallerSql.read()` does.
    */
-  async query(ctx: Context, sql: string, { limit, offset }: PageRequest): Promise<QueryPage> {
+  async query(ctx: Context, sql: string, page: PageRequest): Promise<QueryPage> {
     const canvas = await this.#liveCanvas(ctx);
     if (!canvas) throw notFound('No table is stored.', { reason: 'missing_table' });
-    const { signal } = createCallScope(ctx);
-    const run = (statement: string, rowLimit: number) =>
-      canvas.query(statement, { rowLimit, signal, denySystemCatalogs: true });
-    // The line break ends a closing `--` comment before the bracket. `LIMIT` asks for one row more
-    // than `rowLimit` keeps, and `truncated` says whether that row exists.
-    const page = async (statement: string): Promise<QueryPage> => {
-      const { columns, rows, truncated } = await run(
-        `${WRAPPER}${statement}\n) LIMIT ${limit + 1} OFFSET ${offset}`,
-        limit,
-      );
-      return { columns, rows, hasMore: truncated === true };
-    };
-    try {
-      // The gate then refuses the statement as it was sent, in words about it.
-      if (closesWrapper(sql)) await run(sql, 1);
-      return await page(withoutFinalSemicolon(sql)).catch(async (error: unknown) => {
-        if (!SHAPE_REASONS.has(reasonOf(error))) throw error;
-        // Asked about the statement alone, the gate names the real fault, in the caller's words.
-        await run(sql, 1);
-        // It passed, so the brackets were at fault: a comment follows the final semicolon.
-        const end = finalSemicolon(sql);
-        if (end === undefined) throw error;
-        return page(sql.slice(0, end));
-      });
-    } catch (error) {
-      ctx.signal.throwIfAborted();
-      if (!signal.aborted) throw toCallerError(error, sql);
-      throw timeout(
-        `The query was stopped after ${CALL_BUDGET_MS / 1000} seconds.`,
-        { reason: 'query_timeout' },
-        { cause: error },
-      );
-    }
+    return await this.#callerSql.read(ctx, canvas, sql, page);
   }
 
   /** Whether the table was there to remove. */
