@@ -1,0 +1,369 @@
+{
+ "lastUpdated": "2026-12-23 22:51:00-0600",
+ "monthlyCapacity": {
+  "Power Storage": 21136,
+  "Solar": 40812,
+  "Wind": 40820,
+  "Hydro": 579,
+  "Other": 0,
+  "Natural Gas": 69555,
+  "Coal and Lignite": 13705,
+  "Nuclear": 5268
+ },
+ "data": {
+  "2026-12-23": {
+   "2026-12-23 22:00:00-0600": {
+    "Coal and Lignite": {
+     "gen": 8864.6953125
+    },
+    "Hydro": {
+     "gen": 131
+    },
+    "Nuclear": {
+     "gen": 5108.8134765625
+    },
+    "Other": {
+     "gen": 0
+    },
+    "Power Storage": {
+     "gen": 554.419799804688
+    },
+    "Solar": {
+     "gen": 0.952140331268311
+    },
+    "Wind": {
+     "gen": 13291.32421875
+    },
+    "Natural Gas": {
+     "gen": 31700.681015014645
+    },
+    "Power Storage Charging": {
+     "gen": 0
+    },
+    "Power Storage Discharging": {
+     "gen": 554.419799804688
+    }
+   },
+   "2026-12-23 22:05:00-0600": {
+    "Coal and Lignite": {
+     "gen": 8845.908203125
+    },
+    "Hydro": {
+     "gen": 131
+    },
+    "Nuclear": {
+     "gen": 5108.216796875
+    },
+    "Other": {
+     "gen": 0
+    },
+    "Power Storage": {
+     "gen": 586.888732910156
+    },
+    "Solar": {
+     "gen": 0.858952403068542
+    },
+    "Wind": {
+     "gen": 13157.326171875
+    },
+    "Natural Gas": {
+     "gen": 31706.66630554198
+    },
+    "Power Storage Charging": {
+     "gen": 0
+    },
+    "Power Storage Discharging": {
+     "gen": 586.888732910156
+    }
+   },
+   "2026-12-23 22:10:00-0600": {
+    "Coal and Lignite": {
+     "gen": 8871.01953125
+    },
+    "Hydro": {
+     "gen": 130.0029296875
+    },
+    "Nuclear": {
+     "gen": 5109.4990234375
+    },
+    "Other": {
+     "gen": 0
+    },
+    "Power Storage": {
+     "gen": 355.49267578125
+    },
+    "Solar": {
+     "gen": 0.825259923934937
+    },
+    "Wind": {
+     "gen": 13191.1865234375
+    },
+    "Natural Gas": {
+     "gen": 31750.886413574233
+    },
+    "Power Storage Charging": {
+     "gen": 0
+    },
+    "Power Storage Discharging": {
+     "gen": 355.49267578125
+    }
+   },
+   "2026-12-23 22:15:00-0600": {
+    "Coal and Lignite": {
+     "gen": 8873.71484375
+    },
+    "Hydro": {
+     "gen": 132
+    },
+    "Nuclear": {
+     "gen": 5108.44482421875
+    },
+    "Other": {
+     "gen": 0
+    },
+    "Power Storage": {
+     "gen": 488.052673339844
+    },
+    "Solar": {
+     "gen": 0.894026339054108
+    },
+    "Wind": {
+     "gen": 13169.1640625
+    },
+    "Natural Gas": {
+     "gen": 31648.998886108402
+    },
+    "Power Storage Charging": {
+     "gen": 0
+    },
+    "Power Storage Discharging": {
+     "gen": 488.052673339844
+    }
+   },
+   "2026-12-23 22:20:00-0600": {
+    "Coal and Lignite": {
+     "gen": 8844.771484375
+    },
+    "Hydro": {
+     "gen": 130
+    },
+    "Nuclear": {
+     "gen": 5111.74560546875
+    },
+    "Other": {
+     "gen": 0
+    },
+    "Power Storage": {
+     "gen": 241.647354125977
+    },
+    "Solar": {
+     "gen": 0.829317331314087
+    },
+    "Wind": {
+     "gen": 13119.5634765625
+    },
+    "Natural Gas": {
+     "gen": 31693.758544921875
+    },
+    "Power Storage Charging": {
+     "gen": 0
+    },
+    "Power Storage Discharging": {
+     "gen": 241.647354125977
+    }
+   },
+   "2026-12-23 22:25:00-0600": {
+    "Coal and Lignite": {
+     "gen": 8860.0322265625
+    },
+    "Hydro": {
+     "gen": 130
+    },
+    "Nuclear": {
+     "gen": 5111.37548828125
+    },
+    "Other": {
+     "gen": 0
+    },
+    "Power Storage": {
+     "gen": 354.140228271484
+    },
+    "Solar": {
+     "gen": 0.624503016471863
+    },
+    "Wind": {
+     "gen": 13071.763671875
+    },
+    "Natural Gas": {
+     "gen": 31671.12251281739
+    },
+    "Power Storage Charging": {
+     "gen": 0
+    },
+    "Power Storage Discharging": {
+     "gen": 354.140228271484
+    }
+   },
+   "2026-12-23 22:30:00-0600": {
+    "Coal and Lignite": {
+     "gen": 8848.61328125
+    },
+    "Hydro": {
+     "gen": 131
+    },
+    "Nuclear": {
+     "gen": 5109.455078125
+    },
+    "Other": {
+     "gen": 0
+    },
+    "Power Storage": {
+     "gen": 350.327117919922
+    },
+    "Solar": {
+     "gen": 0.664349973201752
+    },
+    "Wind": {
+     "gen": 13147.9541015625
+    },
+    "Natural Gas": {
+     "gen": 31681.955596923828
+    },
+    "Power Storage Charging": {
+     "gen": 0
+    },
+    "Power Storage Discharging": {
+     "gen": 350.327117919922
+    }
+   },
+   "2026-12-23 22:35:00-0600": {
+    "Coal and Lignite": {
+     "gen": 8846.8515625
+    },
+    "Hydro": {
+     "gen": 131
+    },
+    "Nuclear": {
+     "gen": 5109.95654296875
+    },
+    "Other": {
+     "gen": 0
+    },
+    "Power Storage": {
+     "gen": 464.980285644531
+    },
+    "Solar": {
+     "gen": 0.722008585929871
+    },
+    "Wind": {
+     "gen": 13026.2138671875
+    },
+    "Natural Gas": {
+     "gen": 31650.81364440919
+    },
+    "Power Storage Charging": {
+     "gen": 0
+    },
+    "Power Storage Discharging": {
+     "gen": 464.980285644531
+    }
+   },
+   "2026-12-23 22:40:00-0600": {
+    "Coal and Lignite": {
+     "gen": 8721.470703125
+    },
+    "Hydro": {
+     "gen": 131
+    },
+    "Nuclear": {
+     "gen": 5110.36669921875
+    },
+    "Other": {
+     "gen": 0
+    },
+    "Power Storage": {
+     "gen": 599.548706054687
+    },
+    "Solar": {
+     "gen": 0.96711665391922
+    },
+    "Wind": {
+     "gen": 12966.4560546875
+    },
+    "Natural Gas": {
+     "gen": 31599.921875000004
+    },
+    "Power Storage Charging": {
+     "gen": 0
+    },
+    "Power Storage Discharging": {
+     "gen": 599.548706054687
+    }
+   },
+   "2026-12-23 22:45:00-0600": {
+    "Coal and Lignite": {
+     "gen": 8642.4384765625
+    },
+    "Hydro": {
+     "gen": 131
+    },
+    "Nuclear": {
+     "gen": 5109.80322265625
+    },
+    "Other": {
+     "gen": 0
+    },
+    "Power Storage": {
+     "gen": 544.717651367188
+    },
+    "Solar": {
+     "gen": 0.599383592605591
+    },
+    "Wind": {
+     "gen": 12931.0751953125
+    },
+    "Natural Gas": {
+     "gen": 31591.20458984376
+    },
+    "Power Storage Charging": {
+     "gen": 0
+    },
+    "Power Storage Discharging": {
+     "gen": 544.717651367188
+    }
+   },
+   "2026-12-23 22:50:00-0600": {
+    "Coal and Lignite": {
+     "gen": 8593.041015625
+    },
+    "Hydro": {
+     "gen": 130
+    },
+    "Nuclear": {
+     "gen": 5109.4765625
+    },
+    "Other": {
+     "gen": 0
+    },
+    "Power Storage": {
+     "gen": 479.911010742187
+    },
+    "Solar": {
+     "gen": 0.845336675643921
+    },
+    "Wind": {
+     "gen": 12864.8349609375
+    },
+    "Natural Gas": {
+     "gen": 31615.647705078132
+    },
+    "Power Storage Charging": {
+     "gen": 0
+    },
+    "Power Storage Discharging": {
+     "gen": 479.911010742187
+    }
+   }
+  }
+ }
+}

@@ -308,8 +308,8 @@ export interface Portal extends Market {
   reads(): string[];
 }
 
-/** Opens SPP at an instant, over a portal that is made up except for the `files` given. */
-export function openSpp(at: string, files: Record<string, PortalFile> = {}): Portal {
+/** The portal, made up except for the `files` given, and what was read of it. */
+function portalWith(files: Record<string, PortalFile>): Pick<Portal, 'files' | 'reads' | 'site'> {
   const given = new Map(Object.entries(files));
   const contentOf = (key: string): PortalFile =>
     given.has(key) ? given.get(key) : makeUp(key, Date.now());
@@ -357,7 +357,7 @@ export function openSpp(at: string, files: Record<string, PortalFile> = {}): Por
   };
 
   const log: string[] = [];
-  const market = openMarket(createSpp, at, (url, request) => {
+  const site: Site = (url, request) => {
     const key = keyOf(url);
     log.push([key, request.headers.get('range')].filter(Boolean).join(' '));
     const content = contentOf(key);
@@ -366,6 +366,15 @@ export function openSpp(at: string, files: Record<string, PortalFile> = {}): Por
     const [, share, path] = /^list ([^/]+)(\/.*)$/.exec(key) ?? [];
     if (share !== undefined && path !== undefined) return Response.json(list(share, path));
     return new Response(null, { status: 404 });
-  });
-  return Object.assign(market, { files: given, reads: () => log.splice(0) });
+  };
+  return { files: given, reads: () => log.splice(0), site };
+}
+
+/** The portal alone, for a test that runs more than SPP's module. */
+export const sppSite = (files: Record<string, PortalFile> = {}): Site => portalWith(files).site;
+
+/** Opens SPP at an instant, over a portal that is made up except for the `files` given. */
+export function openSpp(at: string, files: Record<string, PortalFile> = {}): Portal {
+  const { site, ...portal } = portalWith(files);
+  return Object.assign(openMarket(createSpp, at, site), portal);
 }

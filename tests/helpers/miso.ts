@@ -20,7 +20,7 @@ import { createMiso } from '@/services/operators/miso.js';
 import { utc } from './clock.js';
 import { fixtureBytes } from './fixtures.js';
 import { dateAfter, two } from './local-time.js';
-import { type Market, openMarket, range } from './market.js';
+import { type Market, openMarket, range, type Site } from './market.js';
 import { type Answer, compact, datesFrom, fileName } from './nyiso.js';
 import { buildZip } from './zip.js';
 
@@ -339,14 +339,15 @@ export const replyOf = (name: string, posted: Posted, answers: Answers = {}): An
 /** The module gives other calls a turn after each day of a month's zip. */
 export const TURNS = 40;
 
-/** MISO as it was when `posted` was all it had, except where `answers` says otherwise. */
+/** MISO's two hosts as they were when `posted` was all they had, except where `answers` says otherwise. */
+export const misoSite =
+  (answers: Answers = {}, posted = POSTED): Site =>
+  (url, request) =>
+    replyOf(fileName(url), posted, answers)(request);
+
+/** MISO's module over `misoSite()`. */
 export const openMiso = (at: string, answers: Answers = {}, posted = POSTED): Market =>
-  openMarket(
-    createMiso,
-    at,
-    (url, request) => replyOf(fileName(url), posted, answers)(request),
-    TURNS,
-  );
+  openMarket(createMiso, at, misoSite(answers, posted), TURNS);
 
 /** What was asked for since the last look, in order: file names, or the last part of a link. */
 export const askedFor = (market: Market): string[] => market.asked().map(fileName);

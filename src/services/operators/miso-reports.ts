@@ -208,12 +208,17 @@ function openMonth(file: Uint8Array, kind: ReportKind, report: string): Map<stri
   return days;
 }
 
-/** Any other type, `Gennode`, is a node. */
 const LOCATION_TYPES: ReadonlyMap<string, LocationType> = new Map([
-  ['Hub', 'hub'],
   ['Loadzone', 'load_zone'],
   ['Interface', 'interface'],
 ]);
+
+/**
+ * `Gennode` is a node. So is a `Hub` whose ID doesn't end like `MINN.HUB`: MISO also gives that type to
+ * about 400 internal points, such as `AMIL.IP.AZ`, that nobody trades at.
+ */
+const locationType = (id: string, type = ''): LocationType =>
+  type === 'Hub' && id.endsWith('.HUB') ? 'hub' : (LOCATION_TYPES.get(type) ?? 'node');
 
 function parseLocations(file: Uint8Array, report: string): LocationRecord[] {
   checkLastBreak(file, report);
@@ -232,7 +237,7 @@ function parseLocations(file: Uint8Array, report: string): LocationRecord[] {
     records.set(id, {
       id,
       name: id,
-      type: LOCATION_TYPES.get(cells[columns.type] ?? '') ?? 'node',
+      type: locationType(id, cells[columns.type]),
       market: 'MISO',
       marketTypes: ['real_time', 'day_ahead'],
     });

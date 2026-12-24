@@ -535,6 +535,9 @@ export async function readRenewables(
   const units = [newest, ...dayAhead].filter((unit) => unit !== undefined);
   const readings = await readTogether(call, units, atOnce);
   const newestFile = readValue(readings.resultOf(newest));
+  const newestFailure = failureOf(readings.resultOf(newest));
+  /** Hours whose day-ahead forecast could not be read. The newest one's row doesn't settle them. */
+  const lacksDayAhead = new Set<number>();
   const parts = localDates(span, ZONE).map((date): Part<RenewableForecastRow> => {
     const day = cut(dayBounds(date, ZONE), span);
     const early = readings.resultOf(dayAhead.find((unit) => unit.date === date));
@@ -550,6 +553,7 @@ export async function readRenewables(
         if (!file || !hour) continue;
         const [windMw, solarMw] = hour;
         sources.add(file.source);
+        if (failureOf(early)) lacksDayAhead.add(startMs);
         rows.push({
           startMs,
           lengthSec: 3600,
@@ -560,9 +564,13 @@ export async function readRenewables(
       }
     }
     const isPast = day.endMs <= nowMs;
-    const why =
-      failureOf(early) ?? (isPast ? MISSING : (failureOf(readings.resultOf(newest)) ?? NOT_YET));
+    const why = failureOf(early) ?? (isPast ? MISSING : (newestFailure ?? NOT_YET));
     return { rows, sources: [...sources], span: day, why };
   });
-  return toSeries('forecast', endParts([before, ...parts, after], readings.stop), window);
+  return toSeries(
+    'forecast',
+    endParts([before, ...parts, after], readings.stop),
+    window,
+    (row) => !lacksDayAhead.has(row.startMs) && !(newestFailure && endOf(row) > nowMs),
+  );
 }

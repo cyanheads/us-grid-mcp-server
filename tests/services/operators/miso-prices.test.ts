@@ -597,6 +597,21 @@ describe('the list of locations', () => {
     });
   });
 
+  it('has no hub but those named one, since MISO calls hundreds of settlement points a Hub', async () => {
+    const ids = ['AMIL.IP.AZ', 'ALTW.BVR.ARR', 'ALTW.HKCRK.MVP', 'AMIL.BALDT1.NU', 'MICHIGAN.HUB'];
+    const file = [
+      ...reportFile('da_expost_lmp', '2026-12-24').split('\n').slice(0, 5),
+      ...ids.map((id) => `${id},Hub,LMP,${'1,'.repeat(23)}1`),
+      '',
+    ].join('\n');
+    const market = openMiso(NOON, { '20261224_da_expost_lmp.csv': sent(file) });
+    const list = await market.call((module, call) => module.locations(call));
+    expect(list.map(types)).toEqual([
+      ...ids.slice(0, 4).map((id) => [id, 'node']),
+      ['MICHIGAN.HUB', 'hub'],
+    ]);
+  });
+
   it("is yesterday's while today has no report", async () => {
     const market = openMiso(NOON, {}, { ...POSTED, dayAhead: '2026-12-23' });
     const list = await market.call((module, call) => module.locations(call));

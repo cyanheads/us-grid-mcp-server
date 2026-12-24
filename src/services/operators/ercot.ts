@@ -78,7 +78,7 @@ const SAMPLE_SEC = 300;
 const HOUR_SEC = 3600;
 
 /** The nodal market's first day, and the first in the oldest workbooks. */
-const FIRST_PRICE_DATE = '2010-12-01';
+export const FIRST_PRICE_DATE = '2010-12-01';
 /** Past days a window needs in one month before a workbook is read instead of a page for each. */
 const WORKBOOK_DAYS = 8;
 /** Real-time node files downloaded in one call, each a quarter of an hour. */
