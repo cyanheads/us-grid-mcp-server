@@ -31,6 +31,9 @@
     "typescript",
     "bun",
     "stdio",
-    "streamable-http"
+    "streamable-http",
+    "ai-agents",
+    "ai-tools",
+    "cyanheads"
   ]
 }

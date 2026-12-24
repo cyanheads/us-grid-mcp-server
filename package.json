@@ -65,7 +65,10 @@
     "typescript",
     "bun",
     "stdio",
-    "streamable-http"
+    "streamable-http",
+    "ai-agents",
+    "ai-tools",
+    "cyanheads"
   ],
   "author": "Casey Hand <casey@caseyjhand.com> (https://caseyjhand.com)",
   "repository": {

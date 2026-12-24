@@ -36,7 +36,6 @@
     }
   },
   "tools_generated": true,
-  "prompts_generated": true,
   "user_config": {
     "EIA_API_KEY": {
       "title": "EIA API key",
@@ -63,7 +62,7 @@
     },
     "MCP_LOG_LEVEL": {
       "title": "Log level",
-      "description": "Minimum log level for output (debug, info, warn, error).",
+      "description": "Sets the minimum log level for output (e.g., 'debug', 'info', 'warn').",
       "type": "string",
       "required": false,
       "default": "info"

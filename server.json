@@ -1,7 +1,7 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.cyanheads/us-grid-mcp-server",
-  "description": "US wholesale electricity prices, demand, forecasts, and generation by fuel, by grid region.",
+  "description": "Get US wholesale electricity prices, demand, forecasts, and generation by fuel.",
   "repository": {
     "url": "https://github.com/cyanheads/us-grid-mcp-server",
     "source": "github"

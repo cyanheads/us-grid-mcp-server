@@ -908,7 +908,7 @@ Shared output pieces:
 
 | Piece | Fields |
 |:--|:--|
-| `sources[]` | `source`, `report`, `url`, `supplies?`, `files?`, `oldest_url?`, `published_at?`, `retrieved_at`, `basis`, `revision`, `native_minutes`, `start`, `end`, `segment?`. One entry per kind of report, so a segment built from two has two. Files that differ only in their date are one entry, with the newest one's name and address and `files` for how many there are `oldest_url` is the oldest of them. A file whose name dates it more than a day after its segment, or more than eight days before, is left out: one read can fill several segments |
+| `sources[]` | `source`, `report`, `url`, `supplies?`, `files?`, `oldest_url?`, `published_at?`, `retrieved_at`, `basis`, `revision`, `native_minutes`, `start`, `end`, `segment?`. One entry per kind of report, so a segment built from two has two. Files that differ only in their date are one entry, with the newest one's name and address and `files` for how many there are. `oldest_url` is the oldest of them. A file whose name dates it more than a day after its segment, or more than eight days before, is left out: one read can fill several segments |
 | `gaps[]` | `start`, `end`, `reason`, `available_from?`, `available_through?`, `filled_by?` |
 | row | `interval_start`, `interval_start_local`, `minutes`, `segment?`. `segment` counts from 0, matches `sources[].segment`, and appears only when a series has more than one |
 | `dataset` | `name`, `row_count`, `expires_at` |
@@ -937,7 +937,7 @@ Output: `results[]`, `next_offset?`, `deferred?`, `dataset?`. One result per loc
 | `location` | `id`, `name`, `type`, `market`, `timezone`, `matched_on`, `matched_name`, `note?`, `alternates[]` |
 | `market_type`, `unit` | `USD/MWh` |
 | `window` | `start`, `end` as applied |
-| `summary` | `intervals`, `minutes_covered`, `minutes_expected`, `mean`, `mean_energy?`, `mean_congestion?`, `mean_loss?`, `mean_ghg?`, `min` and `max` (`price`, its components where published, `interval_start`; earliest on a tie), `negative_intervals`, `negative_minutes`. The component means say how much of a difference between two places is congestion and how much is loss. Left out when the window is one interval, whose row already says it all: ten places at their latest price came to 37 KB with it |
+| `summary` | `intervals`, `minutes_covered`, `minutes_expected`, `mean`, `mean_energy?`, `mean_congestion?`, `mean_loss?`, `mean_ghg?`, `min` and `max` (`price`, its components where published, `interval_start`, `interval_start_local`, `minutes`; earliest on a tie), `negative_intervals`, `negative_minutes`. The component means say how much of a difference between two places is congestion and how much is loss. Left out when the window is one interval, whose row already says it all: ten places at their latest price came to 37 KB with it |
 | `rows[]`, `rows_total` | `price`, `energy?`, `congestion?`, `loss?`, `ghg?` |
 | `sources[]`, `gaps[]`, `next_start?` | |
 | `region`, `candidates`, `candidates_total`, `why`, `guidance`, `official_url`, `retry_after_seconds` | by outcome |
@@ -996,7 +996,7 @@ Outcomes: `ok`, `none_found` (nothing passed `threshold`; `most_extreme` is stil
 | Param | Type | Notes |
 |:--|:--|:--|
 | `regions` | string[], 1–50 | resolver, `want: 'region'`; first 10 distinct |
-| `source` | `auto` \| `eia`, default `auto` | Net interchange comes only with `eia` |
+| `source` | `auto` \| `eia`, default `auto` | Net interchange comes only from EIA |
 | shared | | Default window: today, through the last forecast hour |
 
 Output per region: `requested`, `outcome`, `region` (`id`, `name`, `authority`, `sub_region?`, `sub_region_name?`, `timezone`, `matched_on`, `matched_name`, `utilities[]?`, `note?`), `window`, `summary`, `rows[]`, `rows_total`, `sources[]`, `gaps[]`, `next_start?`, and outcome fields. Rows: `demand_mw?`, `day_ahead_forecast_mw?`, `latest_forecast_mw?`, `error_mw?`, `net_interchange_mw?`, `estimated?`, `reported_demand_mw?`.
@@ -1059,7 +1059,7 @@ The notice about EIA's California demand appears here too, when EIA stands in fo
 | `types` | list of location types, optional | |
 | `limit`, `offset` | default 25, cap 500 | |
 
-Unlike the resolver, this returns matches from every step, in step order and then by ID, and those in the state given come before those of the bare name. A hub or zone with the word in its name comes before towns and utilities, and nodes come last. Output: `outcome` (`ok`, `not_found`), `matches[]` (`id`, `name`, `type?`, `market?`, `market_types[]`, `matched_on`, `region?` (left out for a CAISO or SPP node, whose lists cover several authorities and do not say which), `utilities[]?`, `data_year?`, `available[]`), `total`, `next_offset?`, `why?`, `guidance?`. `available` names the tools that take the match's `id` and have data for it. A node has the two price tools alone, because the region tools don't know its ID; its `region.id` works there. If a location list can't be loaded, the others still answer and a notice names the missing one.
+Unlike the resolver, this returns matches from every step, in step order and then by ID, and those in the state given come before those of the bare name. A hub or zone with the word in its name comes before towns and utilities, and nodes come last. Output: `outcome` (`ok`, `not_found`), `matches[]` (`id`, `name`, `type?`, `market?`, `market_types[]`, `matched_on`, `matched_name`, `region?` (left out for a CAISO or SPP node, whose lists cover several authorities and do not say which), `utilities[]?`, `data_year?`, `available[]`), `total`, `next_offset?`, `why?`, `guidance?`. `available` names the tools that take the match's `id` and have data for it. A node has the two price tools alone, because the region tools don't know its ID; its `region.id` works there. If a location list can't be loaded, the others still answer and a notice names the missing one.
 
 ### `usgrid_list_reference`
 
@@ -1357,7 +1357,7 @@ PJM is built from PJM's Data Miner 2 documentation and marked `unverified agains
 | `USGRID_DATAFRAME_DROP_ENABLED` | no | `true` registers `usgrid_dataframe_drop`. Default `false`. |
 | `CANVAS_PROVIDER_TYPE` | no | Framework setting; this server defaults it to `duckdb`. `none` turns staging off, and the dataframe tools with it. |
 
-`src/config/server-config.ts` parses these with `parseEnvConfig`. `USGRID_DISABLED_MARKETS` ignores case, spaces, and hyphens; an unknown name fails startup and lists the valid ones. The `disabledTool()` gates run at import, before startup errors are caught, so each reads its variable through an accessor of its own, and a bad `USGRID_DATAFRAME_DROP_ENABLED` reads as off there; the full parse in `setup()` then reports it. The variables also go in `.claude-plugin/plugin.json` (`userConfig` and `env`) and `.codex-plugin/mcp.json` (`env_vars`). The existing `EIA_API_KEY` text in `server.json`, `manifest.json`, `.claude-plugin/plugin.json`, and `.env.example` predates the keyless files and takes the wording above. The budget, cache bounds, and pacing are constants, not settings.
+`src/config/server-config.ts` parses these with `parseEnvConfig`. `USGRID_DISABLED_MARKETS` ignores case, spaces, and hyphens; an unknown name fails startup and lists the valid ones. The `disabledTool()` gates run at import, before startup errors are caught, so each reads its variable through an accessor of its own, and a bad `USGRID_DATAFRAME_DROP_ENABLED` reads as off there; the full parse in `setup()` then reports it. The variables also go in `.claude-plugin/plugin.json` (`userConfig` and `env`) and `.codex-plugin/mcp.json` (`env_vars`). The budget, cache bounds, and pacing are constants, not settings.
 
 ## Server Instructions
 
@@ -1412,45 +1412,6 @@ EIA's wholesale price workbook is Intercontinental Exchange data republished wit
 | SPP | hub trend; two day files in ranges; about 1,300 interval files | three calls of about 40 s |
 
 Context is read for the events on the page only.
-
-## Implementation Order
-
-Each lane owns its files and their tests under `tests/`, mirroring `src/`. A lane imports another's types and signatures and never edits its files. A file that lane 0 leaves as an unimplemented stub belongs from then on to the lane that lists it.
-
-**First, two people side by side.** Neither imports the other's work except `types.ts`, which is copied from this document and lands first.
-
-**Lane 0 — contract.** Remove the scaffold's `echo` definitions and their tests. Add `@duckdb/node-api`, and list it under `depcheck.ignores` in `devcheck.config.json`, since only the framework imports it.
-
-- `src/config/server-config.ts`; the env entries in `server.json`, `manifest.json`, `.env.example`, `.claude-plugin/plugin.json`, `.codex-plugin/mcp.json`
-- `src/services/grid/types.ts`, `call-scope.ts`, `clock.ts`, `fuels.ts`; `src/services/places/types.ts`
-- `src/services/operators/registry.ts`
-- `src/mcp-server/tools/shared/schemas.ts`: outcomes, sources, gaps, rows, limit clamp, window parsing
-- Stubs: one module per operator, `places/resolver.ts`, `eia/eia-service.ts`, `grid/planner.ts`
-
-**Lane N — plumbing.** `net/fetch.ts`, `pacers.ts`, `unit-cache.ts`, `zip.ts`, `csv.ts` (with `joinRanges()`), and `grid/intervals.ts` (hourly aggregation, summaries).
-
-Both are done when the tree type-checks and the three clock functions, `walkLabels` included, and hourly aggregation pass on 2026-03-08 and 2026-11-01. Each operator lane tests its own rows of the clock table.
-
-**Then in parallel:**
-
-| Lane | Files | Imports |
-|:--|:--|:--|
-| A — CAISO, ERCOT | `operators/caiso.ts`, `ercot.ts`, `ercot-page.ts`; `net/xlsx-month.ts` | lanes 0 and N |
-| B — NYISO, ISO-NE, MISO, PJM | `operators/nyiso.ts`, `isone.ts`, `miso.ts`, `pjm.ts` | lanes 0 and N |
-| C — EIA, SPP | `eia/eia-files.ts`, `eia-api.ts`, `columns.ts`, `eia-service.ts`; `operators/spp.ts` | lanes 0 and N |
-| D — places | `places/normalize.ts`, `resolver.ts`, `node-index.ts`, `data/*.data.ts`; `scripts/build-place-data.ts` | lanes 0 and N; calls `locations()` through the registry |
-| E — staging, reference | `canvas-bridge/canvas-bridge.ts`; `tools/definitions/dataframe-{describe,query,drop}.tool.ts`, `list-reference.tool.ts` | lane 0. `list-reference` reads D's tables through the row types in `places/types.ts`, and is finished when they land |
-
-Lanes A–C test against saved responses, trimmed to a few locations, including both transition days and each row of "What each upstream answer means".
-
-**Then tools:**
-
-| Lane | Files | Needs |
-|:--|:--|:--|
-| F — prices | `grid/spikes.ts`; `tools/definitions/get-prices.tool.ts`, `find-price-spikes.tool.ts`, `find-locations.tool.ts` | A–E; the `Planner` interface for context, and lane G's planner to run it |
-| G — system | `grid/planner.ts`, `grid-service.ts`; `get-load.tool.ts`, `get-generation.tool.ts`, `get-conditions.tool.ts` | A–E |
-
-**Last, one person:** `src/mcp-server/tools/index.ts`, `src/index.ts`, and the acceptance questions run live.
 
 ## Design Decisions
 
