@@ -328,7 +328,8 @@ describe('a table of demand', () => {
         demand_mw: 3695,
         day_ahead_forecast_mw: 3807,
         latest_forecast_mw: null,
-        error_mw: -112,
+        // EIA replaced what was filed, so there is no measured demand to compare.
+        error_mw: null,
         net_interchange_mw: -1342,
         estimated: true,
       },

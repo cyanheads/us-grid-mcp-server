@@ -250,9 +250,15 @@ const REFUSED: Record<string, readonly [reason: string, sql: string][]> = {
     ['non_select_statement', 'LOAD httpfs'],
   ],
   'without being a SELECT that can run': [
-    ['non_select_statement', '   '],
-    ['non_select_statement', '-- nothing here'],
-    ['non_select_statement', 'what was the highest price?'],
+    ['sql_parse_error', '   '],
+    ['sql_parse_error', '-- nothing here'],
+    ['sql_parse_error', 'what was the highest price?'],
+    ['sql_parse_error', 'SELEC price FROM T'],
+    ['sql_parse_error', '/* prices */ selct price FROM T'],
+    ['invalid_sql', 'SELECT price FROM T WHERE price > $1'],
+    ['invalid_sql', 'SELECT price FROM T WHERE price > ?'],
+    ['invalid_sql', 'SELECT 1) UNION ALL (SELECT 2'],
+    ['invalid_sql', 'SELECT price FROM T) LIMIT 1 --'],
     ['invalid_sql', 'SELECT price FROM T WHERE'],
     ['invalid_sql', 'SELECT price FROM T /* no end'],
     ['invalid_sql', 'SELECT prise FROM T'],
@@ -309,9 +315,28 @@ describe('a statement that tries', () => {
     const sql = `SELECT CAST(location_name AS DOUBLE) FROM ${table}`;
     const { message } = await refusal(store, sql);
     expect(message).toMatch(/Could not convert string 'Capital \(Zone F\)' to DOUBLE/);
-    // The carets still point at the cast.
-    const at = `LINE 1: ${sql}`.indexOf('CAST');
-    expect(message).toContain(`LINE 1: ${sql}\n${' '.repeat(at)}^^^^`);
+    // Without DuckDB's line of carets, which lines up with nothing once spaces are written as `&#32;`.
+    expect(message).toContain(`LINE 1: ${sql}`);
+    expect(message).not.toContain('^');
+  });
+
+  it('is told that a word is no SQL, that it is empty, or that a value was left out', async () => {
+    const { store, table } = await openDay();
+    const said = async (sql: string) => (await refusal(store, sql)).message;
+    expect(await said(`SELEC price FROM ${table}`)).toBe(
+      'The SQL could not be parsed: no statement starts with "SELEC".',
+    );
+    expect(await said(' -- later\n')).toBe('The SQL has no statement in it.');
+    expect(await said(`SELECT price FROM ${table} WHERE price > $1`)).toBe(
+      'The SELECT has a parameter, such as ? or $1, and this tool takes no values for one.',
+    );
+  });
+
+  it('keeps a bracket that is in a string, a name, or a comment', async () => {
+    const { store } = await openDay();
+    const sql = `SELECT ') (' AS "a)" /* ) */ -- )\n`;
+    expect(await ask(store, sql)).toMatchObject({ rows: [{ 'a)': ') (' }] });
+    expect(await ask(store, 'SELECT $$)$$ AS a')).toMatchObject({ rows: [{ a: ')' }] });
   });
 
   it('is told which table is missing, and gets no hint that names the framework', async () => {

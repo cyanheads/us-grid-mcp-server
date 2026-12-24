@@ -13,7 +13,13 @@ import type {
   QueryResult,
 } from '@cyanheads/mcp-ts-core/canvas';
 import type { AppConfig } from '@cyanheads/mcp-ts-core/config';
-import { JsonRpcErrorCode, McpError, notFound, timeout } from '@cyanheads/mcp-ts-core/errors';
+import {
+  JsonRpcErrorCode,
+  McpError,
+  notFound,
+  timeout,
+  validationError,
+} from '@cyanheads/mcp-ts-core/errors';
 import { idGenerator } from '@cyanheads/mcp-ts-core/utils';
 import { CALL_BUDGET_MS, createCallScope } from '@/services/grid/call-scope.js';
 import { localIso, wallAt } from '@/services/grid/clock.js';
@@ -315,19 +321,87 @@ const SHAPE_REASONS: ReadonlySet<unknown> = new Set([
 const reasonOf = (error: unknown): unknown =>
   error instanceof McpError ? error.data?.reason : undefined;
 
+const BRACKET_OR_TEXT = /'(?:[^']|'')*'|"(?:[^"]|"")*"|--.*|\/\*[\s\S]*?\*\/|[()]/g;
+
+/**
+ * Whether a bracket closes that the statement never opened. It would close the wrapper's, and make
+ * one SELECT out of two halves that are none.
+ */
+function closesWrapper(sql: string): boolean {
+  let depth = 0;
+  for (const [token] of sql.matchAll(BRACKET_OR_TEXT)) {
+    if (token === '(') depth++;
+    else if (token === ')' && --depth < 0) return true;
+  }
+  return false;
+}
+
+/** The words that start a statement in DuckDB. */
+const STATEMENT_WORDS: ReadonlySet<string> = new Set(
+  'ALTER ANALYZE ATTACH BEGIN CALL CHECKPOINT COMMENT COMMIT COPY CREATE DEALLOCATE DELETE DESC DESCRIBE DETACH DROP END EXECUTE EXPLAIN EXPORT FORCE FROM IMPORT INSERT INSTALL LOAD MERGE PIVOT PIVOT_WIDER PRAGMA PREPARE REINDEX RESET ROLLBACK SELECT SET SHOW START SUMMARIZE TABLE TRUNCATE UNPIVOT UPDATE USE VACUUM VALUES WITH'.split(
+    ' ',
+  ),
+);
+/** The ones that start a read. */
+const READ_WORDS: ReadonlySet<string> = new Set(['FROM', 'SELECT', 'TABLE', 'VALUES', 'WITH']);
+
+const TEXT_OR_PARAMETER = /'(?:[^']|'')*'|"(?:[^"]|"")*"|--.*|\/\*[\s\S]*?\*\/|\?|\$\w+/g;
+
+/**
+ * The gate says "not a SELECT" of all it can't parse. This says what is wrong where that isn't it.
+ * `undefined` for a statement of another kind.
+ */
+function notSelectError(sql: string, options: ErrorOptions): McpError | undefined {
+  const tokens = Array.from(sql.matchAll(TEXT_OR_PARAMETER), ([token]) => token);
+  const code = sql.replace(/--.*|\/\*[\s\S]*?\*\//g, ' ').trim();
+  const invalid = (message: string, reason: string, hint: string, literals: string[] = []) =>
+    validationError(message, { reason, recovery: { hint } }, { ...options, literals });
+  if (/^[;\s]*$/.test(code)) {
+    return invalid(
+      'The SQL has no statement in it.',
+      'sql_parse_error',
+      'Send one SELECT over a stored table.',
+    );
+  }
+  const word = /^\(*\s*([^\s(;]+)/.exec(code)?.[1] ?? '';
+  if (!STATEMENT_WORDS.has(word.toUpperCase())) {
+    return invalid(
+      `The SQL could not be parsed: no statement starts with "${word}".`,
+      'sql_parse_error',
+      'Start with SELECT, WITH, or FROM.',
+      [word],
+    );
+  }
+  const hasParameter = tokens.some((token) => token === '?' || token.startsWith('$'));
+  return READ_WORDS.has(word.toUpperCase()) && hasParameter
+    ? invalid(
+        'The SELECT has a parameter, such as ? or $1, and this tool takes no values for one.',
+        'invalid_sql',
+        'Write the value itself into the SQL.',
+      )
+    : undefined;
+}
+
 /** How the framework's hints name a describe tool, since it can't know what a server calls it. */
 const GENERIC_DESCRIBE_TOOL = "this server's dataframe-describe tool";
 
 /** What `query()` puts before a statement, to page it. */
 const WRAPPER = 'SELECT * FROM (';
-/** DuckDB quotes the line at fault, with carets below. The wrapper isn't the caller's. */
-const QUOTED_WRAPPER = /^(LINE 1: )SELECT \* FROM \((.*\n) {15}/m;
+/** DuckDB quotes the line at fault. The wrapper isn't the caller's. */
+const QUOTED_WRAPPER = /^(LINE 1: )SELECT \* FROM \(/m;
+/** Below that line, DuckDB points at the fault. It lines up only in a fixed-width font. */
+const CARETS = /\n *\^+ *(?=\n|$)/g;
 
 /** The gate's error in this server's words. A missing table takes the hint in the tool's contract. */
-function toCallerError(error: unknown): unknown {
+function toCallerError(error: unknown, sql: string): unknown {
   if (!(error instanceof McpError)) return error;
-  const { recovery, ...data } = error.data ?? {};
+  // `binderMessage` is the message again, wrapper and all.
+  const { binderMessage: _, recovery, ...data } = error.data ?? {};
   const options = { cause: error, ...(error.literals && { literals: error.literals }) };
+  if (data.reason === 'non_select_statement') {
+    const clearer = notSelectError(sql, options);
+    if (clearer) return clearer;
+  }
   if (data.reason === 'missing_table') {
     return notFound(`No table named "${data.tableName}" is stored.`, data, options);
   }
@@ -335,7 +409,7 @@ function toCallerError(error: unknown): unknown {
   if (typeof hint !== 'string') return error;
   return new McpError(
     error.code,
-    error.message.replace(QUOTED_WRAPPER, '$1$2'),
+    error.message.replace(QUOTED_WRAPPER, '$1').replace(CARETS, ''),
     {
       ...data,
       recovery: { hint: hint.replaceAll(GENERIC_DESCRIBE_TOOL, 'usgrid_dataframe_describe') },
@@ -461,6 +535,8 @@ export class CanvasBridge {
       return { columns, rows, hasMore: truncated === true };
     };
     try {
+      // The gate then refuses the statement as it was sent, in words about it.
+      if (closesWrapper(sql)) await run(sql, 1);
       return await page(withoutFinalSemicolon(sql)).catch(async (error: unknown) => {
         if (!SHAPE_REASONS.has(reasonOf(error))) throw error;
         // Asked about the statement alone, the gate names the real fault, in the caller's words.
@@ -472,7 +548,7 @@ export class CanvasBridge {
       });
     } catch (error) {
       ctx.signal.throwIfAborted();
-      if (!signal.aborted) throw toCallerError(error);
+      if (!signal.aborted) throw toCallerError(error, sql);
       throw timeout(
         `The query was stopped after ${CALL_BUDGET_MS / 1000} seconds.`,
         { reason: 'query_timeout' },
