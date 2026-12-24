@@ -4,6 +4,10 @@
  * @module tests/helpers/local-time
  */
 
+export const EASTERN = 'America/New_York';
+export const CENTRAL = 'America/Chicago';
+export const PACIFIC = 'America/Los_Angeles';
+
 const formats = new Map<string, Intl.DateTimeFormat>();
 
 export interface LocalTime {

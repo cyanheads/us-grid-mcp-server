@@ -20,7 +20,15 @@ import { createMiso } from '@/services/operators/miso.js';
 import { utc } from './clock.js';
 import { fixtureBytes } from './fixtures.js';
 import { dateAfter, two } from './local-time.js';
-import { type Market, openMarket, range, type Site } from './market.js';
+import {
+  generationSeries,
+  loadSeries,
+  type Market,
+  openMarket,
+  priceSeries,
+  range,
+  type Site,
+} from './market.js';
 import { type Answer, compact, datesFrom, fileName } from './nyiso.js';
 import { buildZip } from './zip.js';
 
@@ -366,13 +374,7 @@ export async function readPrices(
   window: Window,
   { changes, node = 'MINN.HUB', type = 'real_time' }: Ask = {},
 ): Promise<Series<PriceRow>> {
-  const found = await market.call(
-    (module, call) => module.prices([node], type, window, call),
-    changes,
-  );
-  const series = found.get(node);
-  if (!series) throw new Error(`No series for ${node}.`);
-  return series;
+  return priceSeries(market, node, type, window, changes);
 }
 
 const SYSTEM: RegionRef = { authority: 'MISO', key: 'MISO' };
@@ -382,12 +384,7 @@ export async function readLoad(
   window: Window,
   { changes, region = SYSTEM }: { changes?: Partial<CallScope>; region?: RegionRef } = {},
 ): Promise<Series<LoadRow>> {
-  const series = await market.call(
-    async (module, call) => module.load?.(region, window, call),
-    changes,
-  );
-  if (!series) throw new Error('The module reads no load.');
-  return series;
+  return loadSeries(market, region, window, changes);
 }
 
 export async function readGeneration(
@@ -395,10 +392,5 @@ export async function readGeneration(
   window: Window,
   { changes, region = SYSTEM }: { changes?: Partial<CallScope>; region?: RegionRef } = {},
 ): Promise<Series<GenerationRow>> {
-  const series = await market.call(
-    async (module, call) => module.generation?.(region, window, call),
-    changes,
-  );
-  if (!series) throw new Error('The module reads no generation.');
-  return series;
+  return generationSeries(market, region, window, changes);
 }

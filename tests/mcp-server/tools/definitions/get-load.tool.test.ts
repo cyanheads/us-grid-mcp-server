@@ -10,10 +10,10 @@ import { getLoadTool } from '@/mcp-server/tools/definitions/get-load.tool.js';
 import { restoreClockAfterEach } from '../../../helpers/clock.js';
 import { eiaFixture } from '../../../helpers/eia.js';
 import type { Site } from '../../../helpers/market.js';
-import { type Surfaces, toldError } from '../../../helpers/surfaces.js';
+import { only, toldError } from '../../../helpers/surfaces.js';
 import { openTableStore, setCalendar } from '../../../helpers/table-store.js';
-import { expectSame, nyisoSite } from '../../../helpers/tool-sites.js';
-import { status } from '../../../helpers/upstream.js';
+import { checkedData, nyisoSite } from '../../../helpers/tool-sites.js';
+import { down } from '../../../helpers/upstream.js';
 import {
   balanceFile,
   eiaHost,
@@ -30,7 +30,6 @@ restoreClockAfterEach();
 const NOW = '2026-12-23T22:15Z';
 /** A day that is whole in EIA's files, which end with it. */
 const DAY = { start: '2026-12-21', end: '2026-12-21' };
-const down: Site = status(503);
 
 interface Result {
   available_through?: string;
@@ -60,16 +59,7 @@ interface Load {
   results: Result[];
 }
 
-/** The data of a result, once its text has been checked to hold the same. */
-function loadIn(surfaces: Surfaces): Load {
-  expectSame(surfaces);
-  return surfaces.structured as unknown as Load;
-}
-function only({ results }: Load): Result {
-  const [result, ...others] = results;
-  if (!result || others.length > 0) throw new Error(`${results.length} results.`);
-  return result;
-}
+const loadIn = checkedData<Load>;
 
 /** Hours of 2026-12-21 by local time in the east, the center, and the west. */
 const DAYS = {

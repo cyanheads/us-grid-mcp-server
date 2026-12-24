@@ -8,24 +8,23 @@
 import { describe, expect, it } from 'vitest';
 import { findPriceSpikesTool } from '@/mcp-server/tools/definitions/find-price-spikes.tool.js';
 import { restoreClockAfterEach, utc } from '../../../helpers/clock.js';
-import { isoMinute, type Site } from '../../../helpers/market.js';
+import { isoMinute } from '../../../helpers/market.js';
 import type { Spikes } from '../../../helpers/nyiso-days.js';
-import { type Surfaces, toldError } from '../../../helpers/surfaces.js';
+import { toldError } from '../../../helpers/surfaces.js';
 import {
+  checkedData,
   ERCOT_HOST,
-  expectSame,
   flatOasis,
   nyisoSite,
   oasisHost,
 } from '../../../helpers/tool-sites.js';
-import { status } from '../../../helpers/upstream.js';
+import { down } from '../../../helpers/upstream.js';
 import { HOSTS, openGrid } from '../../../helpers/whole-grid.js';
 
 restoreClockAfterEach();
 
 /** 17:15 on a Wednesday in New York. */
 const NOW = '2026-12-23T22:15Z';
-const down: Site = status(503);
 const WINDOW = { start: '2026-12-10', end: '2026-12-12' };
 
 interface Market {
@@ -48,11 +47,7 @@ interface Found {
   truncated?: boolean;
 }
 
-/** The data of a result, once its text has been checked to hold the same. */
-function foundIn(surfaces: Surfaces): Found {
-  expectSame(surfaces);
-  return surfaces.structured as unknown as Found;
-}
+const foundIn = checkedData<Found>;
 const only = ({ markets }: Found): Market => {
   const [market, ...others] = markets;
   if (!market || others.length > 0) throw new Error(`${markets.length} markets.`);

@@ -9,14 +9,14 @@ import { describe, expect, it } from 'vitest';
 import { dataframeDescribeTool } from '@/mcp-server/tools/definitions/dataframe-describe.tool.js';
 import { dataframeQueryTool } from '@/mcp-server/tools/definitions/dataframe-query.tool.js';
 import { getGenerationTool } from '@/mcp-server/tools/definitions/get-generation.tool.js';
-import { restoreClockAfterEach, utc } from '../../../helpers/clock.js';
-import { fixtureBytes, fixtureRows } from '../../../helpers/fixtures.js';
+import { restoreClockAfterEach, utc, withoutZeroSeconds } from '../../../helpers/clock.js';
+import { fixtureBytes, fixtureRows, fixtureText } from '../../../helpers/fixtures.js';
 import { after as delayed, type Site, steps } from '../../../helpers/market.js';
 import { type PortalFile, sppSite } from '../../../helpers/spp-portal.js';
-import type { Surfaces } from '../../../helpers/surfaces.js';
+import { only } from '../../../helpers/surfaces.js';
 import { openTableStore, setCalendar } from '../../../helpers/table-store.js';
-import { ERCOT_HOST, ercotHost, expectSame } from '../../../helpers/tool-sites.js';
-import { status } from '../../../helpers/upstream.js';
+import { checkedData, ERCOT_HOST, ercotHost } from '../../../helpers/tool-sites.js';
+import { down } from '../../../helpers/upstream.js';
 import { type Grid, HOSTS, openGrid } from '../../../helpers/whole-grid.js';
 
 restoreClockAfterEach();
@@ -27,7 +27,6 @@ const NOW = '2026-12-24T04:59Z';
 const ASK = { start: '2026-12-23T22:00', include_forecast: true };
 const WINDOW = { start: '2026-12-24T04:00:00Z', end: '2026-12-25T06:00:00Z' };
 const HOURS = steps('2026-12-24T04:00Z', '2026-12-25T06:00Z', 60);
-const down: Site = status(503);
 
 interface Gap {
   end: string;
@@ -62,23 +61,14 @@ interface Generation {
   results: Result[];
 }
 
-/** The data of a result, once its text has been checked to hold the same. */
-function generationIn(surfaces: Surfaces): Generation {
-  expectSame(surfaces);
-  return surfaces.structured as unknown as Generation;
-}
+const generationIn = checkedData<Generation>;
 async function readOne(grid: Grid, input: Record<string, unknown>): Promise<Result> {
-  const { results } = generationIn(await grid.run(getGenerationTool, { ...ASK, ...input }));
-  const [result, ...others] = results;
-  if (!result || others.length > 0) throw new Error(`${results.length} results.`);
-  return result;
+  return only(generationIn(await grid.run(getGenerationTool, { ...ASK, ...input })));
 }
 
-/** `2026-12-24T04:00Z`, for a time of a result. */
-const short = (time: string): string => time.replace(/:00Z$/, 'Z');
 /** What a forecast row says, without the times that repeat its start. */
 const shown = ({ forecast, interval_start, solar_mw, wind_mw }: ForecastRow) => [
-  short(interval_start),
+  withoutZeroSeconds(interval_start),
   forecast,
   wind_mw,
   solar_mw,
@@ -86,12 +76,10 @@ const shown = ({ forecast, interval_start, solar_mw, wind_mw }: ForecastRow) => 
 
 /* ── The reports ────────────────────────────────────────────────────── */
 
-const text = (name: string): string => new TextDecoder().decode(fixtureBytes(name));
-
 /** ERCOT's dashboard at 21:55 on 2026-12-23, with today and tomorrow. */
-const WIND_SOLAR = text('ercot-wind-solar-20261223.json');
+const WIND_SOLAR = fixtureText('ercot-wind-solar-20261223.json');
 /** Its fuel mix from 22:00 to 22:50, out of the two days it had at 22:51. */
-const FUEL_MIX = text('ercot-fuel-mix-20261223.json');
+const FUEL_MIX = fixtureText('ercot-fuel-mix-20261223.json');
 const ercot = ercotHost({
   dashboards: { 'combine-wind-solar': WIND_SOLAR, 'fuel-mix': FUEL_MIX },
 });
@@ -227,7 +215,7 @@ describe('ERCOT’s forecast', () => {
       offset = page.next_offset;
     }
     expect(counts).toEqual([1, 0, 0]);
-    expect(rows.map(({ interval_start }) => short(interval_start))).toEqual(
+    expect(rows.map(({ interval_start }) => withoutZeroSeconds(interval_start))).toEqual(
       HOURS.flatMap((hour) => [hour, hour]),
     );
   });
@@ -476,7 +464,7 @@ describe('SPP’s forecast for days gone by, a file for each', () => {
     expect(rest).toMatchObject({ forecast_outcome: 'ok', forecast_gaps: [] });
     expect(rest).not.toHaveProperty('next_start');
     const rows = [first, rest].flatMap(({ forecast_rows = [] }) => forecast_rows);
-    expect(rows.map(({ interval_start }) => short(interval_start))).toEqual(
+    expect(rows.map(({ interval_start }) => withoutZeroSeconds(interval_start))).toEqual(
       steps('2026-11-20T06:00Z', '2026-12-15T06:00Z', 60),
     );
   });

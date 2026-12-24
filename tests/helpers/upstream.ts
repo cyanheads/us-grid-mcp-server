@@ -5,6 +5,7 @@
 
 import { createFetchMock, type FetchMockHarness } from '@cyanheads/mcp-ts-core/testing';
 import { onTestFinished } from 'vitest';
+import type { Site } from './market.js';
 
 /** Replaces `fetch` until the test ends. A request no route expects is refused. */
 export function fakeNetwork(...respond: ((request: Request) => Promise<Response> | Response)[]) {
@@ -32,6 +33,9 @@ export const status =
   (code: number, headers: Record<string, string> = {}, body = '') =>
   (): Response =>
     new Response(body, { status: code, headers });
+
+/** A source that answers 503 to everything. */
+export const down: Site = status(503);
 
 export const csv = (text: string) => (): Response =>
   new Response(text, { headers: { 'content-type': 'text/csv' } });

@@ -20,17 +20,12 @@ import {
   wallTime,
   wallToUtc,
 } from '@/services/grid/clock.js';
-import { utc, wall } from '../../helpers/clock.js';
+import { FIVE_MIN_MS, HOUR_MS, utc, wall } from '../../helpers/clock.js';
 import { fixtureRows, usDateTime } from '../../helpers/fixtures.js';
+import { CENTRAL, EASTERN, PACIFIC } from '../../helpers/local-time.js';
 import { span } from '../../helpers/series.js';
 
-const EASTERN = 'America/New_York';
-const CENTRAL = 'America/Chicago';
-const PACIFIC = 'America/Los_Angeles';
 const EST = 'EST';
-
-const HOUR_MS = 3_600_000;
-const FIVE_MIN_MS = 300_000;
 
 describe('dayBounds', () => {
   it.each([

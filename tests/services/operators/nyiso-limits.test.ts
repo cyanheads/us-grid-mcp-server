@@ -5,23 +5,16 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import type {
-  CallScope,
-  Interval,
-  LoadRow,
-  OperatorModule,
-  Series,
-  Window,
-} from '@/services/grid/types.js';
+import type { CallScope, Interval, LoadRow, OperatorModule } from '@/services/grid/types.js';
 import { createNyiso } from '@/services/operators/nyiso.js';
 import { restoreClockAfterEach, startCall } from '../../helpers/clock.js';
 import {
   after,
   gapsOf,
-  isoMinute,
   LATEST,
   openMarket,
   range,
+  readOn,
   rowsOf,
   settle,
   startsOf,
@@ -58,21 +51,6 @@ restoreClockAfterEach();
 const NOON = '2026-12-20T17:00Z';
 const NYIS = { authority: 'NYIS', key: 'NYIS' };
 const NEW_YORK_CITY = { authority: 'NYIS', key: 'NYIS:ZONJ', subRegion: 'ZONJ' };
-
-/** Asks for a window, and again from where the reading stopped until nothing is left. */
-async function readOn<Row extends Interval>(
-  [start, end]: readonly [string, string],
-  read: (window: Window) => Promise<Series<Row>>,
-): Promise<{ gaps: string[]; rows: Row[] }[]> {
-  const calls: { gaps: string[]; rows: Row[] }[] = [];
-  for (let from: string | undefined = start; from && calls.length < 9; ) {
-    const series = await read(range(from, end));
-    calls.push({ gaps: gapsOf(series), rows: rowsOf(series) });
-    const stop = series.gaps.at(-1);
-    from = stop && isoMinute(stop.startMs);
-  }
-  return calls;
-}
 
 const startsOver = (calls: readonly { rows: Interval[] }[]): string[] =>
   startsOf(calls.flatMap(({ rows }) => rows));

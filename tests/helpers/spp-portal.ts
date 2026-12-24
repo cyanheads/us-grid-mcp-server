@@ -8,14 +8,13 @@
 
 import { createSpp } from '@/services/operators/spp.js';
 import { utc } from './clock.js';
-import { localTime, two } from './local-time.js';
+import { CENTRAL, localTime, two } from './local-time.js';
 import { type Market, openMarket, type Site } from './market.js';
 
 const MIN = 60_000;
 export const FIVE_MIN = 5 * MIN;
 export const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
-const CENTRAL = 'America/Chicago';
 
 const encoder = new TextEncoder();
 

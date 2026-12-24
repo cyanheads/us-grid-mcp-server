@@ -10,7 +10,7 @@ import type { CallScope, MarketType, PriceRow, Series, Window } from '@/services
 import { createPjm } from '@/services/operators/pjm.js';
 import { utc } from './clock.js';
 import { dateAfter, dayStart } from './local-time.js';
-import { type Market, openMarket, range, type Site } from './market.js';
+import { type Market, openMarket, priceSeries, range, type Site } from './market.js';
 
 const MINUTE = 60_000;
 export const FIVE_MIN = 5 * MINUTE;
@@ -266,13 +266,7 @@ export async function readPrices(
     type = 'real_time',
   }: { changes?: Partial<CallScope>; node?: string; type?: MarketType } = {},
 ): Promise<Series<PriceRow>> {
-  const found = await market.call(
-    (module, call) => module.prices([node], type, window, call),
-    changes,
-  );
-  const series = found.get(node);
-  if (!series) throw new Error(`No series for ${node}.`);
-  return series;
+  return priceSeries(market, node, type, window, changes);
 }
 
 export { COMED_BUS };

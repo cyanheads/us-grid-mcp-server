@@ -5,7 +5,18 @@
  */
 
 import { onTestFinished, vi } from 'vitest';
-import type { CallScope, Interval, OperatorModule, Series, Window } from '@/services/grid/types.js';
+import type {
+  CallScope,
+  GenerationRow,
+  Interval,
+  LoadRow,
+  MarketType,
+  OperatorModule,
+  PriceRow,
+  RegionRef,
+  Series,
+  Window,
+} from '@/services/grid/types.js';
 import { createPacers, type Pacers } from '@/services/net/pacers.js';
 import { createOperatorBudgets, type OperatorBudgets } from '@/services/operators/operator-deps.js';
 import { startCall, stopClock } from './clock.js';
@@ -86,6 +97,53 @@ export function openMarket(
   return market;
 }
 
+/** The series of one place out of a `prices` call. Throws when the module gave it none. */
+export async function priceSeries(
+  market: Market,
+  point: string,
+  type: MarketType,
+  window: Window,
+  changes?: Partial<CallScope>,
+): Promise<Series<PriceRow>> {
+  const found = await market.call(
+    (module, call) => module.prices([point], type, window, call),
+    changes,
+  );
+  const series = found.get(point);
+  if (!series) throw new Error(`No series for ${point}.`);
+  return series;
+}
+
+/** A region's demand, from a module that has to read some. */
+export async function loadSeries(
+  market: Market,
+  region: RegionRef,
+  window: Window,
+  changes?: Partial<CallScope>,
+): Promise<Series<LoadRow>> {
+  const series = await market.call(
+    async (module, call) => module.load?.(region, window, call),
+    changes,
+  );
+  if (!series) throw new Error('The module reads no load.');
+  return series;
+}
+
+/** A region's generation by fuel, from a module that has to read some. */
+export async function generationSeries(
+  market: Market,
+  region: RegionRef,
+  window: Window,
+  changes?: Partial<CallScope>,
+): Promise<Series<GenerationRow>> {
+  const series = await market.call(
+    async (module, call) => module.generation?.(region, window, call),
+    changes,
+  );
+  if (!series) throw new Error('The module reads no generation.');
+  return series;
+}
+
 export const range = (start: string, end: string): Window => ({
   kind: 'range',
   ...span(start, end),
@@ -112,6 +170,25 @@ export function steps(start: string, end: string, minutes: number): string[] {
   const found: string[] = [];
   for (let ms = startMs; ms < endMs; ms += minutes * 60_000) found.push(isoMinute(ms));
   return found;
+}
+
+/**
+ * Asks for a window, and again from where the reading stopped until no gap says it stopped, nine
+ * calls at most. `stopOf` picks that gap.
+ */
+export async function readOn<Row extends Interval>(
+  [start, end]: readonly [string, string],
+  read: (window: Window) => Promise<Series<Row>>,
+  stopOf = (gaps: Series<Row>['gaps']) => gaps.at(-1),
+): Promise<{ gaps: string[]; rows: Row[] }[]> {
+  const calls: { gaps: string[]; rows: Row[] }[] = [];
+  for (let from: string | undefined = start; from && calls.length < 9; ) {
+    const series = await read(range(from, end));
+    calls.push({ gaps: gapsOf(series), rows: rowsOf(series) });
+    const stop = stopOf(series.gaps);
+    from = stop && isoMinute(stop.startMs);
+  }
+  return calls;
 }
 
 /** Gaps as `reason start..end`, which reads better in a failure than epoch milliseconds. */

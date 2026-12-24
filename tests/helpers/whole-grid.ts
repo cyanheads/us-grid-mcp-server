@@ -23,15 +23,12 @@ import type {
   Series,
   Window,
 } from '@/services/grid/types.js';
-import { startCall, stopClock, utc } from './clock.js';
+import { FIVE_MIN_MS, HOUR_MS, startCall, stopClock, utc } from './clock.js';
 import { eiaFile, eiaFixture, noSuchFile, regionRef } from './eia.js';
-import { dayStart, localTime, two } from './local-time.js';
+import { dayStart, localTime, PACIFIC, two } from './local-time.js';
 import { type Site, settle } from './market.js';
 import { type Surfaces, surfacesOf } from './surfaces.js';
 import { fakeNetwork } from './upstream.js';
-
-const FIVE_MIN_MS = 300_000;
-const HOUR_MS = 3_600_000;
 
 /* ── The services ───────────────────────────────────────────────────── */
 
@@ -284,8 +281,6 @@ export const eiaHost =
   };
 
 /* ── CAISO's Outlook ────────────────────────────────────────────────── */
-
-const PACIFIC = 'America/Los_Angeles';
 
 /** Five-minute steps from the start of 2018. */
 const stepNumber = (ms: number): number => (ms - utc('2018-01-01T00:00Z')) / FIVE_MIN_MS;

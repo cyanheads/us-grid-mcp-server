@@ -5,9 +5,9 @@
  */
 
 import { expect } from 'vitest';
-import { utc } from './clock.js';
+import { FIVE_MIN_MS, HOUR_MS, MINUTE_MS, utc } from './clock.js';
 import { fixtureBytes } from './fixtures.js';
-import { localTime, two } from './local-time.js';
+import { EASTERN, localTime, two } from './local-time.js';
 import { isoMinute, type Site } from './market.js';
 import {
   type Answer,
@@ -23,9 +23,6 @@ import { nyisoDays, priceFile, type Spikes } from './nyiso-days.js';
 import { type Surfaces, shownTables, shownText } from './surfaces.js';
 import { buildWorkbook, type NewSheet } from './workbook.js';
 import { buildZip } from './zip.js';
-
-const HOUR_MS = 3_600_000;
-const MINUTE_MS = 60_000;
 
 /* ── ERCOT ──────────────────────────────────────────────────────────── */
 
@@ -181,8 +178,6 @@ export function flatOasis({ endMs, market, nodes, startMs }: OasisAsk, until: st
 
 /* ── NYISO ──────────────────────────────────────────────────────────── */
 
-const EASTERN = 'America/New_York';
-const FIVE_MIN_MS = 5 * MINUTE_MS;
 /** The file with the newest interval alone. */
 const NEWEST = 'realtime_zone_lbmp.csv';
 
@@ -279,4 +274,10 @@ export function expectSame({ isError, structured, text }: Surfaces): void {
   for (const name of CONTEXT) {
     if (structured[name] !== undefined) expect(plain).toContain(String(structured[name]));
   }
+}
+
+/** The data of a result, once `expectSame` has passed on it. `T` is asserted, not checked. */
+export function checkedData<T>(surfaces: Surfaces): T {
+  expectSame(surfaces);
+  return surfaces.structured as unknown as T;
 }

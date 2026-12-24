@@ -11,7 +11,7 @@ import { createIsone } from '@/services/operators/isone.js';
 import { utc } from './clock.js';
 import { fixtureBytes } from './fixtures.js';
 import { dateAfter, dayStart, localTime, two } from './local-time.js';
-import { type Market, openMarket, range, type Site } from './market.js';
+import { type Market, openMarket, priceSeries, range, type Site } from './market.js';
 import { type Answer, absent, compact, fileName, sent } from './nyiso.js';
 
 const MINUTE = 60_000;
@@ -179,11 +179,5 @@ export async function readPrices(
     type = 'real_time',
   }: { changes?: Partial<CallScope>; node?: string; type?: MarketType } = {},
 ): Promise<Series<PriceRow>> {
-  const found = await market.call(
-    (module, call) => module.prices([node], type, window, call),
-    changes,
-  );
-  const series = found.get(node);
-  if (!series) throw new Error(`No series for ${node}.`);
-  return series;
+  return priceSeries(market, node, type, window, changes);
 }

@@ -9,6 +9,8 @@ import { readFileSync } from 'node:fs';
 export const fixtureBytes = (name: string): Uint8Array =>
   new Uint8Array(readFileSync(new URL(`../fixtures/${name}`, import.meta.url)));
 
+export const fixtureText = (name: string): string => new TextDecoder().decode(fixtureBytes(name));
+
 /** Data rows as cells, quotes removed. No fixture has a comma inside a cell. */
 export function fixtureRows(name: string): string[][] {
   const [, ...lines] = new TextDecoder().decode(fixtureBytes(name)).trimEnd().split(/\r?\n/);

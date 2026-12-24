@@ -11,7 +11,6 @@ import { restoreClockAfterEach, utc } from '../../../helpers/clock.js';
 import { eiaFixture } from '../../../helpers/eia.js';
 import { apiWith, hourly } from '../../../helpers/eia-api.js';
 import { fixtureBytes } from '../../../helpers/fixtures.js';
-import type { Site } from '../../../helpers/market.js';
 import { type Answer, absent, stamp } from '../../../helpers/nyiso.js';
 import { type Surfaces, toldError } from '../../../helpers/surfaces.js';
 import {
@@ -23,14 +22,13 @@ import {
   nyisoSite,
   oasisHost,
 } from '../../../helpers/tool-sites.js';
-import { status } from '../../../helpers/upstream.js';
+import { down, status } from '../../../helpers/upstream.js';
 import { eiaHost, HOSTS, openGrid, outlookHost } from '../../../helpers/whole-grid.js';
 
 restoreClockAfterEach();
 
 /** 17:15 on a Wednesday in New York. */
 const NOW = '2026-12-23T22:15Z';
-const down: Site = status(503);
 const CALM = 'Start of day system state is NORMAL, no alerts';
 
 interface Block {

@@ -5,14 +5,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import type {
-  CallScope,
-  MarketType,
-  OperatorModule,
-  PriceRow,
-  Series,
-  Window,
-} from '@/services/grid/types.js';
+import type { CallScope, MarketType, OperatorModule } from '@/services/grid/types.js';
 import { createIsone } from '@/services/operators/isone.js';
 import { restoreClockAfterEach, startCall } from '../../helpers/clock.js';
 import {
@@ -25,16 +18,7 @@ import {
   readPrices,
   siteWith,
 } from '../../helpers/isone.js';
-import {
-  after,
-  gapsOf,
-  isoMinute,
-  LATEST,
-  openMarket,
-  range,
-  rowsOf,
-  settle,
-} from '../../helpers/market.js';
+import { after, gapsOf, LATEST, openMarket, readOn, rowsOf, settle } from '../../helpers/market.js';
 import { askedFiles } from '../../helpers/nyiso.js';
 import { rejection, silence } from '../../helpers/upstream.js';
 
@@ -45,21 +29,6 @@ const NOON = '2026-12-24T17:30Z';
 
 const wait = (minutes: number) =>
   settle(new Promise((resolve) => setTimeout(resolve, minutes * 60_000)));
-
-/** Asks for a window, and again from where the reading stopped until nothing is left. */
-async function readOn(
-  [start, end]: readonly [string, string],
-  read: (window: Window) => Promise<Series<PriceRow>>,
-): Promise<{ gaps: string[]; rows: PriceRow[] }[]> {
-  const calls: { gaps: string[]; rows: PriceRow[] }[] = [];
-  for (let from: string | undefined = start; from && calls.length < 9; ) {
-    const series = await read(range(from, end));
-    calls.push({ gaps: gapsOf(series), rows: rowsOf(series) });
-    const stop = series.gaps.at(-1);
-    from = stop && isoMinute(stop.startMs);
-  }
-  return calls;
-}
 
 describe('a call that runs out of time', () => {
   it.each(['real_time', 'day_ahead'] as const)(

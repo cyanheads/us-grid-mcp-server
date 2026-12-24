@@ -8,7 +8,7 @@
 import { describe, expect, it } from 'vitest';
 import type { LoadRow } from '@/services/grid/types.js';
 import { createNyiso } from '@/services/operators/nyiso.js';
-import { restoreClockAfterEach, utc } from '../../helpers/clock.js';
+import { HOUR_MS, restoreClockAfterEach, utc } from '../../helpers/clock.js';
 import {
   gapsOf,
   isoMinute,
@@ -47,7 +47,6 @@ restoreClockAfterEach();
 /** Sunday noon in New York. */
 const NOON = '2026-12-20T17:00Z';
 const NEW_YORK_CITY = { authority: 'NYIS', key: 'NYIS:ZONJ', subRegion: 'ZONJ' };
-const HOUR_MS = 3_600_000;
 
 /** A whole number that names an instant to 5 minutes, and stays exact when eleven are added up. */
 const stamp5 = (ms: number): number => (ms - utc('2026-01-01T00:00Z')) / 300_000;

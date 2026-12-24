@@ -7,7 +7,7 @@
 import { logger } from '@cyanheads/mcp-ts-core/utils';
 import { describe, expect, it, vi } from 'vitest';
 import type { GenerationRow, LoadRow, Series, Window } from '@/services/grid/types.js';
-import { restoreClockAfterEach, utc } from '../../helpers/clock.js';
+import { HOUR_MS, restoreClockAfterEach, utc } from '../../helpers/clock.js';
 import {
   type Eia,
   type EiaSites,
@@ -32,7 +32,6 @@ restoreClockAfterEach();
 
 const KEY = 'SECRET0KEY';
 const NOW = '2026-12-23T18:00:00Z';
-const HOUR_MS = 3_600_000;
 
 /** PJM's demand ends at 05:00 UTC on 12-22 and its forecast at 07:00. ISNE's rows end on 11-02. */
 const BALANCE = { BALANCE_2026_Jul_Dec: eiaFile(eiaFixture('eia-balance-2026-jul-dec.csv')) };

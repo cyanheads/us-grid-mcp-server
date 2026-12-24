@@ -20,9 +20,16 @@ import type {
   Window,
 } from '@/services/grid/types.js';
 import { createErcot } from '@/services/operators/ercot.js';
-import { restoreClockAfterEach, startCall, utc } from '../../helpers/clock.js';
+import {
+  FIVE_MIN_MS,
+  HOUR_MS,
+  MINUTE_MS,
+  restoreClockAfterEach,
+  startCall,
+  utc,
+} from '../../helpers/clock.js';
 import { fixtureBytes, fixtureRows } from '../../helpers/fixtures.js';
-import { dateAfter, dayStart, localTime, two } from '../../helpers/local-time.js';
+import { CENTRAL, dateAfter, dayStart, localTime, two } from '../../helpers/local-time.js';
 import {
   after as delayed,
   gapsOf,
@@ -42,16 +49,12 @@ import { buildZip } from '../../helpers/zip.js';
 
 restoreClockAfterEach();
 
-const CENTRAL = 'America/Chicago';
 const ERCO = { authority: 'ERCO', key: 'ERCO' };
 const WEST = 'LZ_WEST';
 const NORTH = 'HB_NORTH';
 /** Outside the hubs and load zones. */
 const NODE = '7RNCHSLR_ALL';
 const TIE = 'DC_E';
-
-const MINUTE_MS = 60_000;
-const HOUR_MS = 60 * MINUTE_MS;
 
 /** When the saved dashboards were read: 22:58 on 2026-12-23. */
 const NOW = '2026-12-24T04:58:00Z';
@@ -1231,8 +1234,6 @@ const askLoad =
     if (!load) throw new Error('The module has no demand.');
     return load(ERCO, window, call);
   };
-
-const FIVE_MIN_MS = 5 * MINUTE_MS;
 
 /** The 5-minute dashboard of a day. Each value is the number of its interval, or of its hour. */
 function supplyDemand(date: string, until: string): string {

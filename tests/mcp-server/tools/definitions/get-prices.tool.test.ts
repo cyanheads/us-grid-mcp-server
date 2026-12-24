@@ -12,17 +12,17 @@ import { fixtureBytes } from '../../../helpers/fixtures.js';
 import { after as delayed, type Site } from '../../../helpers/market.js';
 import { absent, archiveOf, dayOf, endsIn, stamp } from '../../../helpers/nyiso.js';
 import { priceFile, type Spikes } from '../../../helpers/nyiso-days.js';
-import { type Surfaces, shownTables, toldError } from '../../../helpers/surfaces.js';
+import { only, shownTables, toldError } from '../../../helpers/surfaces.js';
 import { openTableStore, setCalendar } from '../../../helpers/table-store.js';
 import {
+  checkedData,
   ERCOT_HOST,
   ercotHost,
-  expectSame,
   flatOasis,
   nyisoSite,
   oasisHost,
 } from '../../../helpers/tool-sites.js';
-import { status } from '../../../helpers/upstream.js';
+import { down, status } from '../../../helpers/upstream.js';
 import { HOSTS, openGrid } from '../../../helpers/whole-grid.js';
 
 restoreClockAfterEach();
@@ -30,7 +30,6 @@ restoreClockAfterEach();
 /** 17:15 on a Wednesday in New York. */
 const NOW = '2026-12-23T22:15Z';
 const YESTERDAY = { start: '2026-12-22', end: '2026-12-22' };
-const down: Site = status(503);
 
 interface Row {
   congestion?: number;
@@ -69,16 +68,7 @@ interface Prices {
   truncated?: boolean;
 }
 
-/** The data of a result, once its text has been checked to hold the same. */
-function pricesIn(surfaces: Surfaces): Prices {
-  expectSame(surfaces);
-  return surfaces.structured as unknown as Prices;
-}
-function only({ results }: Prices): Result {
-  const [result, ...others] = results;
-  if (!result || others.length > 0) throw new Error(`${results.length} results.`);
-  return result;
-}
+const pricesIn = checkedData<Prices>;
 
 const openNewYork = (spikes?: Spikes, now = NOW) =>
   openGrid(now, { [HOSTS.nyiso]: nyisoSite(now, spikes && { spikes }) });

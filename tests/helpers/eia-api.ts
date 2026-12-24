@@ -5,10 +5,8 @@
  * @module tests/helpers/eia-api
  */
 
-import { utc } from './clock.js';
+import { HOUR_MS, utc } from './clock.js';
 import type { Site } from './market.js';
-
-const HOUR_MS = 3_600_000;
 
 /** Rows as the API has them, `period` being the UTC hour that ends, such as `2026-12-22T06`. */
 export type ApiRow = Record<string, string | null> & { period: string };

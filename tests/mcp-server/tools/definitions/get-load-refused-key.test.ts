@@ -8,7 +8,7 @@
 import { logger } from '@cyanheads/mcp-ts-core/utils';
 import { describe, expect, it, vi } from 'vitest';
 import { getLoadTool } from '@/mcp-server/tools/definitions/get-load.tool.js';
-import { restoreClockAfterEach, utc } from '../../../helpers/clock.js';
+import { restoreClockAfterEach, utc, withoutZeroSeconds } from '../../../helpers/clock.js';
 import { apiWith, hourly } from '../../../helpers/eia-api.js';
 import { type Site, steps } from '../../../helpers/market.js';
 import { expectSame } from '../../../helpers/tool-sites.js';
@@ -84,7 +84,7 @@ interface Result {
   sources: { report: string }[];
 }
 const startsOf = ({ rows: own }: Result): string[] =>
-  own.map(({ interval_start }) => interval_start.replace(/:00Z$/, 'Z'));
+  own.map(({ interval_start }) => withoutZeroSeconds(interval_start));
 
 describe('a key that EIA refuses after its first answer', () => {
   it('leaves the region that was answered whole, and ends the other with the files', async () => {

@@ -45,10 +45,9 @@ import {
 import { FUELS } from '@/services/grid/fuels.js';
 import type { GapReason } from '@/services/grid/types.js';
 import { utc } from '../../../helpers/clock.js';
+import { EASTERN, PACIFIC } from '../../../helpers/local-time.js';
 import { gap, price, segment, series, sourceRef, span } from '../../../helpers/series.js';
 
-const EASTERN = 'America/New_York';
-const PACIFIC = 'America/Los_Angeles';
 const NOW = utc('2026-12-23T12:00Z');
 
 const invalidWindow = (detail: string) =>

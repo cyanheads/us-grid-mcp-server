@@ -9,7 +9,7 @@
 import { describe, expect, it } from 'vitest';
 import { findPriceSpikesTool } from '@/mcp-server/tools/definitions/find-price-spikes.tool.js';
 import { getPricesTool } from '@/mcp-server/tools/definitions/get-prices.tool.js';
-import { restoreClockAfterEach, utc } from '../../../helpers/clock.js';
+import { restoreClockAfterEach, utc, withoutZeroSeconds } from '../../../helpers/clock.js';
 import { fixtureBytes } from '../../../helpers/fixtures.js';
 import { steps } from '../../../helpers/market.js';
 import {
@@ -21,8 +21,7 @@ import {
   priceAt,
   sentFixture,
 } from '../../../helpers/miso.js';
-import type { Surfaces } from '../../../helpers/surfaces.js';
-import { expectSame, nyisoSite } from '../../../helpers/tool-sites.js';
+import { checkedData, nyisoSite } from '../../../helpers/tool-sites.js';
 import { balanceFile, eiaDemand, eiaHost, HOSTS, openGrid } from '../../../helpers/whole-grid.js';
 
 restoreClockAfterEach();
@@ -57,21 +56,13 @@ interface Prices {
   }[];
 }
 
-/** The data of a result, once its text has been checked to hold the same. */
-function dataOf<T>(surfaces: Surfaces): T {
-  expectSame(surfaces);
-  return surfaces.structured as T;
-}
-
 const openMidwest = (at: string, answers?: Answers, posted?: Posted) => {
   const site = misoSite(answers, posted);
   return openGrid(at, { 'docs.misoenergy.org': site, 'public-api.misoenergy.org': site });
 };
 
-/** `2026-12-17T05:00Z`, for a time of a result. */
-const short = (time: string): string => time.replace(/:00Z$/, 'Z');
 const startsOf = (rows: readonly Row[] = []): string[] =>
-  rows.map(({ interval_start }) => short(interval_start));
+  rows.map(({ interval_start }) => withoutZeroSeconds(interval_start));
 
 /* ── A settled day ──────────────────────────────────────────────────── */
 
@@ -81,7 +72,7 @@ describe('a hub over a settled day', () => {
   const DAY = ['2026-12-17T05:00Z', '2026-12-18T05:00Z'] as const;
 
   it('has every hour of both markets, with congestion and loss, from the final reports', async () => {
-    const { results } = dataOf<Prices>(await openMidwest(NOON).run(getPricesTool, ASK));
+    const { results } = checkedData<Prices>(await openMidwest(NOON).run(getPricesTool, ASK));
     expect(results.map(({ market_type }) => market_type)).toEqual(['real_time', 'day_ahead']);
     for (const [result, type, file, revision] of [
       [results[0], 'real_time', '20261217_rt_lmp_final.csv', 'final'],
@@ -119,7 +110,7 @@ describe('a hub over a settled day', () => {
     const grid = openMidwest(NOON, {
       '20261222_rt_lmp_prelim.csv': sentFixture('miso-realtime-20261222.csv'),
     });
-    const { notice, results } = dataOf<Prices>(
+    const { notice, results } = checkedData<Prices>(
       await grid.run(getPricesTool, {
         locations: ['Minnesota hub', 'Illinois hub'],
         market_type: 'real_time',
@@ -170,7 +161,7 @@ describe('today', () => {
   const ASK = { locations: ['MINN.HUB'], market_type: 'real_time' };
 
   it('is every five minutes from midnight on, as MISO had them', async () => {
-    const { results } = dataOf<Prices>(
+    const { results } = checkedData<Prices>(
       await openMidwest(EARLY, SAVED).run(getPricesTool, {
         ...ASK,
         start: '2026-12-24',
@@ -206,7 +197,7 @@ describe('today', () => {
   });
 
   it('comes by the hour to the price that MISO gives the hour', async () => {
-    const { results } = dataOf<Prices>(
+    const { results } = checkedData<Prices>(
       await openMidwest(EARLY, SAVED).run(getPricesTool, { ...ASK, start: '2026-12-24' }),
     );
     const [first, second] = results[0]?.rows ?? [];
@@ -218,7 +209,7 @@ describe('today', () => {
   });
 
   it('is the newest interval and the hour in progress without a window', async () => {
-    const { results } = dataOf<Prices>(
+    const { results } = checkedData<Prices>(
       await openMidwest(EARLY, SAVED).run(getPricesTool, { locations: ['MINN.HUB'] }),
     );
     // The table's own boards: 01:10, and `HE 2`.
@@ -234,7 +225,7 @@ describe('today', () => {
   });
 
   it('follows hourly days, with a gap for yesterday until its report is out', async () => {
-    const { results } = dataOf<Prices>(
+    const { results } = checkedData<Prices>(
       await openMidwest(NOON).run(getPricesTool, {
         ...ASK,
         start: '2026-12-22',
@@ -287,7 +278,7 @@ describe('MISO’s clock, five hours behind UTC all year', () => {
       'public-api.misoenergy.org': site,
       [HOSTS.nyiso]: nyisoSite(SUMMER),
     });
-    const { results } = dataOf<Prices>(
+    const { results } = checkedData<Prices>(
       await grid.run(getPricesTool, {
         locations: ['MICHIGAN.HUB', 'MINN.HUB', 'Zone J'],
         market_type: 'day_ahead',
@@ -316,7 +307,7 @@ describe('MISO’s clock, five hours behind UTC all year', () => {
   });
 
   it('dates the newest interval of a summer afternoon', async () => {
-    const { results } = dataOf<Prices>(
+    const { results } = checkedData<Prices>(
       await openMidwest(SUMMER, {}, POSTED_THEN).run(getPricesTool, {
         locations: ['MINN.HUB'],
         market_type: 'real_time',
@@ -332,7 +323,7 @@ describe('MISO’s clock, five hours behind UTC all year', () => {
   });
 
   it('is what a time without an offset is read on', async () => {
-    const { results } = dataOf<Prices>(
+    const { results } = checkedData<Prices>(
       await openMidwest(SUMMER, {}, POSTED_THEN).run(getPricesTool, {
         locations: ['MINN.HUB'],
         market_type: 'real_time',
@@ -347,7 +338,7 @@ describe('MISO’s clock, five hours behind UTC all year', () => {
     ['2026-03-08', 'spring'],
     ['2026-11-01', 'autumn'],
   ])('gives %s, when other clocks change in %s, 24 hours', async (date) => {
-    const { results } = dataOf<Prices>(
+    const { results } = checkedData<Prices>(
       await openMidwest(NOON).run(getPricesTool, {
         locations: ['MINN.HUB'],
         start: date,
@@ -386,7 +377,7 @@ describe('a city in MISO', () => {
     ['New Orleans', 'LOUISIANA.HUB', '15.78'],
   ])('is offered the hubs for %s, and %s has its rows', async (place, hub, price) => {
     const grid = openMidwest(EARLY, SAVED);
-    const { results } = dataOf<Prices>(await grid.run(getPricesTool, { locations: [place] }));
+    const { results } = checkedData<Prices>(await grid.run(getPricesTool, { locations: [place] }));
     expect(results).toHaveLength(1);
     expect(results[0]).toMatchObject({ requested: place, outcome: 'ambiguous' });
     expect(results[0]?.candidates?.map(({ id }) => id)).toEqual([
@@ -400,7 +391,7 @@ describe('a city in MISO', () => {
     expect(grid.asked()).toEqual([]);
 
     const chosen = results[0]?.candidates?.find(({ id }) => id === hub)?.id;
-    const { results: read } = dataOf<Prices>(
+    const { results: read } = checkedData<Prices>(
       await grid.run(getPricesTool, { locations: [chosen], market_type: 'real_time' }),
     );
     expect(read).toMatchObject([
@@ -448,7 +439,7 @@ describe('MISO’s spikes', () => {
       'public-api.misoenergy.org': site,
       [HOSTS.eiaFiles]: eiaHost({ BALANCE_2026_Jul_Dec: balanceFile(hours) }),
     });
-    const { markets, notice } = dataOf<Spikes>(
+    const { markets, notice } = checkedData<Spikes>(
       await grid.run(findPriceSpikesTool, {
         where: ['Minneapolis', 'MISO', 'Little Rock'],
         start: '2026-12-22',
@@ -501,7 +492,7 @@ describe('MISO’s spikes', () => {
 
   it('today are found by five minutes, at every hub', async () => {
     const ask = { where: ['MISO'], start: '2026-12-24', include_context: false };
-    const high = dataOf<Spikes>(
+    const high = checkedData<Spikes>(
       await openMidwest(EARLY, SAVED).run(findPriceSpikesTool, { ...ask, threshold: 19.5 }),
     ).markets[0];
     // Arkansas's labels 00:05, 00:10, and 00:15 have 19.82, 20.71, and 19.54. No other hub reaches it.
@@ -526,7 +517,7 @@ describe('MISO’s spikes', () => {
     ).toEqual([...new Set(ROLLING.data.map(([, node]) => node))].toSorted());
     expect(high?.scanned).toMatchObject({ minutes_covered: 65 });
 
-    const low = dataOf<Spikes>(
+    const low = checkedData<Spikes>(
       await openMidwest(EARLY, SAVED).run(findPriceSpikesTool, {
         ...ask,
         direction: 'low',

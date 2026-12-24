@@ -9,6 +9,13 @@ import { createCallScope } from '@/services/grid/call-scope.js';
 import type { WallTime } from '@/services/grid/clock.js';
 import type { CallScope } from '@/services/grid/types.js';
 
+export const MINUTE_MS = 60_000;
+export const FIVE_MIN_MS = 5 * MINUTE_MS;
+export const HOUR_MS = 60 * MINUTE_MS;
+
+/** A time as a tool result writes it, such as `2026-11-01T06:00:00Z`, cut to the minute when on it. */
+export const withoutZeroSeconds = (time: string): string => time.replace(/:00Z$/, 'Z');
+
 /**
  * Stops the clock at an instant until the test ends. `AbortSignal.timeout` runs on a timer of the
  * runtime's own that fake timers don't reach, so it is rebuilt on `setTimeout`.

@@ -19,9 +19,9 @@ import type {
   Window,
 } from '@/services/grid/types.js';
 import { createCaiso } from '@/services/operators/caiso.js';
-import { restoreClockAfterEach, startCall, utc } from '../../helpers/clock.js';
-import { fixtureBytes, fixtureRows } from '../../helpers/fixtures.js';
-import { localTime, two } from '../../helpers/local-time.js';
+import { MINUTE_MS, restoreClockAfterEach, startCall, utc } from '../../helpers/clock.js';
+import { fixtureBytes, fixtureRows, fixtureText } from '../../helpers/fixtures.js';
+import { localTime, PACIFIC, two } from '../../helpers/local-time.js';
 import {
   after as delayed,
   gapsOf,
@@ -35,22 +35,18 @@ import {
   startsOf,
   steps,
 } from '../../helpers/market.js';
+import { zipReply } from '../../helpers/tool-sites.js';
 import { dropped, rejection, status } from '../../helpers/upstream.js';
 import { buildZip } from '../../helpers/zip.js';
 
 restoreClockAfterEach();
 
-const PACIFIC = 'America/Los_Angeles';
 const CISO = { authority: 'CISO', key: 'CISO' };
 const SP15 = 'TH_SP15_GEN-APND';
 const NP15 = 'TH_NP15_GEN-APND';
 /** A western utility outside CAISO's day-ahead market. */
 const CHPD = 'ELAP_CHPD-APND';
 
-const MINUTE_MS = 60_000;
-
-const zipReply = (bytes: Uint8Array): Response =>
-  new Response(bytes, { headers: { 'content-type': 'application/x-zip-compressed' } });
 const csvReply = (text: string): Response =>
   new Response(text, {
     headers: { 'content-type': 'text/csv', 'last-modified': 'Thu, 24 Dec 2026 06:13:44 GMT' },
@@ -792,8 +788,6 @@ const outlook =
 
 const pathsOf = (urls: readonly URL[]): string[] =>
   urls.map(({ pathname }) => pathname.replace('/outlook/', ''));
-
-const fixtureText = (name: string): string => new TextDecoder().decode(fixtureBytes(name));
 
 const DEMAND_HEADER = 'Time,Day ahead forecast,Hour ahead forecast,Current demand,Demand response';
 const FUEL_HEADER =

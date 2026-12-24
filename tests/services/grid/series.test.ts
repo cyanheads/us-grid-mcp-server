@@ -26,13 +26,12 @@ import {
   toSeries,
 } from '@/services/grid/series.js';
 import type { Gap, PriceRow, Span } from '@/services/grid/types.js';
-import { restoreClockAfterEach, startCall, stopClock, utc } from '../../helpers/clock.js';
+import { HOUR_MS, restoreClockAfterEach, startCall, stopClock, utc } from '../../helpers/clock.js';
 import { gap, price, segment, series, sourceRef, span } from '../../helpers/series.js';
 
 restoreClockAfterEach();
 
 const NOW = '2026-12-23T12:00:00Z';
-const HOUR_MS = 3_600_000;
 
 /** Kept since 08:00 and published up to 11:00, with each hour posted 90 minutes after it starts. */
 const horizon: Horizon = {

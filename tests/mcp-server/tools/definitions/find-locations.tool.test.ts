@@ -12,9 +12,9 @@ import { getConditionsTool } from '@/mcp-server/tools/definitions/get-conditions
 import { restoreClockAfterEach } from '../../../helpers/clock.js';
 import { fixtureBytes } from '../../../helpers/fixtures.js';
 import type { Site } from '../../../helpers/market.js';
-import { type Surfaces, toldError } from '../../../helpers/surfaces.js';
-import { ERCOT_HOST, expectSame, zipReply } from '../../../helpers/tool-sites.js';
-import { csv, status } from '../../../helpers/upstream.js';
+import { toldError } from '../../../helpers/surfaces.js';
+import { checkedData, ERCOT_HOST, zipReply } from '../../../helpers/tool-sites.js';
+import { csv, down } from '../../../helpers/upstream.js';
 import { HOSTS, openGrid } from '../../../helpers/whole-grid.js';
 import { buildZip } from '../../../helpers/zip.js';
 
@@ -22,7 +22,6 @@ restoreClockAfterEach();
 
 /** The hour after the saved lists were taken. */
 const NOW = '2026-12-24T07:00:00Z';
-const down: Site = status(503);
 
 interface Match {
   available: string[];
@@ -49,11 +48,7 @@ interface Found {
   why?: string;
 }
 
-/** The data of a result, once its text has been checked to hold the same. */
-function foundIn(surfaces: Surfaces): Found {
-  expectSame(surfaces);
-  return surfaces.structured as unknown as Found;
-}
+const foundIn = checkedData<Found>;
 
 /* ── The operators' lists ───────────────────────────────────────────── */
 

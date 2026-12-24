@@ -15,14 +15,21 @@ import type {
   Window,
 } from '@/services/grid/types.js';
 import { createNyiso } from '@/services/operators/nyiso.js';
-import { utc } from './clock.js';
+import { MINUTE_MS, utc } from './clock.js';
 import { fixtureBytes } from './fixtures.js';
 import { localTime, two } from './local-time.js';
-import { type Market, openMarket, range, type Site } from './market.js';
+import {
+  generationSeries,
+  loadSeries,
+  type Market,
+  openMarket,
+  priceSeries,
+  range,
+  type Site,
+} from './market.js';
 import { buildZip, type NewFile } from './zip.js';
 
 const ZONE = 'America/New_York';
-const MINUTE_MS = 60_000;
 const DAY_MS = 24 * 60 * MINUTE_MS;
 
 /** The names in NYISO's zone files with their numbers. The last four are neighbors, not load zones. */
@@ -229,13 +236,7 @@ export async function readPrices(
   { point = 'WEST', type = 'real_time' }: { point?: string; type?: MarketType } = {},
   changes?: Partial<CallScope>,
 ): Promise<Series<PriceRow>> {
-  const found = await market.call(
-    (module, call) => module.prices([point], type, window, call),
-    changes,
-  );
-  const series = found.get(point);
-  if (!series) throw new Error(`No series for ${point}.`);
-  return series;
+  return priceSeries(market, point, type, window, changes);
 }
 
 /* ── Whole days ─────────────────────────────────────────────────────── */
@@ -274,12 +275,7 @@ export async function readLoad(
   region = SYSTEM,
   changes?: Partial<CallScope>,
 ): Promise<Series<LoadRow>> {
-  const series = await market.call(
-    async (module, call) => module.load?.(region, window, call),
-    changes,
-  );
-  if (!series) throw new Error('The module reads no load.');
-  return series;
+  return loadSeries(market, region, window, changes);
 }
 
 /** Generation by fuel, for the whole system unless told otherwise. */
@@ -288,9 +284,5 @@ export async function readGeneration(
   window: Window,
   region = SYSTEM,
 ): Promise<Series<GenerationRow>> {
-  const series = await market.call(async (module, call) =>
-    module.generation?.(region, window, call),
-  );
-  if (!series) throw new Error('The module reads no generation.');
-  return series;
+  return generationSeries(market, region, window);
 }

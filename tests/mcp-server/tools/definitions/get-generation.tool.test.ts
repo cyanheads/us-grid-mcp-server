@@ -12,10 +12,10 @@ import { eiaFixture } from '../../../helpers/eia.js';
 import { fixtureBytes } from '../../../helpers/fixtures.js';
 import type { Site } from '../../../helpers/market.js';
 import { fuelMixFile, sent } from '../../../helpers/nyiso.js';
-import { type Surfaces, toldError } from '../../../helpers/surfaces.js';
+import { only, toldError } from '../../../helpers/surfaces.js';
 import { openTableStore, setCalendar } from '../../../helpers/table-store.js';
-import { expectSame, noOasisData, nyisoSite, oasisHost } from '../../../helpers/tool-sites.js';
-import { status } from '../../../helpers/upstream.js';
+import { checkedData, noOasisData, nyisoSite, oasisHost } from '../../../helpers/tool-sites.js';
+import { down, status } from '../../../helpers/upstream.js';
 import { balanceFile, eiaHost, HOSTS, openGrid, outlookHost } from '../../../helpers/whole-grid.js';
 
 restoreClockAfterEach();
@@ -23,7 +23,6 @@ restoreClockAfterEach();
 /** 17:15 on a Wednesday in New York. */
 const NOW = '2026-12-23T22:15Z';
 const DAY = { start: '2026-12-21', end: '2026-12-21' };
-const down: Site = status(503);
 
 interface Result {
   forecast_gaps?: { end: string; reason: string; start: string }[];
@@ -64,16 +63,7 @@ interface Generation {
   results: Result[];
 }
 
-/** The data of a result, once its text has been checked to hold the same. */
-function generationIn(surfaces: Surfaces): Generation {
-  expectSame(surfaces);
-  return surfaces.structured as unknown as Generation;
-}
-function only({ results }: Generation): Result {
-  const [result, ...others] = results;
-  if (!result || others.length > 0) throw new Error(`${results.length} results.`);
-  return result;
-}
+const generationIn = checkedData<Generation>;
 
 /** California, Texas, and PJM on 2026-12-21, as EIA's file had them on the 23rd. */
 const saved = (): Site =>

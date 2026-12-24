@@ -10,7 +10,7 @@ import { describe, expect, it } from 'vitest';
 import { getGenerationTool } from '@/mcp-server/tools/definitions/get-generation.tool.js';
 import { getLoadTool } from '@/mcp-server/tools/definitions/get-load.tool.js';
 import { getPricesTool } from '@/mcp-server/tools/definitions/get-prices.tool.js';
-import { restoreClockAfterEach, utc } from '../../../helpers/clock.js';
+import { restoreClockAfterEach, utc, withoutZeroSeconds } from '../../../helpers/clock.js';
 import { steps } from '../../../helpers/market.js';
 import { expectSame, nyisoSite } from '../../../helpers/tool-sites.js';
 import {
@@ -64,8 +64,6 @@ function first(results: readonly Result[]): Result {
   return result;
 }
 
-/** `2026-12-20T21:00:00Z` as `steps()` writes it, `2026-12-20T21:00Z`. */
-const short = (time: string): string => time.replace(/:00Z$/, 'Z');
 const startsOf = ({ rows }: Result): string[] => rows.map(({ interval_start }) => interval_start);
 
 /** The time that the guidance says to send as `start`. */
@@ -134,7 +132,7 @@ describe('prices past the ceiling', HEAVY, () => {
     const stopped = first(
       await ask(grid, getPricesTool, { ...NATIVE, limit: 1000, offset: 6_000 }),
     );
-    expect(startsOf(stopped).map(short)).toEqual(steps('2026-12-07T01:00Z', STOP, 5));
+    expect(startsOf(stopped).map(withoutZeroSeconds)).toEqual(steps('2026-12-07T01:00Z', STOP, 5));
     const rest = {
       ...NATIVE,
       locations: ['Zone A'],
@@ -147,7 +145,7 @@ describe('prices past the ceiling', HEAVY, () => {
     const result = first(surfaces.structured.results as Result[]);
     expect(result).toMatchObject({ outcome: 'ok', gaps: [], rows_total: 534 });
     expect(result).not.toHaveProperty('next_start');
-    expect(startsOf(result).map(short)).toEqual(steps(STOP, END, 5));
+    expect(startsOf(result).map(withoutZeroSeconds)).toEqual(steps(STOP, END, 5));
     // The two calls have the 25 days between them.
     expect(stopped.rows_total + result.rows_total).toBe(steps(START, END, 5).length);
   });
@@ -219,7 +217,9 @@ describe('demand past the ceiling', HEAVY, () => {
       demand_mw: 2_000,
     });
     expect(result.rows[0]).toMatchObject({ interval_start: STOP, demand_mw: 2_100 });
-    expect([...startsOf(stopped), ...startsOf(result)].map(short)).toEqual(steps(START, END, 60));
+    expect([...startsOf(stopped), ...startsOf(result)].map(withoutZeroSeconds)).toEqual(
+      steps(START, END, 60),
+    );
     expect(minutesByHour([stopped, result])).toEqual(wholeHours(START, END));
   });
 });
@@ -274,7 +274,9 @@ describe('generation past the ceiling', HEAVY, () => {
       interval_start: STOP,
       mw: { nuclear: 1_050, wind: 210 },
     });
-    expect([...startsOf(stopped), ...startsOf(result)].map(short)).toEqual(steps(START, END, 60));
+    expect([...startsOf(stopped), ...startsOf(result)].map(withoutZeroSeconds)).toEqual(
+      steps(START, END, 60),
+    );
     expect(minutesByHour([stopped, result])).toEqual(wholeHours(START, END));
   });
 });

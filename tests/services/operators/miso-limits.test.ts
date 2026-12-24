@@ -18,11 +18,10 @@ import { restoreClockAfterEach, startCall, utc } from '../../helpers/clock.js';
 import {
   after,
   gapsOf,
-  isoMinute,
   LATEST,
   type Market,
   openMarket,
-  range,
+  readOn,
   rowsOf,
   settle,
 } from '../../helpers/market.js';
@@ -69,20 +68,7 @@ const openSlowly = (ms: number): Market =>
 
 const isStop = (reason: string): boolean => reason === 'time_budget' || reason === 'row_ceiling';
 
-/** Asks for a window, and again from where the reading stopped until it stops no more. */
-async function readOn<Row extends Interval>(
-  [start, end]: readonly [string, string],
-  read: (window: Window) => Promise<Series<Row>>,
-): Promise<{ gaps: string[]; rows: Row[] }[]> {
-  const calls: { gaps: string[]; rows: Row[] }[] = [];
-  for (let from: string | undefined = start; from && calls.length < 9; ) {
-    const series = await read(range(from, end));
-    calls.push({ gaps: gapsOf(series), rows: rowsOf(series) });
-    const stop = series.gaps.find(({ reason }) => isStop(reason));
-    from = stop && isoMinute(stop.startMs);
-  }
-  return calls;
-}
+const stopOf = (gaps: Series<Interval>['gaps']) => gaps.find(({ reason }) => isStop(reason));
 
 describe('one request a minute for each link', () => {
   const readBoth = (market: Market, window: Window) =>
@@ -198,7 +184,7 @@ describe('a call that runs out of time', () => {
     // Four files at a time, 14 seconds each: three rounds fit in 45 seconds.
     const market = openSlowly(14_000);
     const window = ['2026-11-25T05:00Z', '2026-12-15T05:00Z'] as const;
-    const calls = await readOn(window, (part) => readPrices(market, part));
+    const calls = await readOn(window, (part) => readPrices(market, part), stopOf);
     expect(calls.map(({ gaps }) => gaps)).toEqual([
       ['time_budget 2026-12-07T05:00Z..2026-12-15T05:00Z'],
       [],
@@ -209,7 +195,7 @@ describe('a call that runs out of time', () => {
   it('ends at a whole month where months are zipped', async () => {
     const market = openSlowly(14_000);
     const window = ['2021-05-10T05:00Z', '2022-07-10T05:00Z'] as const;
-    const calls = await readOn(window, (part) => readPrices(market, part));
+    const calls = await readOn(window, (part) => readPrices(market, part), stopOf);
     expect(calls.map(({ gaps }) => gaps)).toEqual([
       ['time_budget 2022-05-01T05:00Z..2022-07-10T05:00Z'],
       [],
@@ -238,7 +224,7 @@ describe('a call that reaches its row ceiling', () => {
       const market = openMiso(NOON);
       const window = ['2026-12-11T05:00Z', '2026-12-18T05:00Z'] as const;
       const share = { type, changes: { rowsPerSeries: 100 } };
-      const calls = await readOn(window, (part) => readPrices(market, part, share));
+      const calls = await readOn(window, (part) => readPrices(market, part, share), stopOf);
       expect(calls.map(({ gaps }) => gaps)).toEqual([
         ['row_ceiling 2026-12-15T09:00Z..2026-12-18T05:00Z'],
         [],
@@ -254,7 +240,7 @@ describe('a call that reaches its row ceiling', () => {
     const window = ['2026-12-19T05:00Z', '2026-12-25T05:00Z'] as const;
     // 288 rows of today, and 48 hours.
     const share = { changes: { rowsPerSeries: 336 } };
-    const calls = await readOn(window, (part) => readPrices(market, part, share));
+    const calls = await readOn(window, (part) => readPrices(market, part, share), stopOf);
     expect(calls.map(({ rows }) => rows.length)).toEqual([48, 48, 144]);
     expect(calls.flatMap(({ rows }) => rows)).toEqual([
       ...pricesIn('2026-12-19T05:00Z', '2026-12-23T05:00Z', HOUR),

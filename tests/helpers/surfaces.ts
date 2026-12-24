@@ -25,6 +25,13 @@ export function surfacesOf(result: {
   };
 }
 
+/** The single entry of `results`, for a call that names one thing. Throws on none or several. */
+export function only<T>({ results }: { results: readonly T[] }): T {
+  const [result, ...others] = results;
+  if (!result || others.length > 0) throw new Error(`${results.length} results.`);
+  return result;
+}
+
 /**
  * The text of a piece of inline Markdown that is meant to hold only text. It fails on a character
  * that a reader would take as markup: emphasis, code, a link, a tag.

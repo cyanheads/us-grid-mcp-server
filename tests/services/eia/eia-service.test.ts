@@ -7,14 +7,13 @@
 
 import { describe, expect, it } from 'vitest';
 import type { LoadRow, Series } from '@/services/grid/types.js';
-import { restoreClockAfterEach, utc } from '../../helpers/clock.js';
+import { HOUR_MS, restoreClockAfterEach, utc } from '../../helpers/clock.js';
 import { eiaFile, eiaFixture, openEia, regionRef } from '../../helpers/eia.js';
 import { gapsOf, isoMinute, range, rowsOf, type Site } from '../../helpers/market.js';
 
 restoreClockAfterEach();
 
 const NOW = '2026-12-23T18:00:00Z';
-const HOUR_MS = 3_600_000;
 const files = { BALANCE_2026_Jul_Dec: eiaFile(eiaFixture('eia-balance-2026-jul-dec.csv')) };
 
 /** Demand and forecast for each hour asked for and two before it, with demand up to `lastEnd`. */
