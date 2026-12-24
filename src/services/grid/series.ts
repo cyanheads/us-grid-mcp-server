@@ -141,8 +141,11 @@ export function toSeries<Row extends Interval>(
     const span = cut(piece, window);
     if (span.endMs <= span.startMs) continue;
     if (why?.reason === 'time_budget' || why?.reason === 'row_ceiling') {
-      // Reading stopped here, whatever a later piece holds.
-      addGap(gaps, { startMs: span.startMs, endMs: window.endMs }, why);
+      // Reading stopped here, whatever a later piece holds. The last row can reach past the stop, and
+      // the next call would return it again if it started inside it.
+      const last = rows.at(-1);
+      const startMs = Math.max(span.startMs, last ? endOf(last) : span.startMs);
+      addGap(gaps, { startMs, endMs: window.endMs }, why);
       break;
     }
     if (why) {

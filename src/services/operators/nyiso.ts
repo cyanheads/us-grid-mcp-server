@@ -1097,7 +1097,9 @@ export function createNyiso(deps: NyisoDeps): OperatorModule {
       if (!reply.ok) return;
       let columns: { message: number; time: number } | undefined;
       let newest: { condition: string; label: WallTime } | undefined;
-      eachLine(await reply.text(), (line) => {
+      const text = await reply.text();
+      checkLastBreak(text, unit.report);
+      eachLine(text, (line) => {
         const cells = splitCells(line);
         if (!columns) {
           columns = findColumns(cells, unit.report, { time: 'Timestamp', message: 'Message' });
