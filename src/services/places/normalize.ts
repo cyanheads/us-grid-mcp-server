@@ -22,6 +22,12 @@ const WORD_FORMS = new Map([
   ['mount', 'mt'],
 ]);
 
+/**
+ * What a caller typed, with every run of spaces as one. Half of a surrogate pair becomes U+FFFD, so
+ * the text can go into a URL. The patterns that read place names count on both.
+ */
+export const tidyText = (text: string): string => text.toWellFormed().replace(/\s+/g, ' ').trim();
+
 /** `Saint Louis`, `St. Louis`, and `ST  LOUIS` all give `st louis`. Empty when no letter or digit is left. */
 export function normalizeName(text: string): string {
   return text

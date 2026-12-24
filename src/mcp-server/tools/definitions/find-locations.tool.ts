@@ -15,6 +15,7 @@ import {
   locationOutput,
   marketInput,
   outcomeFields,
+  placeText,
   regionOutput,
   toRegion,
 } from '@/mcp-server/tools/shared/schemas.js';
@@ -179,9 +180,9 @@ export const findLocationsTool = tool('usgrid_find_locations', {
   ],
 
   input: z.object({
-    query: z
-      .string()
-      .describe('Name, part of a name, or ID, such as "Portland", "Cook County, IL", or "SP15".'),
+    query: placeText.describe(
+      'Name, part of a name, or ID, such as "Portland", "Cook County, IL", or "SP15".',
+    ),
     market: marketInput,
     types: z.array(locationType).optional().describe('Keep only these kinds of location.'),
     limit: z

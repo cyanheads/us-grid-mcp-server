@@ -102,9 +102,15 @@ export const marketInput = z
 
 const ITEMS_READ = 10;
 
+/** The longest place, `Town, County, State, Country` in full, is well under this. */
+const MOST_PLACE_CHARACTERS = 200;
+
+/** One place, as a caller writes it. */
+export const placeText = z.string().max(MOST_PLACE_CHARACTERS);
+
 /** `description` says what an item is. The tool reads the first 10 distinct ones. */
 export const itemsInput = (description: string) =>
-  z.array(z.string()).min(1).max(50).describe(description);
+  z.array(placeText).min(1).max(50).describe(description);
 
 /** Entries that differ only in case or spacing are one. Order is kept, and text stays as typed. */
 export function splitItems(items: readonly string[]): { deferred: string[]; processed: string[] } {

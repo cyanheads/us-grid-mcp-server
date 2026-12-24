@@ -35,6 +35,7 @@ import {
   gapOutput,
   locationOutput,
   outcomeOutput,
+  placeText,
   regionOutput,
   roundMinutes,
   roundMw,
@@ -780,7 +781,7 @@ export const findPriceSpikesTool = tool('usgrid_find_price_spikes', {
 
   input: z.object({
     where: z
-      .array(z.string())
+      .array(placeText)
       .min(1)
       .max(10)
       .describe(

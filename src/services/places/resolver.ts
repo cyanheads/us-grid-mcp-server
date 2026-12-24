@@ -63,7 +63,7 @@ import {
   withoutThe,
 } from './bundled-places.js';
 import { createNodeIndex } from './node-index.js';
-import { compactName } from './normalize.js';
+import { compactName, tidyText } from './normalize.js';
 import type {
   Candidate,
   CityCandidate,
@@ -380,10 +380,10 @@ const outsideLower48 = (town?: string): Resolution =>
     sentences('Alaska, Hawaii, US territories, Canada, and Mexico are not covered.', town),
   );
 
-const ZIP_CODE = /^\s*\d{5}(?:-\d{4})?\s*$/;
-/** Two numbers, each with or without a sign, a degree mark, or a compass letter. */
+const ZIP_CODE = /^\d{5}(?:-\d{4})?$/;
+/** Two numbers, each with or without a sign, a degree mark, or a compass letter, in tidy text. */
 const COORDINATES =
-  /^\s*\(?\s*[-−+]?\d{1,3}(?:\.\d+)?\s*°?\s*[NS]?[\s,;]+[-−+]?\d{1,3}(?:\.\d+)?\s*°?\s*[EW]?\s*\)?\s*$/i;
+  /^\(? ?[-−+]?\d{1,3}(?:\.\d+)? ?°? ?[NS]?[ ,;]+[-−+]?\d{1,3}(?:\.\d+)? ?°? ?[EW]? ?\)?$/i;
 
 /** Why a text that matched nothing couldn't have, when that is known. */
 function explainMiss(text: string): Resolution | undefined {
@@ -1258,7 +1258,8 @@ export function createPlaceResolver({ operators }: PlaceResolverDeps): PlaceReso
     matches.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 
   return {
-    async resolve(text, want, call) {
+    async resolve(typed, want, call) {
+      const text = tidyText(typed);
       if (compactName(text).length < MIN_LENGTH) return tooShort();
       const prefixed = splitPrefix(text);
       if (prefixed && isPrefix(prefixed.prefix)) return resolvePrefixed(prefixed, want, call);
@@ -1305,7 +1306,8 @@ export function createPlaceResolver({ operators }: PlaceResolverDeps): PlaceReso
       );
     },
 
-    async search(text, filter, call) {
+    async search(typed, filter, call) {
+      const text = tidyText(typed);
       const prefixed = splitPrefix(text);
       const isPrefixed = prefixed !== undefined && isPrefix(prefixed.prefix);
       const asked = isPrefixed ? prefixed.rest : text;
