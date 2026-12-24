@@ -15,3 +15,6 @@
 bun.lock linguist-generated
 CHANGELOG.md linguist-generated
 docs/tree.md linguist-generated
+
+# Saved replies from the sources, byte for byte.
+tests/fixtures/** -text
