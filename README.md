@@ -77,7 +77,7 @@ EIA's sub-region demand runs 2 to 11 days behind, by area. Day-ahead prices for 
 
 **Limits.**
 
-- A call reads the first 10 distinct places or regions and returns the rest in `deferred`.
+- A call reads the first 10 distinct places or regions and returns the rest in `deferred`. A name has up to 200 characters.
 - Price, demand, and generation rows default to 24 a series, up to 1,000. `next_offset` pages them.
 - `usgrid_find_price_spikes` returns 5 events a market by default, up to 50. Without dates it scans today and the six days before, plus tomorrow's day-ahead prices once published.
 - A call has 45 seconds and a ceiling of 120,000 rows. When it stops early, `next_start` says where to go on. A spike scan that runs out of time is finished by sending the same call again.
