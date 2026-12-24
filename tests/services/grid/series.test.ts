@@ -281,11 +281,11 @@ describe('toSeries', () => {
       window,
       {
         ...shape,
-        explain: (gaps, _rows, part) => addGap(gaps, part, { reason: 'publication_lag' }),
+        explain: (gaps, _rows, part) => addGap(gaps, part, { reason: 'key_rejected' }),
       },
       horizon,
     );
-    expect(built.gaps).toEqual([{ ...window, reason: 'publication_lag' }]);
+    expect(built.gaps).toEqual([{ ...window, reason: 'key_rejected' }]);
   });
 });
 
@@ -489,7 +489,7 @@ describe('missingGaps', () => {
   });
 
   it('keeps any other reason after the last row', () => {
-    for (const reason of ['time_budget', 'publication_lag', 'needs_eia_key'] as const) {
+    for (const reason of ['time_budget', 'missing_upstream', 'needs_eia_key'] as const) {
       const late = gap('2026-12-23T12:00Z', '2026-12-23T13:00Z', reason);
       expect(missingGaps(series(rows, [late]))).toEqual([late]);
     }

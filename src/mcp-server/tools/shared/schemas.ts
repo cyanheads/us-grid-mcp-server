@@ -472,7 +472,6 @@ export const gapOutput = z
     reason: z
       .enum([
         'not_published_yet',
-        'publication_lag',
         'before_history',
         'missing_upstream',
         'needs_eia_key',

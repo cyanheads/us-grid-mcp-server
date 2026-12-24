@@ -763,7 +763,7 @@ export const findPriceSpikesTool = tool('usgrid_find_price_spikes', {
       .enum(MARKET_TYPES)
       .default('real_time')
       .describe(
-        'real_time prices are set every 5 to 60 minutes as the grid runs; day_ahead prices are set for each hour on the day before. SPP posts real_time days about five days late and one call reads about three of them, so use day_ahead for a longer SPP window.',
+        'real_time prices are set every 5 to 60 minutes as the grid runs; day_ahead prices are set for each hour on the day before. For SPP one call reads about three real_time days, or one of the last five, so a longer window takes several calls; its day_ahead prices are quicker.',
       ),
     direction: z
       .enum(['high', 'low'])

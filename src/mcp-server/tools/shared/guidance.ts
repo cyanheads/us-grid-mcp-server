@@ -112,11 +112,6 @@ function availableFrom(gaps: readonly Gap[]): string | undefined {
   return times.length > 0 ? utcIso(Math.min(...times)) : undefined;
 }
 
-function publicationLagText(gaps: readonly Gap[]): string {
-  const expected = availableFrom(gaps);
-  return `SPP posts full real-time days about five days late${expected ? `; this one is expected ${expected}` : ''}. Until then, ask for day_ahead prices or for a span of up to 2 hours.`;
-}
-
 const keyText = (gaps: readonly Gap[], asked: Asked): string =>
   needsEiaKeyGuidance(
     asked === 'generation' ? 'generation' : 'demand',
@@ -131,8 +126,6 @@ function wholeWindowText(
 ): string {
   const { id, source } = question;
   switch (reason) {
-    case 'publication_lag':
-      return publicationLagText(gaps);
     case 'not_published_yet': {
       const expected = availableFrom(gaps);
       return expected
@@ -167,8 +160,6 @@ function partText(
         : `Reading stopped at ${nextStart(gaps)}. For the rest, call again for this item with start set to that time and the same end.`;
     case 'upstream_unavailable':
       return `${source} did not answer for ${spans}. Ask for ${those} again in a few minutes.`;
-    case 'publication_lag':
-      return publicationLagText(gaps);
     case 'not_published_yet': {
       const expected = availableFrom(gaps);
       return `${source} has not published ${spans} yet${expected ? `; it is expected around ${expected}. Ask for ${those} again then.` : `. Ask for ${those} again later.`}`;
@@ -189,7 +180,6 @@ const PART_ORDER: readonly GapReason[] = [
   'time_budget',
   'row_ceiling',
   'upstream_unavailable',
-  'publication_lag',
   'not_published_yet',
   'needs_eia_key',
   'key_rejected',
@@ -198,7 +188,6 @@ const PART_ORDER: readonly GapReason[] = [
 ];
 
 const NO_DATA_ORDER: readonly GapReason[] = [
-  'publication_lag',
   'not_published_yet',
   'before_history',
   'missing_upstream',

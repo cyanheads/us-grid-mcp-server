@@ -138,7 +138,6 @@ export interface SourceRef {
 
 export type GapReason =
   | 'not_published_yet'    // the source publishes this later
-  | 'publication_lag'      // SPP full days: five days later
   | 'before_history'       // older than the source keeps
   | 'missing_upstream'     // the source's archive lacks it
   | 'needs_eia_key'        // past the end of EIA's files, no key set
@@ -378,11 +377,11 @@ Means are therefore weighted by interval length. In markets with even intervals 
 | NYISO day-ahead (hourly) | daily file | same, next day about 09:35 ET | same as real-time | month zip | Both markets start on 1999-11-18 |
 | ISO-NE real-time (hourly) | today's preliminary file | same | `final`, else `prelim` | `final` | Starts on 2017-06-30. Preliminary runs through the last completed hour |
 | ISO-NE day-ahead (hourly) | daily file | same, next day about 13:10 ET | same | same | Starts on 2015-11-30, with days missing until 2016 |
-| SPP real-time (5 min) | `latestInterval` file | North and South hubs: hub trend, trailing 24 h, no components. Other points: interval files | **see below** | daily file, five days later; older years from the year's zip | Starts on 2014-03-01. A daily file takes about 13 s to read, so three fit in a call |
+| SPP real-time (5 min) | `latestInterval` file | North and South hubs: hub trend, trailing 24 h, no components. Other points: interval files | interval files | daily file, five days later; older years from the year's zip | Starts on 2014-03-01. A daily file takes about 13 s to read, so three fit in a call. A day of interval files takes about 25 s |
 | SPP day-ahead (hourly) | daily file | same | same | same; older years from the year's zip | Starts on 2014-03-01. 4.3 MB and 6.4 s per day, six days at a time |
 | PJM (key set, unverified) | `rt_fivemin_hrl_lmps`, then `rt_unverified_fivemin_lmps`, which PJM's guide says is updated every 5 minutes | same | `rt_hrl_lmps`; `da_hrl_lmps` | same, for 731 days; older hours can't be filtered by node, so `before_history` | 6 requests a minute for non-members |
 
-**SPP's real-time gap.** The hub trend covers the trailing 24 hours for `SPPNORTH_HUB` and `SPPSOUTH_HUB` only. Full days appear five days later. Between them, only one file per 5-minute interval exists. Interval files are read for a requested span of up to 2 hours there, and for any other location anywhere in the trailing 24 hours. A longer span between the two is a `publication_lag` gap whose `available_from` is the interval's local day plus 6 days at 00:00 Central. SPP posts the file at 18:00 Central on day 5, within a minute, and a call after that reads it.
+**SPP's newest real-time days.** SPP posts a full day at 18:00 Central on the fifth day after it, within a minute. Until then, only one file per 5-minute interval exists (`By_Interval`), 288 a day of about 180 KB each. They are read hour by hour, 12 files over six connections, and a finished hour is kept for a day. The hub trend covers the trailing 24 hours for `SPPNORTH_HUB` and `SPPSOUTH_HUB` only, so every other location takes interval files there too. A long window ends in a `time_budget` gap like any other: the last seven days of all three hubs take three calls. A day whose full file never came is read the same way: of the 717 days from 2025-01-01 to 2026-12-18, that is 2026-12-10.
 
 **SPP's older years.** On February 15 SPP moves the year before last into one zip per market: `/2021/2021.zip`, up to 5 GB for real-time prices. The folder listing for a year says which form it has; both exist for a while, and for parts of 2020. A day is read out of a zip by byte range. Real-time days before 2016-07-16 are 288 single-interval files, read together. SPP prices some intervals again, days or weeks later, in files marked `-R2-RC6`. It then rewrites the real-time day but not the day-ahead one: for 09:00 to 10:00 on 2021-02-13 the day-ahead file has the North hub at 166 USD/MWh and the second repricing has 581. A zip read uses the last pricing of each interval. Files exist from 2013-05-29, but the market opened on 2014-03-01; the earlier ones are taken for trials, and those days are `before_history`.
 
@@ -780,7 +779,6 @@ Guidance text, with values filled in:
 | `partial`, reading stopped early | `Reading stopped at <next_start>. Call again for this item with start set to that time to get the rest.` |
 | `partial`, a source failed midway | `<source> did not answer for <start> to <end>. Ask for that window again in a few minutes.` |
 | `no_data`, `not_published_yet` | `<source> has not published this window yet; it is expected around <available_from>. Call again then, or ask for an earlier window.` Without a known time, the middle clause is dropped |
-| `publication_lag`, in `no_data` or `partial` | `SPP posts full real-time days about five days late; this one is expected <available_from>. Until then, ask for day_ahead prices or for a span of up to 2 hours.` |
 | `no_data`, `before_history` | `<source> starts at <date>. Ask for a later window; usgrid_list_reference with topic "history" lists how far back each source goes.` |
 | `no_data`, `missing_upstream` | `<source> has nothing for <id> in this window. Try another window, or check the id with usgrid_find_locations.` |
 | `no_data`, a generation-only authority's demand | `<region> reports generation only. Call usgrid_get_generation.` |
@@ -822,7 +820,7 @@ A bad enum, an unknown key, or a wrong type is rejected by the framework before 
 | CAISO OASIS | 200, but a requested node is missing (it has no data, or no such ID exists) | compare nodes returned with nodes asked for | that location: `missing_upstream`, so `no_data`. The rest are unaffected |
 | CAISO OASIS | 429, or a redirect and reset soon after one | status, network error | both are thrown as `RateLimited`, the only code that starts the pacer's cooldown; the unit is an `upstream_unavailable` gap with `retry_after_seconds` |
 | MISO files | 404 with `BlobNotFound` | status | `final` missing: read `prelim`. Both missing: `not_published_yet` for yesterday or later, else the month's zip, and `missing_upstream` when that has no such day either |
-| SPP file browser | 404 with an empty body | status and date | after today: `not_published_yet`. Within the lag: `publication_lag`. Older: `missing_upstream` |
+| SPP file browser | 404 with an empty body | status and date | after today: `not_published_yet`. A real-time day of this year or the last: its interval files. Else `missing_upstream` |
 | ERCOT daily page | 404 with a script body | status and date | future: `not_published_yet`. Past: read the workbook |
 | ERCOT day-ahead page | 200 with `class="dataUnavailable"` and no table | that class. It was served for 2026-11-01, long past | past day: read the workbook. Today or tomorrow: `not_published_yet` |
 | ERCOT workbook | current year ends days ago | last date in the sheet | daily pages for the rest. A past day in neither: `missing_upstream` |
@@ -1171,7 +1169,7 @@ The same call for `2026-12-21` returns all three without a key, 24 hourly rows e
 
 City step → `ELAP_SCL-APND`, type `western_load_point`. Real-time: `ok`. Day-ahead: `no_data` with the real-time-only guidance, after OASIS error 1000. The two types go in separate requests, so the empty one never hides the other.
 
-**Also covered:** `Los Angeles` → `ambiguous`, two candidates. `Atlanta` price → `no_market`, region `SOCO`. `Harris County, TX` → `ambiguous`, ERCOT and MISO with their utilities. SPP hubs for the last 7 days → `partial` in one call of about 30 seconds: the last 24 hours from the hub trend, two full days from day files, and a `publication_lag` gap between. `NYISO:WEST` → Zone A; `West` → `ambiguous`. `Portland` → `ambiguous`; `Portland, Maine` → `.Z.MAINE`.
+**Also covered:** `Los Angeles` → `ambiguous`, two candidates. `Atlanta` price → `no_market`, region `SOCO`. `Harris County, TX` → `ambiguous`, ERCOT and MISO with their utilities. SPP hubs for the last 7 days → `partial` with a `time_budget` gap, and complete after two more calls: full days from day files, about five days from interval files, and the last 24 hours from the hub trend. `NYISO:WEST` → Zone A; `West` → `ambiguous`. `Portland` → `ambiguous`; `Portland, Maine` → `.Z.MAINE`.
 
 ## API Reference
 
@@ -1246,6 +1244,7 @@ Send no custom headers except PJM's key. Read CSV columns by header name: severa
 | Load forecast and actual | `mtlf-vs-actual` | `/YYYY/MM/DD/OP-MTLF-YYYYMMDDHH00.csv`, folders from 2013 |
 | Wind and solar forecast | `midterm-resource-forecast` | `/YYYY/MM/DD/OP-MTRF-YYYYMMDDHH00.csv`, folders from 2013 |
 
+- A forecast file is named for the end of the hour before the one it is made in, with a `d` when that hour is the second pass of the repeated one. The files of 2026-11-01 were `0100` (06:05 UTC), `0200`, `0200d`, `0300`; those of 2026-03-08 were `0100`, `0200` (08:05 UTC), `0400`. 2025-11-02 has no `0200`.
 - `Range` works on the full real-time day files, `GenMix365`, the yearly files, and the zips: status 206 with `Content-Range`.
 - The hour in a forecast file's name is Central. The load files' columns are `Interval`, `GMTIntervalEnd`, `MTLF`, `Averaged Actual`, newest row first, with `BAA` added since January 2026. The actual is blank for hours to come.
 - Folder listing: `https://portal.spp.org/file-browser-api/?fsName={fs}&type=folder&path=…`, a JSON array of `name`, `path`, `size`, `modified`, and `type`.
@@ -1353,7 +1352,7 @@ EIA's wholesale price workbook is Intercontinental Exchange data republished wit
 | MISO | 6 daily files and `Rolling` | 3–5 s |
 | NYISO | 1–2 month zips | 1–3 s |
 | ISO-NE | 7 daily files | 2–3 s |
-| SPP | hub trend; two day files in ranges | about 28 s, with a `publication_lag` gap of about four days between them |
+| SPP | hub trend; two day files in ranges; about 1,300 interval files | three calls of about 40 s |
 
 Context is read for the events on the page only.
 
@@ -1418,7 +1417,7 @@ Lanes A–C test against saved responses, trimmed to a few locations, including 
 
 ## Known Limitations
 
-- SPP real-time prices between 24 hours and 5 days old exist only as single-interval files. Windows over 2 hours there are gaps.
+- SPP real-time prices of the last five days exist only as single-interval files, which take about 25 seconds a day to read, so a week of them takes several calls.
 - SPP real-time history reads about three days a call, so a month takes about ten.
 - SPP's generation mix has a hole of some hours between the last row of its year file and the start of its two-hour file.
 - SPP's demand steps where its 2025 yearly file meets the 365-day file: the yearly file runs about 820 MW lower in late December.

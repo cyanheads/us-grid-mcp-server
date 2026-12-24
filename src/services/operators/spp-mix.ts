@@ -201,6 +201,8 @@ export function demandIn({ table }: MixBlock, span: Span): (LoadRow & { demandMw
 interface MixFile {
   /** Where its rows end, or about where, in a file that still grows. */
   readonly endMs: number;
+  /** How long its header and size stay true. */
+  readonly headTtlMs: number;
   readonly labelMs: LabelOffset;
   readonly path: string;
   readonly report: string;
@@ -285,17 +287,13 @@ export function createMix({ budgets, pacers: { spp } }: SppDeps) {
     expect: [404],
   });
 
-  const readHead = (
-    call: CallScope,
-    file: MixFile,
-    ttlMs: number,
-  ): Promise<MixHead | undefined> => {
+  const readHead = (call: CallScope, file: MixFile): Promise<MixHead | undefined> => {
     const request = mixRequest(file);
     const { report } = file;
     return heads.read(call, {
       key: `SPP:head:${file.path}`,
       costMs: COST_MS.file,
-      ttlMs,
+      ttlMs: file.headTtlMs,
       bytes: () => 4_000,
       load: async (scope) => {
         const range = { startByte: 0, lengthBytes: HEAD_BYTES };
@@ -410,7 +408,7 @@ export function createMix({ budgets, pacers: { spp } }: SppDeps) {
         const kept = held?.isFresh ? held.value : undefined;
         const missing = dates.filter((date) => !kept?.dates.has(date));
         const [first = '', last = first] = [missing[0], missing.at(-1)];
-        const head = await readHead({ ...call, ...scope }, file, ttlMs);
+        const head = await readHead({ ...call, ...scope }, file);
         if (!head) return;
         const wanted = cut(
           { startMs: dayBounds(first, ZONE).startMs, endMs: dayBounds(last, ZONE).endMs },
@@ -477,6 +475,7 @@ export function createMix({ budgets, pacers: { spp } }: SppDeps) {
       path: `/${baa}/GenMix365_${baa}.csv`,
       report: `SPP generation mix, last 365 days, ${baa}`,
       endMs: nowMs,
+      headTtlMs: TTL_MS.newest,
       labelMs: LABEL_MS.byEnd,
     };
     const years: MixYear[] = [];
@@ -543,6 +542,7 @@ function yearFile(years: readonly MixYear[], ms: number): MixFile | undefined {
       path: `/GenMix_${found.year}.csv`,
       report: `SPP generation mix, ${found.year}`,
       endMs: mixYearStartMs(found.year + 1),
+      headTtlMs: TTL_MS.day,
       labelMs: LABEL_MS.byStart,
     }
   );

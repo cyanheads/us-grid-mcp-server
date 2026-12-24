@@ -1,7 +1,6 @@
 /**
  * @fileoverview Joins what was read from several SPP files into one series, and holds their numbers in
- * compact tables. SPP differs from the shared series rules in two ways: one series can change row
- * length, and two stretches that are missing for the same reason can be due on different days.
+ * compact tables. SPP differs from the shared series rules in one way: a series can change row length.
  * @module services/operators/spp-series
  */
 
@@ -46,9 +45,7 @@ export interface Unit<T> {
 export const isEmpty = ({ endMs, startMs }: Span): boolean => startMs >= endMs;
 
 const isSameReason = (a: Why, b: Why): boolean =>
-  a.reason === b.reason &&
-  a.availableFromMs === b.availableFromMs &&
-  a.retryAfterSec === b.retryAfterSec;
+  a.reason === b.reason && a.retryAfterSec === b.retryAfterSec;
 
 /** Splits rows wherever their length changes. */
 function runsOfOneLength<Row extends Interval>(rows: readonly Row[]): Row[][] {

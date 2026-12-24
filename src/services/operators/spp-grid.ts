@@ -104,6 +104,17 @@ export const FORECAST_AHEAD_MS = 7 * DAY_MS;
 /** Hours to go back for the newest file, which appears about five minutes into its hour. */
 const NEWEST_TRIES = 3;
 
+/**
+ * The time in a forecast file's name. SPP names a file for the end of the hour before the one it was
+ * made in, with a `d` when that hour was the second pass of the one repeated in autumn. So the files
+ * of that night are 0100, 0200, 0200d, and 0300, and those of the night in spring are 0200 and 0400.
+ */
+function forecastStamp(fileMs: number): string {
+  const hourMs = fileMs - HOUR_MS;
+  const wall = wallAt(hourMs, ZONE);
+  return `${stampOf(wall + HOUR_MS)}${wallToUtc(wall, ZONE) === hourMs ? '' : 'd'}`;
+}
+
 function createForecasts({ budgets, pacers: { spp } }: SppDeps) {
   const forecasts = new UnitCache<ForecastFile | undefined>(budgets.loadAndGeneration);
 
@@ -113,12 +124,11 @@ function createForecasts({ budgets, pacers: { spp } }: SppDeps) {
     fileMs: number,
   ): Promise<ForecastFile | undefined> => {
     const { columns: names, name, prefix, share } = FORECASTS[kind];
-    const wall = wallAt(fileMs, ZONE);
     const [year, month, day] = localDate(fileMs, ZONE).split('-');
-    const stamp = stampOf(wall);
+    const hour = stampOf(wallAt(fileMs, ZONE)).slice(8, 10);
     const request: SourceRequest = {
-      report: `SPP ${name}, ${localDate(fileMs, ZONE)} ${stamp.slice(8, 10)}:00 Central`,
-      url: fileUrl(share, `/${year}/${month}/${day}/${prefix}-${stamp}.csv`),
+      report: `SPP ${name}, ${localDate(fileMs, ZONE)} ${hour}:00 Central`,
+      url: fileUrl(share, `/${year}/${month}/${day}/${prefix}-${forecastStamp(fileMs)}.csv`),
       costMs: FILE_COST_MS,
       expect: [404],
     };

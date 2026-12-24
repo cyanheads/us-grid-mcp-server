@@ -340,7 +340,6 @@ describe('outcomes', () => {
   });
 
   it.each([
-    'publication_lag',
     'before_history',
     'missing_upstream',
     'needs_eia_key',

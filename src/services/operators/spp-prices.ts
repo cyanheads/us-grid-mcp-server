@@ -48,6 +48,7 @@ import { createArchives, PRICES } from './spp-archive.js';
 import {
   ceilTo,
   DAY_MS,
+  dailyFilesStartMs,
   FIVE_MIN_MS,
   fileUrl,
   floorTo,
@@ -197,15 +198,9 @@ const TREND_HUBS: ReadonlyMap<string, string> = new Map([
   ['SPPSOUTH_HUB', 'SPP South'],
 ]);
 
-/** The longest stretch read from single-interval files while no other file has it. */
-const MAX_LAGGED_MS = 2 * HOUR_MS;
-
 /** A full real-time day is posted five days later at 18:00 Central, within a minute. */
 const dailyFilePostedMs = (date: string): number =>
   wallToUtc(wallOnDate(addDays(date, 5), 18 * 60 + 1), ZONE);
-
-/** When a caller can count on it. */
-const dailyFileDueMs = (date: string): number => dayBounds(addDays(date, 6), ZONE).startMs;
 
 /**
  * The file of one 5-minute interval. Its name has the interval's end in Central time, with a `d` on
@@ -490,7 +485,7 @@ export function createPrices(deps: SppDeps) {
   ): Unit<PartsOf>[] => {
     const today = localDate(nowMs, ZONE);
     return localDates(span, ZONE).map((date) => {
-      const day = dayBounds(date, ZONE);
+      const day = cut(dayBounds(date, ZONE), span);
       // The market runs once a day, for the next day.
       if (date > addDays(today, 1)) return nothing(day, NOT_YET);
       return {
@@ -512,8 +507,11 @@ export function createPrices(deps: SppDeps) {
   };
 
   /**
-   * Full days while SPP has them. After that the trailing 24 hours, and between the two only short
-   * spans, each from the files of single intervals.
+   * The full days that SPP has posted, then hour by hour from the files of single intervals. For the
+   * hubs that the trend has, it gives the trailing 24 hours.
+   *
+   * `daysByHour` has the days known to lack a full file, which are read by the hour too. A day found
+   * to lack one is added to it, for a second plan.
    */
   const realTimeUnits = (
     call: CallScope,
@@ -521,37 +519,10 @@ export function createPrices(deps: SppDeps) {
     isOnTrend: boolean,
     span: Span,
     nowMs: number,
+    daysByHour: Set<string>,
   ): Unit<PartsOf>[] => {
     const liveMs = ceilTo(nowMs - DAY_MS, FIVE_MIN_MS);
-    let firstLagged = addDays(localDate(nowMs, ZONE), -7);
-    while (dailyFilePostedMs(firstLagged) <= nowMs) firstLagged = addDays(firstLagged, 1);
-    const laggedMs = dayBounds(firstLagged, ZONE).startMs;
-
-    const units = localDates(cut(span, { startMs: span.startMs, endMs: laggedMs }), ZONE).map(
-      (date): Unit<PartsOf> => {
-        const day = dayBounds(date, ZONE);
-        const dueMs = dailyFileDueMs(date);
-        return {
-          span: day,
-          read: async () => {
-            const block = await readDay(call, 'real_time', date, points);
-            const why: Why =
-              !block && nowMs < dueMs
-                ? { reason: 'publication_lag', availableFromMs: dueMs }
-                : MISSING;
-            return (point) => [
-              {
-                rows: block ? pricesIn(block, point) : [],
-                sources: [...(block?.files.values() ?? [])],
-                span: day,
-                why,
-              },
-            ];
-          },
-        };
-      },
-    );
-
+    const units: Unit<PartsOf>[] = [];
     const addHours = (stretch: Span) => {
       for (
         let hourMs = floorTo(stretch.startMs, HOUR_MS);
@@ -584,19 +555,29 @@ export function createPrices(deps: SppDeps) {
       }
     };
 
-    const lagged = cut(span, { startMs: laggedMs, endMs: liveMs });
-    if (!isEmpty(lagged)) {
-      if (lagged.endMs - lagged.startMs <= MAX_LAGGED_MS) addHours(lagged);
-      else {
-        for (const date of localDates(lagged, ZONE)) {
-          units.push(
-            nothing(cut(dayBounds(date, ZONE), lagged), {
-              reason: 'publication_lag',
-              availableFromMs: dailyFileDueMs(date),
-            }),
-          );
-        }
+    const past = cut(span, { startMs: span.startMs, endMs: liveMs });
+    for (const date of localDates(past, ZONE)) {
+      const day = cut(dayBounds(date, ZONE), past);
+      if (dailyFilePostedMs(date) > nowMs || daysByHour.has(date)) {
+        addHours(day);
+        continue;
       }
+      units.push({
+        span: day,
+        read: async () => {
+          const block = await readDay(call, 'real_time', date, points);
+          // Years that are one archive have no files of single intervals beside it.
+          if (!block && day.startMs >= dailyFilesStartMs(nowMs)) daysByHour.add(date);
+          return (point) => [
+            {
+              rows: block ? pricesIn(block, point) : [],
+              sources: [...(block?.files.values() ?? [])],
+              span: day,
+              why: MISSING,
+            },
+          ];
+        },
+      });
     }
 
     // SPP posts an interval a few minutes before it ends.
@@ -631,6 +612,22 @@ export function createPrices(deps: SppDeps) {
     return units;
   };
 
+  /** Reads a plan, and plans again when a day in it turns out to have no full file. */
+  const readPlan = async (
+    call: CallScope,
+    plan: () => Unit<PartsOf>[],
+    atOnce: number,
+    daysByHour: ReadonlySet<string>,
+    span: Span,
+  ) => {
+    for (;;) {
+      const known = daysByHour.size;
+      const units = isEmpty(span) ? [] : plan();
+      const results = await readUnits(call, units, atOnce, (unit) => unit.read());
+      if (daysByHour.size === known) return { results, units };
+    }
+  };
+
   const readRange = async (
     points: readonly string[],
     type: MarketType,
@@ -645,11 +642,12 @@ export function createPrices(deps: SppDeps) {
       isRealTime ? FIVE_MIN_MS : HOUR_MS,
       call,
     );
+    const daysByHour = new Set<string>();
     // Each group reads its units in order. What both need, the cache reads once.
     const groups = isRealTime
       ? [true, false].map((isOnTrend) => ({
           own: points.filter((point) => TREND_HUBS.has(point) === isOnTrend),
-          units: () => realTimeUnits(call, points, isOnTrend, span, nowMs),
+          units: () => realTimeUnits(call, points, isOnTrend, span, nowMs, daysByHour),
           // One day or hour already takes every connection.
           atOnce: 1,
         }))
@@ -664,8 +662,7 @@ export function createPrices(deps: SppDeps) {
       groups
         .filter(({ own }) => own.length > 0)
         .map(async ({ atOnce, own, units: plan }) => {
-          const units = isEmpty(span) ? [] : plan();
-          const results = await readUnits(call, units, atOnce, (unit) => unit.read());
+          const { results, units } = await readPlan(call, plan, atOnce, daysByHour, span);
           return own.map((point): [string, Series<PriceRow>] => {
             const read = units.flatMap((unit, index): Part<PriceRow>[] => {
               const result = results[index];

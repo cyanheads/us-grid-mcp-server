@@ -466,11 +466,11 @@ const HISTORY: readonly HistoryRow[] = [
     source: 'SPP',
     data: 'real_time_price',
     description:
-      'Full days appear about five days late. Until then, the North and South hubs have the last 24 hours without components, and any other window is limited to 2 hours. Day-ahead prices have no such delay.',
+      'The North and South hubs have the last 24 hours without components. SPP posts a full day about five days late, so the days before that are read from its files of single intervals, which takes longer.',
     starts: '2014-03-01',
-    delay: 'Minutes for the latest interval, about 5 days for full days',
+    delay: 'Minutes',
     minutes: 5,
-    perCall: '3 days',
+    perCall: '3 days, or 1 of the last 5',
   },
   {
     source: 'SPP',

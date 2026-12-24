@@ -94,7 +94,6 @@ export interface SourceRef {
 
 export type GapReason =
   | 'not_published_yet' // the source publishes this later
-  | 'publication_lag' // SPP full days: five days later
   | 'before_history' // older than the source keeps
   | 'missing_upstream' // the source's archive lacks it
   | 'needs_eia_key' // past the end of EIA's files, no key set
