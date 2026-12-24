@@ -13,6 +13,7 @@ import {
   fetchFrom,
   fetchRange,
   outOfTime,
+  parseReply,
   type ReadScope,
   type SourceRequest,
   unexpectedReply,
@@ -33,7 +34,6 @@ import {
   forEachOf,
   HOUR_MS,
   MINUTE_MS,
-  parseJoined,
   type SppDeps,
   sourceOf,
   TTL_MS,
@@ -270,7 +270,7 @@ export function createArchives({ budgets, pacers: { spp } }: SppDeps): Archives 
         const read = (span: ByteSpan) => readSpans(scope, request, sizeBytes, [span]);
         const startByte = Math.max(0, sizeBytes - END_BYTES);
         const [end] = await read({ startByte, endByte: sizeBytes });
-        const directory = await parseJoined(scope, report, () =>
+        const directory = await parseReply(scope, report, () =>
           findDirectory(end?.bytes ?? new Uint8Array(), startByte),
         );
         const span = {
@@ -278,7 +278,7 @@ export function createArchives({ budgets, pacers: { spp } }: SppDeps): Archives 
           endByte: directory.startByte + directory.lengthBytes,
         };
         const [list] = span.startByte >= startByte ? [end] : await read(span);
-        return parseJoined(scope, report, () => {
+        return parseReply(scope, report, () => {
           const bytes = list?.bytes.subarray(span.startByte - list.startByte) ?? new Uint8Array();
           const index = indexArchive(market, bytes, directory.count);
           if (index.size === 0) throw unexpectedReply(report, 'no file in the zip has prices');
@@ -337,7 +337,7 @@ export function createArchives({ budgets, pacers: { spp } }: SppDeps): Archives 
       if (call.remainingMs() < COST_MS.day) throw outOfTime();
       const request = requestOf(market, archive);
       const stretches = await readSpans(call, request, archive.sizeBytes, files.map(packedSpan));
-      await parseJoined(call, archive.report, async () => {
+      await parseReply(call, archive.report, async () => {
         for (const file of files) {
           const { headerAt } = file;
           const stretch = stretches.findLast(({ startByte }) => startByte <= headerAt);

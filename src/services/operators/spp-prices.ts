@@ -38,6 +38,7 @@ import {
   fetchRange,
   lastModifiedMs,
   outOfTime,
+  parseReply,
   type RangeReply,
   type ReadScope,
   type SourceRequest,
@@ -56,7 +57,6 @@ import {
   HOUR_MS,
   PORTAL,
   parseIsoTime,
-  parseJoined,
   parseUsTime,
   SECOND_MS,
   type SppDeps,
@@ -267,7 +267,7 @@ export function createPrices(deps: SppDeps) {
       for (let index = 0; index < (file?.count ?? spp.atOnce); index++) yield index;
     };
     const parse = (inner: ReadScope, index: number, bytes: Uint8Array) =>
-      parseJoined(inner, request.report, () => {
+      parseReply(inner, request.report, () => {
         for (const piece of file?.joiner.add(index, bytes) ?? []) eachLine(piece.bytes, addLine);
       });
     await forEachOf(scope, indexes(), spp.atOnce, async (index, inner) => {

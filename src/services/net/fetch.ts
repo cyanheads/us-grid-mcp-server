@@ -78,6 +78,25 @@ export function unexpectedReply(report: string, detail: string): McpError {
   return serializationError(`${report}: ${detail}.`, { reason: 'unexpected_reply', report });
 }
 
+/**
+ * Runs a parser on what was read, and logs what it doesn't recognize. `fetchFrom` does this for the
+ * one reply it hands over; what several replies brought together is checked after it returns.
+ */
+export async function parseReply<T>(
+  { ctx }: Pick<ReadScope, 'ctx'>,
+  report: string,
+  parse: () => Promise<T> | T,
+): Promise<T> {
+  try {
+    return await parse();
+  } catch (error) {
+    if (error instanceof McpError && error.code === JsonRpcErrorCode.SerializationError) {
+      logger.error(`Reply not recognized. ${error.message}`, withExtra(ctx, { report }));
+    }
+    throw error;
+  }
+}
+
 /** A read that wasn't started, because the call has less time left than it usually takes. */
 export function outOfTime(): McpError {
   return timeout('Not enough time is left in this call for another read.', {
@@ -157,15 +176,12 @@ async function sendOnce<T>(
     reply = expected;
   }
   try {
-    if (reply.ok && !acceptsHtml && isHtml(reply)) {
-      throw unexpectedReply(report, 'an HTML page came in place of data');
-    }
-    return await read(reply);
-  } catch (error) {
-    if (error instanceof McpError && error.code === JsonRpcErrorCode.SerializationError) {
-      logger.error(`Reply not recognized. ${error.message}`, context);
-    }
-    throw error;
+    return await parseReply(scope, report, () => {
+      if (reply.ok && !acceptsHtml && isHtml(reply)) {
+        throw unexpectedReply(report, 'an HTML page came in place of data');
+      }
+      return read(reply);
+    });
   } finally {
     // A body nobody read would hold its connection until the attempt's time limit.
     if (reply.body && !reply.body.locked) await reply.body.cancel().catch(() => undefined);

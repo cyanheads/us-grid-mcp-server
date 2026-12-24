@@ -62,6 +62,7 @@ import {
 import {
   fetchFrom,
   lastModifiedMs,
+  parseReply,
   type ReadScope,
   unexpectedReply,
 } from '@/services/net/fetch.js';
@@ -689,7 +690,7 @@ export function createCaiso({ budgets, pacers }: CaisoDeps): OperatorModule {
       load: async (scope) => {
         const collected = new PriceDays(dates, points, type);
         await readOasis(pacers, scope, request, collected.add);
-        return collected.build();
+        return parseReply(scope, report, () => collected.build());
       },
     });
     await Promise.all(
@@ -840,7 +841,7 @@ export function createCaiso({ budgets, pacers }: CaisoDeps): OperatorModule {
             const collected = new PriceDays(localDates(span, ZONE), group, 'real_time');
             const request = { ...span, query, report, costMs, points: group };
             await readOasis(pacers, scope, request, collected.add);
-            const days = collected.build();
+            const days = await parseReply(scope, report, () => collected.build());
             for (const point of group) {
               const newest = localDates(span, ZONE)
                 .flatMap((date, index) =>
@@ -1080,8 +1081,10 @@ export function createCaiso({ budgets, pacers }: CaisoDeps): OperatorModule {
         utcTime(cells[found.to] ?? '', report) >= nowMs;
       if (id && isInEffect) nodes.push({ id, name: name || id, type });
     });
-    if (nodes.length === 0) throw unexpectedReply(report, 'it lists no locations');
-    return nodes;
+    return parseReply(call, report, () => {
+      if (nodes.length === 0) throw unexpectedReply(report, 'it lists no locations');
+      return nodes;
+    });
   }
 
   const readLocations = (call: CallScope): Promise<readonly LocationRecord[]> =>

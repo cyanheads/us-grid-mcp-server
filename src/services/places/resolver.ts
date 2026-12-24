@@ -95,6 +95,22 @@ function withNote(region: RegionMatch, note: string | undefined): RegionMatch {
   return { ...region, note: region.note === undefined ? note : `${region.note} ${note}` };
 }
 
+/** An answer that a location list might have changed, had it loaded. */
+function withUnchecked(answer: Resolution, note: string | undefined): Resolution {
+  if (note === undefined) return answer;
+  switch (answer.kind) {
+    case 'ambiguous':
+    case 'not_found':
+      return { ...answer, guidance: sentences(answer.guidance, note) };
+    case 'point':
+      return { ...answer, note: sentences(answer.note, note) };
+    case 'no_market':
+    case 'price_not_covered':
+    case 'region':
+      return { ...answer, region: withNote(answer.region, note) };
+  }
+}
+
 function pointCandidate(point: LocationRecord): Candidate {
   return { id: pointText(point), market: point.market, name: point.name, type: point.type };
 }
@@ -723,7 +739,7 @@ export function createPlaceResolver({ operators }: PlaceResolverDeps): PlaceReso
     const worded = hits.worded.map(pointCandidate);
     if (worded.length === 0) {
       const loose = prefix ? undefined : resolveLoose(text, 'price');
-      return { ...(loose && { answer: loose }), ...unchecked };
+      return { ...(loose && { answer: withUnchecked(loose, note) }), ...unchecked };
     }
     const loose = prefix ? [] : looseCandidates(looseMatches(text));
     const guidance = sentences(

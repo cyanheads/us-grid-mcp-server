@@ -644,13 +644,18 @@ describe('what an OASIS answer means', () => {
     expect(market.asked()).toHaveLength(1);
   });
 
-  it('a failure, for the prices of another day', async () => {
+  it('a failure, for the prices of another day, and the log says so', async () => {
+    const logged = vi.spyOn(logger, 'error');
     const market = openMarket(createCaiso, AT, () =>
       zipReply(fixtureBytes('caiso-dayahead-20261101.zip')),
     );
     const series = seriesOf(await market.call(askPrices([SP15], 'day_ahead', PAST)));
     expect(rowsOf(series)).toEqual([]);
     expect(gapsOf(series)).toEqual(['upstream_unavailable 2026-12-22T08:00Z..2026-12-23T08:00Z']);
+    expect(logged).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining('the prices are for another day'),
+      expect.anything(),
+    );
   });
 
   it('a failure after three tries, for status 503', async () => {

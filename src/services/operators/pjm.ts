@@ -5,6 +5,7 @@
  */
 
 import { z } from '@cyanheads/mcp-ts-core';
+import { serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
 import { logger, withExtra } from '@cyanheads/mcp-ts-core/utils';
 import {
   addDays,
@@ -430,7 +431,11 @@ export function createPjm({ apiKey, budgets, pacers: { pjm } }: PjmDeps): Operat
     async locations(call) {
       const nodes = await readNodes(call);
       if (nodes === REFUSED) {
-        throw unexpectedReply(reportOf('pricing nodes'), 'PJM refused the key');
+        const report = reportOf('pricing nodes');
+        throw serviceUnavailable(`${report}: PJM refused the key.`, {
+          reason: 'key_rejected',
+          report,
+        });
       }
       return nodes.records;
     },

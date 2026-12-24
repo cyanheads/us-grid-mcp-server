@@ -751,7 +751,7 @@ In memory only; nothing is written to disk, and nothing is fetched until someone
 | Operator load and generation | market, kind, local day | rows for every authority and zone in the file | completed day 24 h; today 60 s | 16 MB |
 | EIA current half-year | file | every authority and sub-region | 1 h, then `HEAD` | 24 MB |
 | EIA older half-years | file, authority | one 364 KB block, or all sub-regions (1.6 MB) | 24 h | 24 MB |
-| Location lists | market | IDs, names, types | 24 h | 8 MB |
+| Location lists | market | IDs, names, types | 24 h | 16 MB |
 
 Preliminary days are read again after 5 minutes only when requested, and replaced once a final file exists.
 
@@ -1431,7 +1431,7 @@ Lanes A–C test against saved responses, trimmed to a few locations, including 
 - SPP's load, wind, and solar forecasts before last year are zipped, and aren't read.
 - MISO publishes 5-minute prices for today only; earlier days are hourly. Its Indiana hub is `CINERGY.HUB` before 2012.
 - ERCOT prices for nodes outside hubs and zones go back 7 days (real-time) or 31 days (day-ahead).
-- CAISO's Outlook lacks the second 01:00 hour each autumn. EIA fills it hourly.
+- CAISO's Outlook lacks the second 01:00 hour each autumn. The gap of 55 minutes holds no whole clock hour, so EIA doesn't fill it; `source: "eia"` has that day by the hour.
 - Without a key, areas with no public operator feed have no data for roughly the last two days. With one, their fuel mix still ends about a day back.
 - County data is a year old when published, and gives an area, not a price zone.
 - Cached data and staged tables are lost on restart.

@@ -37,6 +37,7 @@ import {
   fetchFrom,
   fetchRange,
   lastModifiedMs,
+  parseReply,
   type ReadScope,
   type SourceRequest,
   unexpectedReply,
@@ -49,7 +50,6 @@ import {
   HOUR_MS,
   MINUTE_MS,
   parseIsoTime,
-  parseJoined,
   type SppDeps,
   sourceOf,
   TTL_MS,
@@ -417,7 +417,7 @@ export function createMix({ budgets, pacers: { spp } }: SppDeps) {
         const rows = await readRows(scope, file, head, wanted);
         const table: MixTable = kept?.table.copy() ?? new TimeTable(stretch, FIVE_MIN_MS, MW_SCALE);
         const { labelMs, report } = file;
-        await parseJoined(scope, report, () =>
+        await parseReply(scope, report, () =>
           eachLine(rows, (line) =>
             addMixLine(table, head.columns, { baa: area.baa, labelMs, report }, splitCells(line)),
           ),

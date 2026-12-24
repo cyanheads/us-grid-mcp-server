@@ -4,8 +4,6 @@
  * @module services/operators/spp-portal
  */
 
-import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
-import { logger, withExtra } from '@cyanheads/mcp-ts-core/utils';
 import { type WallTime, wallAt, wallTime, wallToUtc } from '@/services/grid/clock.js';
 import type { SourceRef } from '@/services/grid/types.js';
 import { type ReadScope, type SourceRequest, unexpectedReply } from '@/services/net/fetch.js';
@@ -96,25 +94,6 @@ export function parseIsoTime(text: string, report: string): number {
   const ms = ISO_TIME.test(text) ? Date.parse(text) : Number.NaN;
   if (Number.isNaN(ms)) throw notATime(text, report);
   return ms;
-}
-
-/**
- * Runs a parser on what several replies brought together. `fetchFrom` logs what isn't recognized in
- * one reply, and this does it for the whole.
- */
-export async function parseJoined<T>(
-  scope: ReadScope,
-  report: string,
-  parse: () => Promise<T> | T,
-): Promise<T> {
-  try {
-    return await parse();
-  } catch (error) {
-    if (error instanceof McpError && error.code === JsonRpcErrorCode.SerializationError) {
-      logger.error(`Reply not recognized. ${error.message}`, withExtra(scope.ctx, { report }));
-    }
-    throw error;
-  }
 }
 
 /** Runs `task` for every item, `atOnce` at a time, and cancels the rest when one fails. */

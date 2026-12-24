@@ -279,6 +279,15 @@ describe('the lists', () => {
       kind: 'not_found',
       guidance: expect.stringContaining(note),
     });
+    // A town and a utility of that name, and it could be a node too.
+    expect(await places.resolve('Yazoo City', 'price')).toMatchObject({
+      kind: 'ambiguous',
+      guidance: expect.stringContaining(note),
+    });
+    expect(await places.resolve('Mississippi Power', 'price')).toMatchObject({
+      kind: 'no_market',
+      region: { key: 'SOCO', note: expect.stringContaining(note) },
+    });
     // Nobody could say that MISO has no such node.
     expect(await places.resolve('MISO:AMMO.CALLAWAY1', 'price')).toMatchObject({
       point: { id: 'AMMO.CALLAWAY1', market: 'MISO' },
