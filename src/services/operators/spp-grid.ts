@@ -23,7 +23,14 @@ import type {
   SourceRef,
   Span,
 } from '@/services/grid/types.js';
-import { eachLine, findColumns, numberAt, splitCells } from '@/services/net/csv.js';
+import {
+  checkLastBreak,
+  eachLine,
+  findColumns,
+  numberAt,
+  splitCells,
+  splitRow,
+} from '@/services/net/csv.js';
 import { fetchFrom, lastModifiedMs, type SourceRequest } from '@/services/net/fetch.js';
 import { readUnits, UnitCache, type UnitResult } from '@/services/net/unit-cache.js';
 import {
@@ -126,13 +133,17 @@ function createForecasts({ budgets, pacers: { spp } }: SppDeps) {
         fetchFrom(spp, scope, request, async (reply) => {
           if (!reply.ok) return;
           const areas = new Map<string, Map<number, [number | undefined, number | undefined]>>();
+          let header: string[] | undefined;
           let columns: ReturnType<typeof readForecastHeader> | undefined;
-          eachLine(await reply.text(), (line) => {
-            const cells = splitCells(line);
-            if (!columns) {
-              columns = readForecastHeader(cells, report, names);
+          const text = await reply.text();
+          checkLastBreak(text, report);
+          eachLine(text, (line) => {
+            if (!header || !columns) {
+              header = splitCells(line);
+              columns = readForecastHeader(header, report, names);
               return;
             }
+            const cells = splitRow(line, header, report);
             const values: [number | undefined, number | undefined] = [
               numberAt(cells, columns.first),
               numberAt(cells, columns.second),
@@ -425,6 +436,8 @@ export async function readLoad(
     ms += lengthMs;
   }
   const newestWhy = failureOf(readings.resultOf(newest)) ?? NOT_YET;
+  const liveFailure = failureOf(readings.resultOf(live));
+  const thisHourEndMs = Math.min(span.endMs, Math.max(aheadMs, ceilTo(nowMs, HOUR_MS)));
   const parts = [
     before,
     ...history,
@@ -438,7 +451,11 @@ export async function readLoad(
       hourly,
       newestSource,
       { startMs: hourlyMs, endMs: hourlyEndMs },
-      failureOf(readings.resultOf(recent)) ?? newestWhy,
+      // Any of the three files could have had these hours.
+      failureOf(readings.resultOf(recent)) ??
+        failureOf(readings.resultOf(newest)) ??
+        liveFailure ??
+        NOT_YET,
     ),
     toPart(
       liveRows.filter((row) => row.startMs >= hourlyEndMs),
@@ -446,14 +463,27 @@ export async function readLoad(
       { startMs: hourlyEndMs, endMs: aheadMs },
       MISSING,
     ),
-    toPart(ahead, undefined, { startMs: aheadMs, endMs: span.endMs }, newestWhy),
+    // The hour in progress has demand in the file of the last two hours only.
+    toPart(
+      ahead.filter((row) => row.startMs < thisHourEndMs),
+      undefined,
+      { startMs: aheadMs, endMs: thisHourEndMs },
+      liveFailure ?? newestWhy,
+    ),
+    toPart(
+      ahead.filter((row) => row.startMs >= thisHourEndMs),
+      undefined,
+      { startMs: thisHourEndMs, endMs: span.endMs },
+      newestWhy,
+    ),
     after,
   ];
   return toSeries(
     'telemetry',
     endParts(parts, readings.stop),
     window,
-    (row) => row.demandMw !== undefined || endOf(row) > nowMs,
+    // An hour in progress can do without demand only while its file answers.
+    (row) => row.demandMw !== undefined || (liveFailure ? row.startMs : endOf(row)) > nowMs,
   );
 }
 

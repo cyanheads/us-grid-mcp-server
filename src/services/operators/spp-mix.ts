@@ -25,7 +25,14 @@ import type {
   SourceRef,
   Span,
 } from '@/services/grid/types.js';
-import { eachLine, findColumns, numberAt, splitCells } from '@/services/net/csv.js';
+import {
+  checkLastBreak,
+  eachLine,
+  findColumns,
+  numberAt,
+  splitCells,
+  splitRow,
+} from '@/services/net/csv.js';
 import {
   fetchFrom,
   fetchRange,
@@ -151,14 +158,13 @@ export interface MixBlock {
 const LABEL_MS = { byEnd: FIVE_MIN_MS, byStart: 0 } as const;
 type LabelOffset = (typeof LABEL_MS)[keyof typeof LABEL_MS];
 
-/** Adds one line to a table. Rows for time the table doesn't have are left out. */
+/** Adds one row to a table. Rows for time the table doesn't have are left out. */
 function addMixLine(
   table: MixTable,
   { area, fuels, label, load }: MixColumns,
   { baa, labelMs, report }: { baa: Area['baa']; labelMs: LabelOffset; report: string },
-  line: string,
+  cells: readonly string[],
 ): void {
-  const cells = splitCells(line);
   if (area !== undefined && cells[area] !== baa) return;
   const slot = table.slotAt(parseIsoTime(cells[label] ?? '', report) - labelMs);
   if (slot === undefined) return;
@@ -415,7 +421,7 @@ export function createMix({ budgets, pacers: { spp } }: SppDeps) {
         const { labelMs, report } = file;
         await parseJoined(scope, report, () =>
           eachLine(rows, (line) =>
-            addMixLine(table, head.columns, { baa: area.baa, labelMs, report }, line),
+            addMixLine(table, head.columns, { baa: area.baa, labelMs, report }, splitCells(line)),
           ),
         );
         return { dates: new Set([...(kept?.dates ?? []), ...dates]), source: head.source, table };
@@ -442,10 +448,18 @@ export function createMix({ budgets, pacers: { spp } }: SppDeps) {
           const hourMs = floorTo(nowMs, HOUR_MS);
           const span = { startMs: hourMs - 3 * HOUR_MS, endMs: hourMs + 2 * HOUR_MS };
           const table: MixTable = new TimeTable(span, FIVE_MIN_MS, MW_SCALE);
+          let header: string[] | undefined;
           let columns: MixColumns | undefined;
-          eachLine(await reply.text(), (line) => {
-            if (columns) addMixLine(table, columns, { baa, labelMs: LABEL_MS.byEnd, report }, line);
-            else columns = readMixHeader(splitCells(line), report, call);
+          const text = await reply.text();
+          checkLastBreak(text, report);
+          eachLine(text, (line) => {
+            if (!header || !columns) {
+              header = splitCells(line);
+              columns = readMixHeader(header, report, call);
+              return;
+            }
+            const cells = splitRow(line, header, report);
+            addMixLine(table, columns, { baa, labelMs: LABEL_MS.byEnd, report }, cells);
           });
           return { dates: new Set(), source: sourceOf(request, lastModifiedMs(reply)), table };
         }),

@@ -24,12 +24,14 @@ import type {
   Window,
 } from '@/services/grid/types.js';
 import {
+  checkLastBreak,
   eachLine,
   findColumns,
   joinRanges,
   numberAt,
   readLines,
   splitCells,
+  splitRow,
 } from '@/services/net/csv.js';
 import {
   fetchFrom,
@@ -112,13 +114,15 @@ function priceLines(
   isKept: (location: string) => boolean,
   onRow: (location: string, startMs: number, prices: Prices) => void,
 ): (line: string) => void {
+  let header: string[] | undefined;
   let columns: (Record<keyof typeof PRICE_HEADERS, number> & { gmtEnd?: number }) | undefined;
   return (line) => {
-    const cells = splitCells(line);
-    if (!columns) {
-      columns = findColumns(cells, report, PRICE_HEADERS, GMT_HEADER);
+    if (!header || !columns) {
+      header = splitCells(line);
+      columns = findColumns(header, report, PRICE_HEADERS, GMT_HEADER);
       return;
     }
+    const cells = splitRow(line, header, report);
     const location = cells[columns.location] ?? '';
     if (!isKept(location)) return;
     const price = numberAt(cells, columns.price);
@@ -247,7 +251,7 @@ export function createPrices(deps: SppDeps) {
       if (!reply.ok) return;
       if (!reply.body) throw unexpectedReply(request.report, 'the file is empty');
       // Each attempt starts with a header of its own, and writes over what the last one left.
-      await readLines(reply.body, addLines());
+      await readLines(reply.body, addLines(), request.report);
       return sourceOf(request, lastModifiedMs(reply));
     });
 
@@ -286,6 +290,7 @@ export function createPrices(deps: SppDeps) {
         }
         // Only now, with the header read: any range can arrive before this one.
         opened.resolve();
+        if (file?.count === 1) checkLastBreak(file.reply.bytes, request.report);
         return;
       }
       await opened.promise;
@@ -293,6 +298,7 @@ export function createPrices(deps: SppDeps) {
       if (reply?.totalBytes !== file.reply.totalBytes) {
         throw unexpectedReply(request.report, 'the file changed while it was read');
       }
+      if (index === file.count - 1) checkLastBreak(reply.bytes, request.report);
       await parse(inner, index, reply.bytes);
     });
     return file && sourceOf(request, file.reply.lastModifiedMs);
@@ -448,13 +454,15 @@ export function createPrices(deps: SppDeps) {
           );
           let columns: { startMs: number } | undefined;
           let header: string[] = [];
-          eachLine(await reply.text(), (line) => {
-            const cells = splitCells(line);
+          const text = await reply.text();
+          checkLastBreak(text, report);
+          eachLine(text, (line) => {
             if (!columns) {
-              columns = findColumns(cells, report, { startMs: 'GMTTime' });
-              header = cells;
+              header = splitCells(line);
+              columns = findColumns(header, report, { startMs: 'GMTTime' });
               return;
             }
+            const cells = splitRow(line, header, report);
             // Unlike the files, the trend labels an interval with its start.
             const startMs = parseIsoTime(cells[columns.startMs] ?? '', report);
             for (const [hub, name] of TREND_HUBS) {

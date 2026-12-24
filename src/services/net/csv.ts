@@ -46,15 +46,22 @@ export function eachLine(source: string | Uint8Array, onLine: (line: string) => 
 
 /**
  * Calls `onLine` for every line of a UTF-8 stream as it arrives. An error from `onLine`, or from the
- * stream, ends the reading and releases the stream.
+ * stream, ends the reading and releases the stream. With `report`, a stream that doesn't end with a
+ * line break fails as `checkLastBreak()` does, before `onLine` gets its last line.
  */
 export async function readLines(
   body: ReadableStream<Uint8Array>,
   onLine: (line: string) => void,
+  report?: string,
 ): Promise<void> {
   const decoder = new TextDecoder();
   const splitter = new LineSplitter(onLine);
-  for await (const chunk of body) splitter.push(decoder.decode(chunk, { stream: true }));
+  let last: number | undefined;
+  for await (const chunk of body) {
+    splitter.push(decoder.decode(chunk, { stream: true }));
+    last = chunk.at(-1) ?? last;
+  }
+  if (report !== undefined && last !== LINE_FEED) throw cutShort(report);
   splitter.push(decoder.decode());
   splitter.end();
 }
