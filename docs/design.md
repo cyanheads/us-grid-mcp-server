@@ -459,7 +459,7 @@ EIA publishes the same Form EIA-930 data two ways.
 | History | Demand from 2015-07-01. Fuel and sub-regions from 2018-07-01. Some areas begin later: ERCOT's fuel on 2018-07-02, SPP's sub-regions on 2018-08-31 | 2019-01-01 |
 | Ends | At 05:00 UTC on 12-24: demand and fuel at the end of local day 12-21, day-ahead forecast at the end of 12-22 | Demand within about 2 hours. Fuel at about the end of yesterday |
 | Size | `BALANCE` 45.7 MB, 8.5 MB gzipped, 251,883 rows. `SUBREGION` 26.8 MB, 2.3 MB gzipped | 5,000 rows a page |
-| Values | Reported, imputed, and adjusted columns | EIA says it publishes hourly authority data "exactly as reported without imputation"; not checked, for want of a key |
+| Values | Reported, imputed, and adjusted columns | As reported, except that demand has a stand-in for an hour not reported yet (below). Fuel and sub-regions have none |
 
 **An hour the files reach always comes from the files, with or without a key.** The key only adds later hours. The same hour then returns the same number whatever the window or deployment, and the current file is cached after its first read, so a small window costs nothing extra.
 
@@ -471,6 +471,8 @@ EIA publishes the same Form EIA-930 data two ways.
 | Later still | gap `not_published_yet`: a key adds nothing | same |
 | Before the first file | gap `before_history` | same |
 | Any, when the file can't be read | gap `upstream_unavailable` | API from 2019-01-01, `eia_as_reported` |
+
+**The API's newest demand can be a stand-in.** EIA documents hourly authority data as "exactly as reported without imputation", but until an authority has reported an hour, its demand is 0, the forecast, or the hour before once more. At 12:40 UTC on 2026-12-24 that was so in the newest hour for 38 of 67 areas (PJM's was the forecast, 93,334 MW, after 82,125), and for one utility in its newest seven. `eia-api.ts` leaves these values out: going back from a region's newest hour, up to 12 hours after an hour's end, until one has a value of its own. The hour is then `not_published_yet` and keeps its forecast. Equality alone says little about a settled hour: in the July–December 2026 file, 2,228 of 2,575 hours whose demand equals the forecast were reported so. A small area whose demand really is the same two hours in a row shows one hour later.
 
 The files' last demand day is the latest `Data Date` on which any authority has demand. It is compared with each region's local date, never as one UTC instant, because the files end at each authority's own midnight.
 
@@ -805,7 +807,7 @@ A problem with one location or region is an outcome beside the others' results. 
 
 | Outcome | Meaning | Extra fields |
 |:--|:--|:--|
-| `ok` | Everything published so far for the window was read, or EIA filled what the operator lacked. Hours after the last row that the source hasn't published yet don't count against it | `gaps` for those hours, with `available_from` when known |
+| `ok` | Everything published so far for the window was read, or EIA filled what the operator lacked. Hours after the last one measured that the source hasn't published yet don't count against it, also when they have a forecast | `gaps` for those hours, with `available_from` when known |
 | `partial` | Some rows and at least one other unfilled gap; or no rows yet because time ran out | `gaps`, `guidance`, `next_start` when reading stopped early |
 | `no_data` | The source has nothing for this window | `gaps` with the reason, `guidance` |
 | `ambiguous` | Several real matches | `candidates` (up to 50, which holds all 33 PJM hubs and zones) and `candidates_total`, `guidance` |
@@ -878,7 +880,7 @@ A bad enum, an unknown key, or a wrong type is rejected by the framework before 
 | NYISO month zip | 200, but days are missing from it | compare entries with days asked for | that day's single file, then `missing_upstream` |
 | NYISO real-time | rows for intervals that haven't happened | end label against the file's time | dropped |
 | EIA files | 200 with an HTML page, for a file that doesn't exist (`HEAD` too, with no `Last-Modified`) | `Content-Type: text/html`, or a body not starting `"Balancing Authority"` | before the first file: `before_history`. A half-year not begun: use the one before it |
-| EIA API | a rejected key: 401 or 403 (not tested) | status | `needs_eia_key`; logged once at `error` naming `EIA_API_KEY`, never the value |
+| EIA API | a rejected key: 403, `API_KEY_INVALID` (401 is read the same way) | status | `needs_eia_key`; logged once at `error` naming `EIA_API_KEY`, never the value |
 | EIA API | 200 with no rows | empty `response.data` | `not_published_yet` |
 | PJM | a rejected key: 401 or 403 (not tested) | status | a `key_rejected` gap, so `price_not_covered`; logged once at `error` naming `PJM_API_KEY`, never the value |
 | Any | 429 | status | pacer cooldown, 60–600 s unless the reply names a wait; `upstream_unavailable` with `retry_after_seconds` |

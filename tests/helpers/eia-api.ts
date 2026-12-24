@@ -1,7 +1,7 @@
 /**
- * @fileoverview EIA's API with rows made for a test. No key was there to record a reply, so it answers
- * as EIA's documentation of API v2.1.10 says: facets and hours select rows, a page has at most 5,000 of
- * them, `total` counts them all, and every reply repeats its request, key included.
+ * @fileoverview EIA's API with rows made for a test. It answers as EIA's documentation of API v2.1.10
+ * says: facets and hours select rows, a page has at most 5,000 of them, `total` counts them all, and
+ * every reply repeats its request, key included.
  * @module tests/helpers/eia-api
  */
 

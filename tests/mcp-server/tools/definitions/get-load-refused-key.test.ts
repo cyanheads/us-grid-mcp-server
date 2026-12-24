@@ -31,8 +31,8 @@ const FILES = { start: '2026-07-01T04:00Z', end: '2026-12-22T05:00Z' };
 /** The last hour that the API has. */
 const API_END = '2026-12-23T21:00Z';
 
-const rows = hourly('2026-01-01T05:00Z', API_END, () => [
-  { respondent: 'PJM', type: 'D', value: '90000' },
+const rows = hourly('2026-01-01T05:00Z', API_END, (period) => [
+  { respondent: 'PJM', type: 'D', value: String(90_000 + Number(period.slice(-2))) },
   { respondent: 'PJM', type: 'DF', value: '91000' },
   { respondent: 'PJM', type: 'TI', value: '-100' },
   { parent: 'PJM', subba: 'CE', value: '9000' },
@@ -107,7 +107,7 @@ describe('a key that EIA refuses after its first answer', () => {
       gaps: [{ start: '2026-12-23T21:00:00Z', reason: 'not_published_yet' }],
     });
     expect(startsOf(pjm)).toEqual(steps('2026-12-21T05:00Z', API_END, 60));
-    expect(pjm.rows.at(-1)).toMatchObject({ demand_mw: 90_000 });
+    expect(pjm.rows.at(-1)).toMatchObject({ demand_mw: 90_021 });
     expect(pjm).not.toHaveProperty('guidance');
 
     expect(chicago).toMatchObject({

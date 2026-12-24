@@ -274,13 +274,19 @@ export function hoursIn({ endMs, startMs }: Span): Interval[] {
   return hours;
 }
 
+/** False for a row of demand that holds forecasts alone. */
+const isMeasured = (row: Interval): boolean =>
+  'demandMw' in row || !('dayAheadForecastMw' in row || 'latestForecastMw' in row);
+
 /**
  * The gaps that leave a series short of what its source has published. Two kinds don't: a gap that
- * EIA filled, and hours after the last row that aren't published yet. Counting the second would
- * call every window that reaches the present incomplete.
+ * EIA filled, and hours after the last one measured that aren't published yet. Counting the second
+ * would call every window that reaches the present incomplete.
  */
 export function missingGaps({ gaps, segments }: Series<Interval>): Gap[] {
-  const lastRow = segments.findLast((segment) => segment.rows.length > 0)?.rows.at(-1);
+  const lastRow =
+    segments.flatMap(({ rows }) => rows.findLast(isMeasured) ?? []).at(-1) ??
+    segments.findLast(({ rows }) => rows.length > 0)?.rows.at(-1);
   return gaps.filter(({ filledBy, reason, startMs }) => {
     const isAhead = lastRow && reason === 'not_published_yet' && startMs > lastRow.startMs;
     return filledBy === undefined && !isAhead;

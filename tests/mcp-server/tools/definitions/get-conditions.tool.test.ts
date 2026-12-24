@@ -406,6 +406,41 @@ describe('a region without an operator’s feed', () => {
     expect(result.sources).toEqual([]);
   });
 
+  it('has the newest hour reported with a key, while the hour after it is not', async () => {
+    // As EIA's API has it: the forecast stands in for demand from 21:00, and reaches past midnight.
+    const api = apiWith(
+      hourly('2026-12-22T00:00Z', '2026-12-24T05:00Z', (period) => {
+        const hour = Number(period.slice(-2));
+        const forecast = { respondent: 'PJM', type: 'DF', value: String(90_000 + 10 * hour) };
+        if (period > '2026-12-23T22') return [forecast];
+        const demand = period === '2026-12-23T22' ? forecast.value : String(80_000 + hour);
+        return [forecast, { respondent: 'PJM', type: 'D', value: demand }];
+      }),
+    );
+    const grid = openGrid(
+      NOW,
+      { [HOSTS.eiaFiles]: sites()[HOSTS.eiaFiles], [HOSTS.eiaApi]: api },
+      { eiaApiKey: 'SECRET0KEY' },
+    );
+    const { demand, peak } = only(await grid.run(getConditionsTool, { regions: ['PJM'] }));
+    expect(demand).toEqual({
+      outcome: 'ok',
+      demand_mw: 80_021,
+      forecast_mw: 90_210,
+      forecast_kind: 'day_ahead',
+      error_mw: -10_189,
+      as_of: '2026-12-23T20:00:00Z',
+      source: 'EIA',
+    });
+    expect(peak).toMatchObject({
+      outcome: 'ok',
+      forecast_peak_mw: 90_230,
+      observed_peak_mw: 80_021,
+      observed_at: '2026-12-23T20:00:00Z',
+    });
+    expect(peak).not.toHaveProperty('guidance');
+  });
+
   it('says that there is no market where there is none, and has the one point of a western utility', async () => {
     const grid = openGrid(NOW, {
       ...sites(),

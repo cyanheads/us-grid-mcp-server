@@ -25,7 +25,7 @@ import {
   toSegments,
   toSeries,
 } from '@/services/grid/series.js';
-import type { Gap, PriceRow, Span } from '@/services/grid/types.js';
+import type { Gap, LoadRow, PriceRow, Span } from '@/services/grid/types.js';
 import { HOUR_MS, restoreClockAfterEach, startCall, stopClock, utc } from '../../helpers/clock.js';
 import { gap, price, segment, series, sourceRef, span } from '../../helpers/series.js';
 
@@ -485,6 +485,27 @@ describe('missingGaps', () => {
 
   it('leaves out hours to come after the last row, and keeps those before it', () => {
     expect(missingGaps(series(rows, [inBetween, ahead]))).toEqual([inBetween]);
+  });
+
+  it('goes by the last row with demand, whatever forecasts come after it', () => {
+    const hour = (start: string, values: Partial<LoadRow>): LoadRow => ({
+      startMs: utc(start),
+      lengthSec: 3600,
+      ...values,
+    });
+    const demand = [
+      hour('2026-12-23T09:00Z', { demandMw: 1 }),
+      hour('2026-12-23T11:00Z', { dayAheadForecastMw: 2, demandMw: 1 }),
+    ];
+    const forecasts = [
+      hour('2026-12-23T12:00Z', { dayAheadForecastMw: 2 }),
+      hour('2026-12-23T13:00Z', { latestForecastMw: 2 }),
+    ];
+    expect(missingGaps(series([...demand, ...forecasts], [inBetween, ahead]))).toEqual([inBetween]);
+    // Without any demand, it goes by the last forecast.
+    expect(missingGaps(series(forecasts, [ahead]))).toEqual([ahead]);
+    const later = gap('2026-12-23T14:00Z', '2026-12-23T15:00Z', 'not_published_yet');
+    expect(missingGaps(series(forecasts, [later]))).toEqual([]);
   });
 
   it('keeps any other reason after the last row', () => {

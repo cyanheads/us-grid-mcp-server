@@ -1,6 +1,6 @@
 /**
  * @fileoverview EIA's API, for the hours its files don't have yet. Built from EIA's documentation
- * of API v2 and unverified against the live API, for want of a key.
+ * of API v2 and checked against replies of 2026-12-24.
  * @module services/eia/eia-api
  */
 
@@ -27,6 +27,8 @@ const API_URL = 'https://api.eia.gov/v2/electricity/rto/';
 export const API_START_MS = Date.UTC(2019, 0, 1);
 const PAGE_ROWS = 5_000;
 const PAGE_COST_MS = 1_000;
+/** How long after its end an hour's demand can still be a stand-in. */
+const STAND_IN_REACH_MS = 12 * HOUR_MS;
 
 /** What the API gave for some regions over one span. */
 export interface ApiRows<Row> {
@@ -136,6 +138,24 @@ function fuelNamed(name: string): Fuel | undefined {
   if (known) return known;
   const meaning = fuelForLabel('EIA', name);
   return meaning && isFuel(meaning) ? meaning : undefined;
+}
+
+/**
+ * Takes the demand out of a region's newest hours where it only stands in for a report still to come:
+ * 0, the forecast, or the hour before once more. At 12:40 UTC on 2026-12-24 the newest hour was like
+ * that for 38 of 67 areas, and one had seven such hours. In hours long past, demand that equals its
+ * forecast is nearly always reported, so only what follows the last reported hour is looked at.
+ */
+function dropStandIns(rows: LoadRow[], nowMs: number): void {
+  const oldestMs = nowMs - STAND_IN_REACH_MS;
+  for (let at = rows.length - 1; at >= 0; at--) {
+    const { dayAheadForecastMw, demandMw, ...rest } = rows[at] as LoadRow;
+    if (demandMw === undefined) continue;
+    const isStandIn =
+      demandMw === 0 || demandMw === dayAheadForecastMw || demandMw === rows[at - 1]?.demandMw;
+    if (!isStandIn || rest.startMs + HOUR_MS < oldestMs) return;
+    rows[at] = { ...rest, ...(dayAheadForecastMw !== undefined && { dayAheadForecastMw }) };
+  }
 }
 
 /** The API's hour label for an hour that ends at `ms`. */
@@ -262,7 +282,9 @@ export function createEiaApi(apiKey: string, upstream: Upstream): EiaApi {
             if (forecast !== undefined) row.dayAheadForecastMw = forecast;
           } else if (cell.type === 'TI') row.netInterchangeMw = mw;
         }
-        return hours.rows();
+        const rows = hours.rows();
+        for (const own of rows.values()) dropStandIns(own, Date.now());
+        return rows;
       });
     },
     generation: (regions, span, call) =>

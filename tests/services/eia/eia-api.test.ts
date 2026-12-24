@@ -266,6 +266,40 @@ describe('the fuel mix', () => {
     expect(rowsOf(series).map(({ mw }) => mw)).toEqual([{ battery: 500 }]);
   });
 
+  // Every name the API listed on 2026-12-24. Some codes have two.
+  it.each([
+    ['BAT', 'Battery', 'battery'],
+    ['BAT', 'Battery storage', 'battery'],
+    ['COL', 'Coal', 'coal'],
+    ['GEO', 'Geothermal', 'geothermal'],
+    ['NG', 'Natural Gas', 'natural_gas'],
+    ['NUC', 'Nuclear', 'nuclear'],
+    ['OES', 'Other energy storage', 'other_storage'],
+    ['OIL', 'Petroleum', 'oil'],
+    ['OTH', 'Other', 'other'],
+    ['PS', 'Pumped Storage', 'pumped_storage'],
+    ['PS', 'Pumped storage', 'pumped_storage'],
+    ['SNB', 'Solar Battery', 'solar'],
+    ['SNB', 'Solar with integrated battery storage', 'solar'],
+    ['SUN', 'Solar', 'solar'],
+    ['UES', 'Unknown Energy', 'other_storage'],
+    ['UES', 'Unknown energy storage', 'other_storage'],
+    ['UNK', 'Unknown', 'unknown'],
+    ['WAT', 'Hydro', 'hydro'],
+    ['WNB', 'Wind with integrated battery storage', 'wind'],
+    ['WND', 'Wind', 'wind'],
+  ])('knows %s, %s', async (fueltype, name, fuel) => {
+    const logged = vi.spyOn(logger, 'warning');
+    const rows = hourly('2026-12-22T05:00Z', '2026-12-22T06:00Z', () => [
+      { respondent: 'PJM', fueltype, 'type-name': name, value: '500' },
+    ]);
+    const window = range('2026-12-22T05:00Z', '2026-12-22T06:00Z');
+    expect(rowsOf(await generation(open(apiWith(rows)), 'PJM', window))).toMatchObject([
+      { mw: { [fuel]: 500 } },
+    ]);
+    expect(logged).not.toHaveBeenCalled();
+  });
+
   it('counts a fuel it does not know as unknown, and logs its name', async () => {
     const warning = vi.spyOn(logger, 'warning');
     const odd: typeof fuels = [
@@ -622,6 +656,71 @@ describe('in place of a file that failed', () => {
       '2019-01-01T01:00Z 90002',
       '2019-01-01T02:00Z 90003',
     ]);
+  });
+});
+
+/**
+ * The API as it was at 12:40 UTC on 2026-12-24, moved to `NOW`: before an authority has reported an
+ * hour, its demand is 0, the forecast, or the hour before once more.
+ */
+describe('demand that stands in for an hour not reported yet', () => {
+  /** PJM's demand by the end of each hour, up to 18:00, with a forecast of 93,334 throughout. */
+  const demand = (values: Readonly<Record<string, number>>, from = '2026-12-23T00:00Z') =>
+    apiWith(
+      hourly(from, '2026-12-23T18:00Z', (period) => [
+        { respondent: 'PJM', type: 'D', value: String(values[period.slice(-2)] ?? 80_000) },
+        { respondent: 'PJM', type: 'DF', value: '93334' },
+        { respondent: 'PJM', type: 'TI', value: '1039' },
+      ]),
+    );
+
+  it.each([
+    ['0', { 16: 80_694, 17: 82_125, 18: 0 }],
+    ['the forecast', { 16: 80_694, 17: 82_125, 18: 93_334 }],
+    ['the hour before once more', { 16: 80_694, 17: 82_125, 18: 82_125 }],
+  ])('is never the latest: %s', async (_, values) => {
+    const series = await load(open(demand(values)), 'PJM', LATEST);
+    expect(demandOf(series)).toEqual(['2026-12-23T16:00Z 82125']);
+  });
+
+  it('leaves the forecast of its hour, which is not published yet', async () => {
+    const values = { 14: 80_000, 15: 80_694, 16: 82_125, 17: 93_334, 18: 0 };
+    const window = range('2026-12-23T14:00Z', '2026-12-23T18:00Z');
+    const series = await load(open(demand(values)), 'PJM', window);
+    expect(demandOf(series)).toEqual([
+      '2026-12-23T14:00Z 80694',
+      '2026-12-23T15:00Z 82125',
+      '2026-12-23T16:00Z undefined',
+      '2026-12-23T17:00Z undefined',
+    ]);
+    expect(rowsOf(series).at(-1)).toMatchObject({
+      dayAheadForecastMw: 93_334,
+      netInterchangeMw: 1_039,
+    });
+    expect(gapsOf(series)).toEqual(['not_published_yet 2026-12-23T16:00Z..2026-12-23T18:00Z']);
+  });
+
+  it('is only what comes after the last hour reported', async () => {
+    const values = { 14: 80_000, 15: 93_334, 16: 80_694, 17: 80_694, 18: 82_125 };
+    const window = range('2026-12-23T14:00Z', '2026-12-23T18:00Z');
+    const series = await load(open(demand(values)), 'PJM', window);
+    expect(demandOf(series).map((row) => row.split(' ')[1])).toEqual([
+      '93334',
+      '80694',
+      '80694',
+      '82125',
+    ]);
+    expect(series.gaps).toEqual([]);
+  });
+
+  it('is not looked for in hours that ended more than 12 hours ago', async () => {
+    const values = { '05': 80_694, '06': 93_334 };
+    const window = range('2026-12-23T04:00Z', '2026-12-23T06:00Z');
+    const series = await load(open(demand(values)), 'PJM', window);
+    // At 18:00 the hour that ended at 06:00 is still within them, and an hour later it isn't.
+    expect(demandOf(series)[1]).toBe('2026-12-23T05:00Z undefined');
+    const later = openEia('2026-12-23T19:00:00Z', { api: demand(values), files: BALANCE }, KEY);
+    expect(demandOf(await load(later, 'PJM', window))[1]).toBe('2026-12-23T05:00Z 93334');
   });
 });
 
