@@ -322,7 +322,7 @@ describe('the switch between an operator and EIA', () => {
       expect(partsOf(series).at(-1)).toBe(`CAISO ${SWITCH}..2026-12-23T22:00Z`);
       expect(reasonsOf(series)).toEqual([`EIA: needs_eia_key 2026-11-15T08:00Z..${SWITCH}`]);
       // The three days after the switch.
-      expect(grid.asked().filter((asked) => asked.startsWith('www.caiso.com'))).toHaveLength(3);
+      expect(grid.asked().filter((asked) => asked.startsWith('www.caiso.com '))).toHaveLength(3);
     });
 
     it('keeps to the share of rows, and says where it stopped', async () => {
