@@ -132,7 +132,7 @@ export const dataframeQueryTool = tool('usgrid_dataframe_query', {
       .string()
       .min(1)
       .describe(
-        "One SELECT. Tables are the df_ names returned in dataset. For the hourly gap between real-time and day-ahead prices, stage them with interval \"hourly\" and join the table to itself on location_id and interval_start, with market_type 'real_time' on one side and 'day_ahead' on the other.",
+        "One SELECT. Tables are the df_ names returned in dataset. For the hourly gap between real-time and day-ahead prices, stage them with interval \"hourly\" and join the table to itself on location_id and interval_start, with market_type 'real_time' on one side and 'day_ahead' on the other. interval_start is UTC without a zone, so the last six hours are WHERE interval_start > (now() - INTERVAL 6 HOUR) AT TIME ZONE 'UTC'.",
       ),
     limit: z
       .number()

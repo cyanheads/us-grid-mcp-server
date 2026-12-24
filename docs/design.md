@@ -782,21 +782,21 @@ Guidance text, with values filled in:
 
 | Case | Text |
 |:--|:--|
-| `partial`, reading stopped early | `Reading stopped at <next_start>. Call again for this item with start set to that time to get the rest.` |
+| `partial`, reading stopped early | `Reading stopped at <next_start>. For the rest, call again for this item with start set to that time and the same end.` A price-spike scan says `Send the same call again to finish the scan; finished days are kept.` |
 | `partial`, a source failed midway | `<source> did not answer for <start> to <end>. Ask for that window again in a few minutes.` |
 | `no_data`, `not_published_yet` | `<source> has not published this window yet; it is expected around <available_from>. Call again then, or ask for an earlier window.` Without a known time, the middle clause is dropped |
 | `no_data`, `before_history` | `<source> starts at <date>. Ask for a later window; usgrid_list_reference with topic "history" lists how far back each source goes.` |
 | `no_data`, `missing_upstream` | `<source> has nothing for <id> in this window. Try another window, or check the id with usgrid_find_locations.` |
-| `no_data`, a generation-only authority's demand | `<region> reports generation only. Call usgrid_get_generation.` |
+| `no_data`, a generation-only authority's demand | `<id> reports generation only. Call usgrid_get_generation with regions ["<id>"].` |
 | `forecast_not_published` | `No public wind and solar forecast covers <region>. CAISO, ERCOT, and SPP publish one.` |
 | `needs_eia_key`, demand | `EIA's keyless files run through <time>. Ask for a window ending by then, or have the operator of this server set EIA_API_KEY to add later hours.` |
 | `needs_eia_key`, generation | the same, then `Even with a key, EIA's fuel mix runs only to about the end of yesterday.` |
-| `price_not_covered`, PJM | `PJM prices need a working PJM key on this server. Demand and generation are available from usgrid_get_load and usgrid_get_generation.` |
-| `price_not_covered`, switched off | `<market> prices are switched off on this server. Demand and generation are available from usgrid_get_load and usgrid_get_generation.` |
-| `no_market` | `<region> has no locational market price. Call usgrid_get_load or usgrid_get_generation for its demand and fuel mix.` |
+| `price_not_covered`, PJM | `PJM prices need a working PJM key on this server. For demand and generation, call usgrid_get_load or usgrid_get_generation with this place in regions.` |
+| `price_not_covered`, switched off | `<market> prices are switched off on this server.`, then the same |
+| `no_market` | `<region> has no locational market price. For its demand and fuel mix, call usgrid_get_load or usgrid_get_generation with regions ["<id>"].` |
 | `ambiguous` | Why there are several, then `Call again with the id of one candidate in place of this text.` |
 | `no_data`, day-ahead at a western load point | `This point has real-time prices only. Call again with market_type "real_time".` |
-| `upstream_unavailable` | `<source> did not answer. Call again in a few minutes; other results in this response are complete.` |
+| `upstream_unavailable` | `<source> did not answer. Call again for this item in a few minutes.` |
 
 ### Thrown errors
 
@@ -1048,7 +1048,7 @@ One call stages one table with an explicit schema. It holds every row read, not 
 Joins work on `interval_start` at matching `interval`. `local_hour` is the hour's start, 0–23. A call with `market_type: "both"` puts both types in one table, so the hourly spread is a self-join on `location_id` and `interval_start`. `region_id` is the `region.id` of the result, such as `PJM:CE`. That key also keeps the two passes of a repeated hour apart, which `local_hour` doesn't: grouped by `local_date`, 2026-11-01 has 25 hours in New York.
 
 - `usgrid_dataframe_describe`: `name` optional. Returns `dataframes[]` with name, source tool, query parameters, creation and expiry, row count, `partial`, and columns with type and unit.
-- `usgrid_dataframe_query`: `sql`, `limit` (default 100, cap 10,000), `offset`. The statement, less a trailing semicolon, runs as `SELECT * FROM (<sql>⏎) LIMIT <limit + 1> OFFSET <offset>`; the line break keeps a closing `--` comment from swallowing the bracket. `rowLimit` is set to `limit`, never more, because the framework refuses a `rowLimit` over 10,000; its result says `truncated` when the extra row exists, and that sets `next_offset`. A statement refused in that form is run again without the brackets, so the gate names the real fault (`multi_statement`, `non_select_statement`) and not a syntax error the brackets caused. The description says to add `ORDER BY` when paging. System catalogs are denied.
+- `usgrid_dataframe_query`: `sql`, `limit` (default 100, cap 10,000), `offset`. The statement, less a trailing semicolon, runs as `SELECT * FROM (<sql>⏎) LIMIT <limit + 1> OFFSET <offset>`; the line break keeps a closing `--` comment from swallowing the bracket. `rowLimit` is set to `limit`, never more, because the framework refuses a `rowLimit` over 10,000; its result says `truncated` when the extra row exists, and that sets `next_offset`. A statement refused in that form is run again without the brackets, so the gate names the real fault (`multi_statement`, `non_select_statement`) and not a syntax error the brackets caused. The description says to add `ORDER BY` when paging. System catalogs are denied. `interval_start` has no zone, and DuckDB compares such a column with `now()` in the machine's own zone, which was off by eight hours on a Pacific laptop. The entry point sets `TZ` to UTC, which Node passes on to DuckDB and Bun doesn't, and the description of `sql` gives the form that is right everywhere (`AT TIME ZONE 'UTC'`).
 - `usgrid_dataframe_drop`: `name`. Returns `dropped`.
 
 ## The questions, walked through

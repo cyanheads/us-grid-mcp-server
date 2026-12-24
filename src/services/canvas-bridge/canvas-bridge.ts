@@ -297,6 +297,13 @@ function withoutFinalSemicolon(sql: string): string {
   return sql.slice(0, end);
 }
 
+/** A semicolon, or what can hold one that ends nothing: a string, a quoted name, a comment. */
+const SEMICOLON_OR_TEXT = /'(?:[^']|'')*'|"(?:[^"]|"")*"|--.*|\/\*[\s\S]*?\*\/|;/g;
+
+/** Where the last semicolon that ends a statement is. */
+const finalSemicolon = (sql: string): number | undefined =>
+  Array.from(sql.matchAll(SEMICOLON_OR_TEXT)).findLast(([token]) => token === ';')?.index;
+
 /** The refusals that can be about the brackets around a statement and not the statement. */
 const SHAPE_REASONS: ReadonlySet<unknown> = new Set([
   'invalid_sql',
@@ -311,6 +318,11 @@ const reasonOf = (error: unknown): unknown =>
 /** How the framework's hints name a describe tool, since it can't know what a server calls it. */
 const GENERIC_DESCRIBE_TOOL = "this server's dataframe-describe tool";
 
+/** What `query()` puts before a statement, to page it. */
+const WRAPPER = 'SELECT * FROM (';
+/** DuckDB quotes the line at fault, with carets below. The wrapper isn't the caller's. */
+const QUOTED_WRAPPER = /^(LINE 1: )SELECT \* FROM \((.*\n) {15}/m;
+
 /** The gate's error in this server's words. A missing table takes the hint in the tool's contract. */
 function toCallerError(error: unknown): unknown {
   if (!(error instanceof McpError)) return error;
@@ -323,7 +335,7 @@ function toCallerError(error: unknown): unknown {
   if (typeof hint !== 'string') return error;
   return new McpError(
     error.code,
-    error.message,
+    error.message.replace(QUOTED_WRAPPER, '$1$2'),
     {
       ...data,
       recovery: { hint: hint.replaceAll(GENERIC_DESCRIBE_TOOL, 'usgrid_dataframe_describe') },
@@ -443,7 +455,7 @@ export class CanvasBridge {
     // than `rowLimit` keeps, and `truncated` says whether that row exists.
     const page = async (statement: string): Promise<QueryPage> => {
       const { columns, rows, truncated } = await run(
-        `SELECT * FROM (${statement}\n) LIMIT ${limit + 1} OFFSET ${offset}`,
+        `${WRAPPER}${statement}\n) LIMIT ${limit + 1} OFFSET ${offset}`,
         limit,
       );
       return { columns, rows, hasMore: truncated === true };
@@ -454,8 +466,8 @@ export class CanvasBridge {
         // Asked about the statement alone, the gate names the real fault, in the caller's words.
         await run(sql, 1);
         // It passed, so the brackets were at fault: a comment follows the final semicolon.
-        const end = sql.lastIndexOf(';');
-        if (end === -1) throw error;
+        const end = finalSemicolon(sql);
+        if (end === undefined) throw error;
         return page(sql.slice(0, end));
       });
     } catch (error) {

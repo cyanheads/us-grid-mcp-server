@@ -284,8 +284,3 @@ export function forecastNotPublishedGuidance(region: NamedRegion): string {
 export function realTimeOnlyGuidance(): string {
   return 'This point has real-time prices only. Call again with market_type "real_time".';
 }
-
-/** `ambiguous`, beside the candidates. */
-export function ambiguousGuidance(): string {
-  return 'Call again with the id of one candidate in place of this text.';
-}

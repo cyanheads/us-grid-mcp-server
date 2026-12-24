@@ -19,6 +19,12 @@ if (normalizeEnv({ provider: process.env.CANVAS_PROVIDER_TYPE }).provider === un
   process.env.CANVAS_PROVIDER_TYPE = 'duckdb';
 }
 
+/**
+ * DuckDB compares the stored UTC times with `now()` in the host's time zone, and takes it from here
+ * when it first loads. Bun doesn't pass the change on, so there the host has to be on UTC.
+ */
+process.env.TZ = 'UTC';
+
 await createApp({
   name: 'us-grid-mcp-server',
   title: 'us-grid-mcp-server',
