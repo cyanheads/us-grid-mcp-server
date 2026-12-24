@@ -48,7 +48,7 @@ export const windowInputs = (defaultWindow: string) => ({
     `Start of the window, as an ISO 8601 date or time. A bare date is the start of the market's local day; a time without an offset is market-local. Omit start and end for ${defaultWindow}.`,
   ),
   end: blankAsUnset(z.string().optional()).describe(
-    'End of the window, as an ISO 8601 date or time. A bare date includes that whole local day; a time is exclusive. Omitted with start given, it is now, or the last published hour for day-ahead prices and forecasts.',
+    'End of the window, as an ISO 8601 date or time; needs start. A bare date includes that whole local day, so one day has the same date in both; a time is exclusive. Omitted with start given, it is now, or the last published hour for day-ahead prices and forecasts, which can be days ahead.',
   ),
 });
 
@@ -56,7 +56,7 @@ export const intervalInput = z
   .enum(['hourly', 'native'])
   .default('hourly')
   .describe(
-    "Row length. hourly rows are length-weighted means; native rows keep the source's own intervals. Summaries always use native intervals.",
+    "Row length. hourly rows are length-weighted means; native rows keep the source's own intervals, as a latest-interval result always does. Summaries always use native intervals.",
   );
 
 export const sourceInput = z
@@ -231,7 +231,7 @@ export const outcomeOutput = <const T extends readonly Outcome[]>(outcomes: T) =
   z
     .enum(outcomes)
     .describe(
-      'What happened to this item. ok read everything published so far, with hours still to come in gaps; partial has a part missing; any other value names why there is no data, and guidance says what to do next.',
+      'What happened to this item. ok: everything published so far was read, with hours still to come in gaps. partial: a part is missing. Any other value names why there is no data, and guidance says what to do next.',
     );
 
 export type SeriesOutcome = Extract<
@@ -314,7 +314,9 @@ export const outcomeFields = {
   next_start: z
     .string()
     .optional()
-    .describe('Where reading stopped. Send this item again with start set to it for the rest.'),
+    .describe(
+      'Where reading stopped. For the rest, send this item again with start set to it and the same end.',
+    ),
 };
 
 /** Success-path context of every data tool. */
@@ -402,14 +404,14 @@ export const sourceOutput = z
       .int()
       .optional()
       .describe(
-        'How many files or requests this entry stands for, when more than one. report and url are those of the newest; the others differ only in their dates.',
+        'How many files or requests this entry stands for, when more than one. report and url are those of the newest.',
       ),
     published_at: z.string().optional().describe('When the source published it, in UTC.'),
     retrieved_at: z.string().describe('When this server read it, in UTC.'),
     basis: z
       .enum(['market_result', 'telemetry', 'forecast', 'eia_adjusted', 'eia_as_reported'])
       .describe(
-        "Kind of number. market_result is the market's own price; telemetry is the operator's live measurement; forecast is a prediction; eia_adjusted has EIA's corrections; eia_as_reported does not. Numbers on different bases don't match exactly.",
+        "Kind of number. market_result is the market's own price; telemetry is the operator's measurement; eia_adjusted has EIA's corrections and eia_as_reported does not. Numbers on different bases don't match exactly.",
       ),
     revision: z
       .enum(['preliminary', 'final', 'not_stated'])

@@ -110,7 +110,7 @@ const summaryOutput = z
     negative_minutes: z.number().describe('Minutes with a price below zero.'),
   })
   .describe(
-    "Summary of every row read, at the source's own interval, whatever interval or page the rows have.",
+    "Summary of every row read, at the source's own interval, whatever interval or page the rows have. Absent when the window is one interval, since its row says it all.",
   );
 
 const { available_through: _, ...priceOutcomeFields } = outcomeFields;
@@ -254,7 +254,9 @@ function toResult({ operator, place, read, requested, type }: Answer): Result {
   const item = { requested, market_type: type, unit: 'USD/MWh', location } as const;
   if (!read) return { ...item, outcome: 'no_data', guidance: realTimeOnlyGuidance() };
   const { outcome, page, rows, series, window } = read;
-  const summary = window && summarizePrices(series, window);
+  const whole = window && summarizePrices(series, window);
+  const isOneRow = whole?.intervals === 1 && whole.minutesCovered === whole.minutesExpected;
+  const summary = isOneRow ? undefined : whole;
   return {
     ...item,
     outcome,

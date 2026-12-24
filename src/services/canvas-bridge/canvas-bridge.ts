@@ -28,11 +28,11 @@ import type {
   LocationRecord,
   MarketType,
   PriceRow,
-  RegionRef,
   Segment,
   Series,
 } from '@/services/grid/types.js';
-import { pointText } from '@/services/places/bundled-places.js';
+import { pointText, regionText } from '@/services/places/bundled-places.js';
+import type { RegionMatch } from '@/services/places/types.js';
 
 const HOUR_MS = 3_600_000;
 const TABLE_LIFE_MS = 24 * HOUR_MS;
@@ -71,7 +71,7 @@ export const TABLE_COLUMNS: Readonly<Record<TableKind, readonly TableColumn[]>> 
     ...SOURCE_COLUMNS,
   ],
   load: [
-    ...['region', 'sub_region'].map(text),
+    ...['region_id', 'region_name'].map(text),
     ...TIME_COLUMNS,
     ...[
       'demand_mw',
@@ -84,7 +84,7 @@ export const TABLE_COLUMNS: Readonly<Record<TableKind, readonly TableColumn[]>> 
     ...SOURCE_COLUMNS,
   ],
   generation: [
-    text('region'),
+    ...['region_id', 'region_name'].map(text),
     ...TIME_COLUMNS,
     ...FUELS.map((fuel) => mw(fuelColumn(fuel))),
     ...['imports_mw', 'total_mw'].map(mw),
@@ -108,9 +108,8 @@ export interface PriceItem {
   timeZone: string;
 }
 
-/** `RegionMatch` fits `region`. */
 export interface RegionItem<Row extends Interval> {
-  region: RegionRef & { timeZone: string };
+  region: Pick<RegionMatch, 'key' | 'name' | 'subRegionName' | 'timeZone'>;
   series: Series<Row>;
 }
 
@@ -169,6 +168,12 @@ function toStaged<Row extends Interval>(
   };
 }
 
+/** The `region.id` a result shows, so that its text finds the region's rows. */
+const regionNames = ({ name, subRegionName, ...region }: RegionItem<Interval>['region']) => ({
+  region_id: regionText(region),
+  region_name: subRegionName ?? name,
+});
+
 /** A segment is one operator or EIA, so its reports share one source. */
 function sourceColumns({ basis, revision, sources }: Segment<Interval>): TableRow {
   return { source: sources[0]?.source, basis, revision };
@@ -204,24 +209,19 @@ function toSeries(request: StageRequest): StagedSeries[] {
       );
     case 'load':
       return request.items.map(({ region, series }) =>
-        toStaged(
-          { region: region.authority, sub_region: region.subRegion },
-          series,
-          region.timeZone,
-          (row) => ({
-            demand_mw: row.demandMw,
-            day_ahead_forecast_mw: row.dayAheadForecastMw,
-            latest_forecast_mw: row.latestForecastMw,
-            error_mw: forecastError(row)?.errorMw,
-            net_interchange_mw: row.netInterchangeMw,
-            // Only EIA replaces values, and it marks each one, so an unmarked row was not replaced.
-            estimated: row.estimated ?? false,
-          }),
-        ),
+        toStaged(regionNames(region), series, region.timeZone, (row) => ({
+          demand_mw: row.demandMw,
+          day_ahead_forecast_mw: row.dayAheadForecastMw,
+          latest_forecast_mw: row.latestForecastMw,
+          error_mw: forecastError(row)?.errorMw,
+          net_interchange_mw: row.netInterchangeMw,
+          // Only EIA replaces values, and it marks each one, so an unmarked row was not replaced.
+          estimated: row.estimated ?? false,
+        })),
       );
     case 'generation':
       return request.items.map(({ region, series }) =>
-        toStaged({ region: region.authority }, series, region.timeZone, (row) => ({
+        toStaged(regionNames(region), series, region.timeZone, (row) => ({
           ...Object.fromEntries(FUELS.map((fuel) => [fuelColumn(fuel), row.mw[fuel]])),
           imports_mw: row.importsMw,
           total_mw: totalMw(row),

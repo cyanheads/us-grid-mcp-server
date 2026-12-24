@@ -164,7 +164,7 @@ function partText(
     case 'row_ceiling':
       return isScan && reason === 'time_budget'
         ? 'Send the same call again to finish the scan; finished days are kept.'
-        : `Reading stopped at ${nextStart(gaps)}. Call again for this item with start set to that time to get the rest.`;
+        : `Reading stopped at ${nextStart(gaps)}. For the rest, call again for this item with start set to that time and the same end.`;
     case 'upstream_unavailable':
       return `${source} did not answer for ${spans}. Ask for ${those} again in a few minutes.`;
     case 'publication_lag':
@@ -231,7 +231,7 @@ export function seriesGuidance(question: SeriesQuestion): string | undefined {
       return PJM_KEY_TEXT;
     case 'no_data': {
       if (asked === 'demand' && GENERATION_ONLY_AUTHORITIES.has(id)) {
-        return `${id} reports generation only. Call usgrid_get_generation.`;
+        return `${id} reports generation only. Call usgrid_get_generation with regions ["${id}"].`;
       }
       const reason = NO_DATA_ORDER.find((candidate) => byReason.has(candidate));
       const found = (reason && byReason.get(reason)) ?? [];
@@ -242,7 +242,7 @@ export function seriesGuidance(question: SeriesQuestion): string | undefined {
 
 /** `upstream_unavailable`: the source failed and nothing was read. */
 export function upstreamUnavailableGuidance(source: SourceId): string {
-  return `${source} did not answer. Call again in a few minutes; other results in this response are complete.`;
+  return `${source} did not answer. Call again for this item in a few minutes.`;
 }
 
 /** `needs_eia_key`: the window is past the end of EIA's files. A key adds little to the fuel mix. */
@@ -261,7 +261,7 @@ export function needsEiaKeyGuidance(
 }
 
 const OTHER_DATA =
-  'Demand and generation are available from usgrid_get_load and usgrid_get_generation.';
+  'For demand and generation, call usgrid_get_load or usgrid_get_generation with this place in regions.';
 
 const PJM_KEY_TEXT = `PJM prices need a working PJM key on this server. ${OTHER_DATA}`;
 
@@ -283,7 +283,7 @@ const regionLabel = ({ key, name, subRegionName }: NamedRegion): string =>
 
 /** `no_market`: the area has no locational price. */
 export function noMarketGuidance(region: NamedRegion): string {
-  return `${regionLabel(region)} has no locational market price. Call usgrid_get_load or usgrid_get_generation for its demand and fuel mix.`;
+  return `${regionLabel(region)} has no locational market price. For its demand and fuel mix, call usgrid_get_load or usgrid_get_generation with regions ["${region.key}"].`;
 }
 
 /** `forecast_not_published`: no keyless wind and solar forecast for the region. */
@@ -298,5 +298,5 @@ export function realTimeOnlyGuidance(): string {
 
 /** `ambiguous`, beside the candidates. */
 export function ambiguousGuidance(): string {
-  return 'Call again with one of the candidate ids.';
+  return 'Call again with the id of one candidate in place of this text.';
 }

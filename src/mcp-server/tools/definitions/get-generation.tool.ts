@@ -147,7 +147,7 @@ const summaryOutput = z
               .number()
               .optional()
               .describe(
-                'Its part of the sum of positive averages, from 0 to 1. Absent for a fuel whose average is negative.',
+                'Its part of the sum of positive averages, from 0 to 1. Imports are not counted. Absent for a fuel whose average is negative.',
               ),
           })
           .describe('One fuel.'),
@@ -395,7 +395,9 @@ export const getGenerationTool = tool('usgrid_get_generation', {
     source: sourceInput,
     limit: rowLimitInput,
     offset: rowOffsetInput,
-    stage: stageInput,
+    stage: stageInput.describe(
+      'Also store every row of generation read, at the chosen interval, as one table for SQL. Forecast rows are not stored.',
+    ),
   }),
 
   output: z.object({

@@ -113,7 +113,7 @@ const summaryOutput = z
         mw: z.number().describe('Highest forecast demand, in MW.'),
         interval_start: z.string().describe('Start of that interval, in UTC.'),
         interval_start_local: z.string().describe('The same on the local clock.'),
-        basis: z
+        forecast_kind: z
           .enum(['day_ahead', 'latest'])
           .describe('Which forecast it is. The latest is used where there is one.'),
       })
@@ -123,7 +123,7 @@ const summaryOutput = z
     mean_error_mw: mw('Mean of demand minus forecast, in MW. Its sign shows a lean.'),
     mean_absolute_error_mw: mw('Mean size of the forecast error, in MW, whatever its sign.'),
     error_rows: z.number().int().describe('Native intervals with both demand and a forecast.'),
-    error_basis: z
+    error_forecast_kind: z
       .enum(['day_ahead', 'latest', 'mixed'])
       .optional()
       .describe('Forecast the errors are against. mixed means some intervals had only the latest.'),
@@ -218,7 +218,7 @@ function toSummary(summary: LoadSummary, timeZone: string): z.infer<typeof summa
       forecast_peak: {
         mw: roundMw(forecastPeak.mw),
         ...at(forecastPeak.startMs),
-        basis: forecastPeak.basis,
+        forecast_kind: forecastPeak.basis,
       },
     }),
     ...(meanDemandMw !== undefined && { mean_demand_mw: roundMw(meanDemandMw) }),
@@ -227,7 +227,7 @@ function toSummary(summary: LoadSummary, timeZone: string): z.infer<typeof summa
       mean_absolute_error_mw: roundMw(meanAbsoluteErrorMw),
     }),
     error_rows: summary.errorRows,
-    ...(errorBasis && { error_basis: errorBasis }),
+    ...(errorBasis && { error_forecast_kind: errorBasis }),
     estimated_rows: summary.estimatedRows,
     minutes_covered: roundMinutes(summary.minutesCovered),
     minutes_expected: roundMinutes(summary.minutesExpected),
@@ -266,6 +266,14 @@ const usesEiaForecast = ({ match, series }: LoadRead): boolean =>
       rows.some(({ dayAheadForecastMw }) => dayAheadForecastMw !== undefined),
   );
 
+const countsCharging = ({ match, series }: LoadRead): boolean =>
+  match.region.authority === 'CISO' &&
+  series.segments.some(
+    ({ rows, sources }) =>
+      sources.some(({ source }) => source === 'EIA') &&
+      rows.some(({ demandMw }) => demandMw !== undefined),
+  );
+
 /** What to know about the numbers before using them. */
 function dataNotices(reads: readonly LoadRead[]): string[] {
   const lacksInterchange = reads.some(
@@ -294,6 +302,11 @@ function dataNotices(reads: readonly LoadRead[]): string[] {
     ...(reads.some(usesEiaForecast)
       ? [
           `EIA's day-ahead forecast for SPP's regions runs several percent above demand most of the time, so an error against it says little. SPP's own forecast is used with source "auto", for up to ${SPP_LOAD_DAYS} days at a time, back to January 1 of last year.`,
+        ]
+      : []),
+    ...(reads.some(countsCharging)
+      ? [
+          'EIA\'s demand for CISO and its sub-regions counts batteries as they charge, which added up to about 10,000 MW around midday in late 2026. The day-ahead forecast leaves charging out, so midday errors run high. CAISO\'s own demand for CISO leaves it out too, and source "auto" reads that.',
         ]
       : []),
     ...poorForecasts.values(),

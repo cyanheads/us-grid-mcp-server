@@ -122,7 +122,7 @@ const demandOutput = z
     demand_mw: mw('Demand in the newest interval measured, in MW.'),
     forecast_mw: mw('Demand forecast for that interval, in MW.'),
     forecast_kind: forecastKindOutput,
-    difference_mw: mw('Demand minus forecast, in MW. Positive means demand is above it.'),
+    error_mw: mw('Demand minus forecast, in MW. Positive means demand is above it.'),
     as_of: z.string().optional().describe('Start of that interval, in UTC.'),
     source: publisherOutput,
   })
@@ -328,7 +328,11 @@ function toHead(question: SeriesQuestion): BlockHead {
   if (outcome === 'needs_eia_key') {
     const withWindow =
       question.asked === 'generation' ? 'usgrid_get_generation' : 'usgrid_get_load';
-    return { outcome, ...details, guidance: `${guidance} Send the window to ${withWindow}.` };
+    return {
+      outcome,
+      ...details,
+      guidance: `${guidance} To send a window, call ${withWindow} with regions ["${question.id}"], start, and end.`,
+    };
   }
   return {
     outcome: outcome === 'price_not_covered' ? outcome : 'not_published',
@@ -355,7 +359,7 @@ function toDemand(region: RegionMatch, series: Series<LoadRow>): Result['demand'
       error && {
         forecast_mw: roundMw(row.demandMw - error.errorMw),
         forecast_kind: error.basis,
-        difference_mw: roundMw(error.errorMw),
+        error_mw: roundMw(error.errorMw),
       }),
     ...(row && { as_of: utcIso(row.startMs) }),
     ...(source && { source }),

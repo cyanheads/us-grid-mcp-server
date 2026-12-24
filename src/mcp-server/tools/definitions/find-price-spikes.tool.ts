@@ -188,7 +188,7 @@ const eventOutput = z
             requested: z
               .literal(true)
               .optional()
-              .describe('Present for a location that where named.'),
+              .describe('True when an entry in where named this location.'),
           })
           .describe('One location.'),
       )
@@ -737,7 +737,7 @@ function eventPages(answers: readonly Answer[], { limit, offset }: Paging): Page
 
 export const findPriceSpikesTool = tool('usgrid_find_price_spikes', {
   description:
-    'Find when and where wholesale prices were most extreme, without naming an hour or a location. Scans the main hubs and load zones of each market over a window and returns events with their peak price, every scanned location\'s price at that moment, and demand and generation for that hour and the hour before. Set direction to "low" for negative prices.',
+    'Find when and where wholesale prices were most extreme, without naming an hour or a location. Scans the main hubs and load zones of each market over a window and returns events with their peak price, every scanned location\'s price at that moment, and demand and generation for that hour and the hour before. Without a threshold the events are the most extreme 1% of the window\'s own intervals, so a calm window has them too. Set direction to "low" for the lowest prices; for time spent below zero at one location, usgrid_get_prices has it in its summary.',
   annotations: { readOnlyHint: true, openWorldHint: true },
   enrichment: {
     notice: z.string().optional().describe('What to know before using these events.'),
@@ -763,7 +763,7 @@ export const findPriceSpikesTool = tool('usgrid_find_price_spikes', {
       .enum(MARKET_TYPES)
       .default('real_time')
       .describe(
-        'real_time prices are set every 5 to 60 minutes as the grid runs; day_ahead prices are set for each hour on the day before.',
+        'real_time prices are set every 5 to 60 minutes as the grid runs; day_ahead prices are set for each hour on the day before. SPP posts real_time days about five days late and one call reads about three of them, so use day_ahead for a longer SPP window.',
       ),
     direction: z
       .enum(['high', 'low'])
@@ -784,7 +784,9 @@ export const findPriceSpikesTool = tool('usgrid_find_price_spikes', {
       .int()
       .min(1)
       .default(5)
-      .describe('Events to return for each market. A value over 50 is served as 50.'),
+      .describe(
+        'Events to return for each market, most extreme first and not by date. A value over 50 is served as 50.',
+      ),
     offset: z
       .number()
       .int()
@@ -804,7 +806,7 @@ export const findPriceSpikesTool = tool('usgrid_find_price_spikes', {
       .int()
       .optional()
       .describe(
-        'Send as offset for the next page, with start and end as in scanned so that the events stay the same. Absent on the last page.',
+        'Send as offset for the next page, with the rest of the call unchanged. When start or end was left out, send the dates in scanned, so that the events stay the same. Absent on the last page.',
       ),
   }),
 

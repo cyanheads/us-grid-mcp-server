@@ -122,7 +122,7 @@ export const dataframeQueryTool = tool('usgrid_dataframe_query', {
       when: 'The query ran past the time one call has.',
       retryable: false,
       recovery:
-        'Filter earlier, or join on both the place and interval_start, so fewer rows are combined.',
+        'Filter earlier, or join on interval_start plus location_id or region_id, so fewer rows are combined.',
       thrownBy: 'service',
     },
   ],
@@ -132,7 +132,7 @@ export const dataframeQueryTool = tool('usgrid_dataframe_query', {
       .string()
       .min(1)
       .describe(
-        "One SELECT. Tables are the df_ names returned in dataset. For the hourly gap between real-time and day-ahead prices, join a prices table to itself on location_id and interval_start, with market_type 'real_time' on one side and 'day_ahead' on the other.",
+        "One SELECT. Tables are the df_ names returned in dataset. For the hourly gap between real-time and day-ahead prices, stage them with interval \"hourly\" and join the table to itself on location_id and interval_start, with market_type 'real_time' on one side and 'day_ahead' on the other.",
       ),
     limit: z
       .number()
@@ -153,7 +153,7 @@ export const dataframeQueryTool = tool('usgrid_dataframe_query', {
     rows: z
       .array(z.record(z.string(), z.unknown()))
       .describe(
-        'Rows, keyed by column. Times are UTC. COUNT and sums of whole numbers come as text; wrap them in CAST(... AS DOUBLE) for numbers.',
+        'Rows, keyed by column. TIMESTAMP columns are in UTC; columns with local in their name are on the local clock. COUNT and sums of whole numbers come as text; wrap them in CAST(... AS DOUBLE) for numbers.',
       ),
     next_offset: z
       .number()
