@@ -171,10 +171,13 @@ export interface ForecastError {
   errorMw: number;
 }
 
-/** Against the day-ahead forecast, or the latest one where there is no day-ahead forecast. */
+/**
+ * Against the day-ahead forecast, or the latest one where there is no day-ahead forecast. Demand that
+ * EIA filled in has none: it was never measured, and is often the forecast itself.
+ */
 export function forecastError(row: LoadRow): ForecastError | undefined {
-  const { dayAheadForecastMw, demandMw, latestForecastMw } = row;
-  if (demandMw === undefined) return;
+  const { dayAheadForecastMw, demandMw, estimated, latestForecastMw } = row;
+  if (demandMw === undefined || estimated) return;
   if (dayAheadForecastMw !== undefined) {
     return { basis: 'day_ahead', errorMw: demandMw - dayAheadForecastMw };
   }
@@ -260,6 +263,8 @@ export function summarizePrices(series: Series<PriceRow>, window: Span): PriceSu
 export interface LoadPeak {
   dayAheadForecastMw?: number;
   errorMw?: number;
+  /** EIA filled in this interval's demand. */
+  estimated?: true;
   mw: number;
   netInterchangeMw?: number;
   startMs: number;
@@ -285,7 +290,8 @@ export interface LoadSummary extends Coverage {
   peak?: LoadPeak;
 }
 
-function newestForecast({
+/** The latest forecast of a row, else the one made the day before. */
+export function newestForecast({
   dayAheadForecastMw,
   latestForecastMw,
   startMs,
@@ -306,6 +312,7 @@ function toPeak(row: LoadRow, mw: number): LoadPeak {
     ...(dayAheadForecastMw !== undefined && { dayAheadForecastMw }),
     ...(error && { errorMw: error.errorMw }),
     ...(netInterchangeMw !== undefined && { netInterchangeMw }),
+    ...(row.estimated && { estimated: true }),
   };
 }
 

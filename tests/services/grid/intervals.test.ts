@@ -210,6 +210,12 @@ describe('forecastError', () => {
     expect(forecastError(load('2026-12-23T10:00Z', 60, { demandMw: 1 }))).toBeUndefined();
     expect(forecastError(load('2026-12-23T10:00Z', 60, { dayAheadForecastMw: 1 }))).toBeUndefined();
   });
+
+  it('is absent where EIA filled in the demand, often with the forecast itself', () => {
+    // MISO at 01:00 Eastern on 2026-01-24, in EIA's file.
+    const filled = { demandMw: 85_008, dayAheadForecastMw: 85_008, estimated: true };
+    expect(forecastError(load('2026-01-24T06:00Z', 60, filled))).toBeUndefined();
+  });
 });
 
 describe('summarizePrices', () => {
@@ -328,6 +334,21 @@ describe('summarizeLoad', () => {
       // (10 × 60 + 30 × 20) / 80
       meanAbsoluteErrorMw: 15,
       meanDemandMw: 90,
+    });
+  });
+
+  it('leaves filled demand out of the errors, and marks a peak that is one', () => {
+    const rows = [
+      load('2026-12-23T10:00Z', 60, { demandMw: 90, dayAheadForecastMw: 100 }),
+      load('2026-12-23T11:00Z', 60, { demandMw: 120, dayAheadForecastMw: 120, estimated: true }),
+    ];
+    const summary = summarizeLoad(series(rows), window, nowMs);
+    expect(summary).toMatchObject({ errorRows: 1, estimatedRows: 1, meanAbsoluteErrorMw: 10 });
+    expect(summary?.peak).toEqual({
+      startMs: utc('2026-12-23T11:00Z'),
+      mw: 120,
+      dayAheadForecastMw: 120,
+      estimated: true,
     });
   });
 

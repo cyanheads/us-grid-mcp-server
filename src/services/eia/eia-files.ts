@@ -18,7 +18,7 @@ import {
 } from '@/services/net/fetch.js';
 import type { Pacers } from '@/services/net/pacers.js';
 import { type CacheBudget, UnitCache } from '@/services/net/unit-cache.js';
-import { type EiaFileKind, type FileColumns, readFileHeader } from './columns.js';
+import { type EiaFileKind, type FileColumns, forecastMw, readFileHeader } from './columns.js';
 
 export const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
@@ -168,7 +168,7 @@ class RegionBuilder {
         }
       }
     }
-    this.#add('forecast', hour, numberAt(cells, columns.forecast));
+    this.#add('forecast', hour, forecastMw(numberAt(cells, columns.forecast)));
     this.#add('interchange', hour, numberAt(cells, columns.interchange));
     for (const { adjusted, fuel, reported } of columns.fuels) {
       const mw = numberAt(cells, adjusted);

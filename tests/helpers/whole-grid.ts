@@ -227,6 +227,36 @@ export function balanceFile(
   return `${header}\n${lines}\n`;
 }
 
+/**
+ * The same file where an authority sent no demand for the hours that start at these times. EIA then
+ * often puts the forecast in its place, as it did for MISO on the morning of 2026-01-24.
+ */
+export function withFilledDemand(
+  file: string,
+  authority: string,
+  starts: readonly string[],
+): string {
+  const [header = '', ...lines] = file.split(/\r?\n/);
+  const names = header.split(',').map((cell) => cell.replaceAll('"', ''));
+  const at = (name: string) => names.indexOf(name);
+  const ends = new Set(
+    starts.map((start) => {
+      const end = new Date(utc(start) + HOUR_MS);
+      const [year, month, day] = end.toISOString().slice(0, 10).split('-');
+      return usTime(`${month}/${day}/${year}`, end.getUTCHours());
+    }),
+  );
+  const filled = lines.map((line) => {
+    const cells = line.split(',');
+    if (cells[0] !== authority || !ends.has(cells[at('UTC Time at End of Hour')] ?? ''))
+      return line;
+    cells[at('Demand (MW)')] = '';
+    cells[at('Demand (MW) (Adjusted)')] = cells[at('Demand Forecast (MW)')] ?? '';
+    return cells.join(',');
+  });
+  return [header, ...filled].join('\n');
+}
+
 const SUBREGION_HEADER =
   '"Balancing Authority","Data Date","Hour Number","Sub-Region","Demand (MW)","Local Time at End of Hour","UTC Time at End of Hour"';
 

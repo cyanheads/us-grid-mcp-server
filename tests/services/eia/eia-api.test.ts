@@ -350,6 +350,19 @@ describe('pages', () => {
     expect(rowsOf(series)).toHaveLength(4_343 - 1_666);
   });
 
+  it('that were answered stay when the key is refused on another', async () => {
+    const answer = apiWith(halfYear);
+    const eia = open(
+      (url, request) =>
+        url.searchParams.get('start') === '2019-03-11T16' ? status(403)() : answer(url, request),
+      files,
+    );
+    const series = await load(eia, 'PJM', window);
+    // The file is what failed, and may be back, so that stays the reason.
+    expect(gapsOf(series)).toEqual(['upstream_unavailable 2019-03-11T15:00Z..2019-05-20T01:00Z']);
+    expect(rowsOf(series)).toHaveLength(4_343 - 1_666);
+  });
+
   it('cut short by the API are not taken for the whole', async () => {
     // As if EIA counted more rows an hour than its documentation has.
     const crowded = hourly('2026-12-22T00:00Z', '2026-12-23T18:00Z', () =>

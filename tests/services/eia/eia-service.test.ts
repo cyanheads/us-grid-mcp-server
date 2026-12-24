@@ -81,3 +81,28 @@ describe('a region that lags behind the files', () => {
     ]);
   });
 });
+
+describe('hours still to come', () => {
+  it('need no key, which would not have them either', async () => {
+    // Authorities file tomorrow's forecast today, so a key can add hours up to tomorrow's midnight.
+    expect(gapsOf(await load('PJM', '2026-12-22T07:00Z', '2026-12-31T05:00Z'))).toEqual([
+      'needs_eia_key 2026-12-22T07:00Z..2026-12-25T05:00Z',
+      'not_published_yet 2026-12-25T05:00Z..2026-12-31T05:00Z',
+    ]);
+    expect(gapsOf(await load('PJM', '2027-01-05T05:00Z', '2027-01-06T05:00Z'))).toEqual([
+      'not_published_yet 2027-01-05T05:00Z..2027-01-06T05:00Z',
+    ]);
+  });
+
+  it('of the fuel mix begin with the next hour, since it has no forecast', async () => {
+    const eia = openEia(NOW, { files });
+    const window = range('2026-12-23T05:00Z', '2026-12-24T05:00Z');
+    const found = await eia.call((service, call) =>
+      service.generation([regionRef('PJM')], window, call),
+    );
+    expect(gapsOf(found.get('PJM') ?? { gaps: [], segments: [] })).toEqual([
+      'needs_eia_key 2026-12-23T05:00Z..2026-12-23T19:00Z',
+      'not_published_yet 2026-12-23T19:00Z..2026-12-24T05:00Z',
+    ]);
+  });
+});

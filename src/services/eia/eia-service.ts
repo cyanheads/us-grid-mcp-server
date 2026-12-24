@@ -40,6 +40,7 @@ import {
 } from './eia-files.js';
 
 const MB = 1_000_000;
+const DAY_MS = 24 * HOUR_MS;
 
 export interface EiaBudgets {
   /** The newest half-year file, every authority and sub-region. */
@@ -82,6 +83,8 @@ interface DataKind<Row extends Interval> {
   /** False for a row with nothing to show. */
   hasValues(row: Row): boolean;
   isMeasured(row: Row): boolean;
+  /** Where a key stops adding anything, for a region this far ahead of UTC. */
+  keyEndMs(nowMs: number, utcOffsetMs: number): number;
   /** The end of a region's last hour with measured values. */
   measuredEndMs(region: RegionHours): number | undefined;
   readApi(
@@ -89,7 +92,7 @@ interface DataKind<Row extends Interval> {
     regions: readonly RegionRef[],
     span: Span,
     call: CallScope,
-  ): Promise<ApiRows<Row> | undefined>;
+  ): Promise<ApiRows<Row>>;
   rowAt(region: RegionHours, hour: number, startMs: number): Row;
 }
 
@@ -101,6 +104,9 @@ const LOAD: DataKind<LoadRow> = {
   hasValues: ({ dayAheadForecastMw, demandMw }) =>
     demandMw !== undefined || dayAheadForecastMw !== undefined,
   isMeasured: ({ demandMw }) => demandMw !== undefined,
+  // Authorities file tomorrow's forecast today.
+  keyEndMs: (nowMs, utcOffsetMs) =>
+    (Math.floor((nowMs + utcOffsetMs) / DAY_MS) + 2) * DAY_MS - utcOffsetMs,
   measuredEndMs: ({ demandEndMs }) => demandEndMs,
   readApi: (api, regions, span, call) => api.load(regions, span, call),
   rowAt: (region, hour, startMs) => {
@@ -126,6 +132,7 @@ const GENERATION: DataKind<GenerationRow> = {
   apiEndMs: (nowMs) => floorHour(nowMs) + HOUR_MS,
   hasValues: ({ mw }) => Object.keys(mw).length > 0,
   isMeasured: () => true,
+  keyEndMs: (nowMs) => floorHour(nowMs) + HOUR_MS,
   measuredEndMs: ({ generationEndMs }) => generationEndMs,
   readApi: (api, regions, span, call) => api.generation(regions, span, call),
   rowAt: (region, hour, startMs) => {
@@ -308,6 +315,8 @@ interface Tail {
   dayEndMs: number;
   /** The end of the region's last measured hour. */
   startMs: number;
+  /** Local time minus UTC. */
+  utcOffsetMs: number;
 }
 
 function regionInFiles<Row extends Interval>(
@@ -348,6 +357,7 @@ function regionInFiles<Row extends Interval>(
   }
   const tail = last && {
     startMs: last.measuredEndMs,
+    utcOffsetMs: last.utcOffsetMs,
     // The offset is the one at the region's last row, so a clock change since then moves this by an
     // hour. It only decides which of two reasons that hour is given.
     dayEndMs: Math.max(last.measuredEndMs, demandDaysEndWall - last.utcOffsetMs),
@@ -389,7 +399,7 @@ export function createEiaService({ apiKey, budgets, pacers }: EiaDeps): EiaServi
     const endMs = floorHour(nowMs) + HOUR_MS;
     const reach = { startMs: endMs - LATEST_REACH_MS, endMs };
     const read = await data.readApi(withKey, regions, reach, call);
-    if (!read) return;
+    if (read.isRefused) return;
     const failed = read.failures.at(-1)?.failed;
     return new Map(
       regions.map(({ key }): [string, Series<Row>] => {
@@ -461,12 +471,11 @@ export function createEiaService({ apiKey, budgets, pacers }: EiaDeps): EiaServi
           hours,
           call,
         );
-        if (!given) {
+        fromApi.push(given);
+        if (given.isRefused) {
           isKeyWorking = false;
-          fromApi.length = 0;
           break;
         }
-        fromApi.push(given);
       }
     }
 
@@ -496,7 +505,8 @@ export function createEiaService({ apiKey, budgets, pacers }: EiaDeps): EiaServi
         if (tail && !isKeyWorking) {
           reasons.push({
             startMs: tail.dayEndMs,
-            endMs,
+            // Nobody has the hours after that yet.
+            endMs: Math.min(endMs, data.keyEndMs(nowMs, tail.utcOffsetMs)),
             reason: 'needs_eia_key',
             availableThroughMs: tail.startMs,
           });

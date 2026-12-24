@@ -19,6 +19,7 @@ import type {
 import { type FailedRead, fetchFrom, unexpectedReply } from '@/services/net/fetch.js';
 import type { Upstream } from '@/services/net/pacers.js';
 import { readUnits } from '@/services/net/unit-cache.js';
+import { forecastMw } from './columns.js';
 import { eiaHeaders, HOUR_MS } from './eia-files.js';
 
 const API_URL = 'https://api.eia.gov/v2/electricity/rto/';
@@ -31,6 +32,8 @@ const PAGE_COST_MS = 1_000;
 export interface ApiRows<Row> {
   /** Parts that weren't read, in time order. One that ran out of time is the last. */
   failures: readonly (Span & { failed: FailedRead })[];
+  /** EIA refused the key, for the whole span or for some of its pages. */
+  isRefused: boolean;
   /** Hourly rows in time order, keyed by `RegionRef.key`. A region without any has no entry. */
   rows: ReadonlyMap<string, readonly Row[]>;
   source: SourceRef;
@@ -38,18 +41,13 @@ export interface ApiRows<Row> {
 
 /** Every region of a call has to be of one kind: whole authorities, or sub-regions. */
 export interface EiaApi {
-  /** `undefined` when EIA refuses the key. */
   generation(
     regions: readonly RegionRef[],
     span: Span,
     call: CallScope,
-  ): Promise<ApiRows<GenerationRow> | undefined>;
+  ): Promise<ApiRows<GenerationRow>>;
   /** `undefined` when EIA refuses the key. */
-  load(
-    regions: readonly RegionRef[],
-    span: Span,
-    call: CallScope,
-  ): Promise<ApiRows<LoadRow> | undefined>;
+  load(regions: readonly RegionRef[], span: Span, call: CallScope): Promise<ApiRows<LoadRow>>;
 }
 
 const cellSchema = z.object({
@@ -206,7 +204,7 @@ export function createEiaApi(apiKey: string, upstream: Upstream): EiaApi {
     span: Span,
     call: CallScope,
     toRows: (cells: readonly Cell[], report: string) => Map<string, Row[]>,
-  ): Promise<ApiRows<Row> | undefined> => {
+  ): Promise<ApiRows<Row>> => {
     const pageMs = Math.max(1, Math.floor(PAGE_ROWS / route.rowsPerHour(regions))) * HOUR_MS;
     const pages: Span[] = [];
     for (let startMs = span.startMs; startMs < span.endMs; startMs += pageMs) {
@@ -217,14 +215,16 @@ export function createEiaApi(apiKey: string, upstream: Upstream): EiaApi {
     );
     const failures: (Span & { failed: FailedRead })[] = [];
     const cells: Cell[] = [];
+    let isRefused = false;
     for (const [index, result] of results.entries()) {
       if (!result.ok) failures.push({ ...(pages[index] ?? span), failed: result.failed });
-      else if (!result.value) return;
-      else cells.push(...result.value);
+      else if (result.value) cells.push(...result.value);
+      else isRefused = true;
     }
     const report = `EIA API ${route.path}`;
     return {
       failures,
+      isRefused,
       rows: toRows(cells, report),
       source: {
         source: 'EIA',
@@ -257,8 +257,10 @@ export function createEiaApi(apiKey: string, upstream: Upstream): EiaApi {
           if (mw === undefined) continue;
           const row = hours.at(cell.respondent, cell.period);
           if (cell.type === 'D') row.demandMw = mw;
-          else if (cell.type === 'DF') row.dayAheadForecastMw = mw;
-          else if (cell.type === 'TI') row.netInterchangeMw = mw;
+          else if (cell.type === 'DF') {
+            const forecast = forecastMw(mw);
+            if (forecast !== undefined) row.dayAheadForecastMw = forecast;
+          } else if (cell.type === 'TI') row.netInterchangeMw = mw;
         }
         return hours.rows();
       });

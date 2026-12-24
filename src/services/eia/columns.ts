@@ -99,3 +99,7 @@ export function readFileHeader(
     ...fuelColumns(header),
   };
 }
+
+/** EIA has a 0 where an authority of any size sent no forecast. Below zero is what one did send. */
+export const forecastMw = (mw: number | undefined): number | undefined =>
+  mw === 0 ? undefined : mw;
