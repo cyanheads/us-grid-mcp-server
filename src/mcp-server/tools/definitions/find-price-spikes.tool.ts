@@ -27,6 +27,7 @@ import {
 } from '@/mcp-server/tools/shared/prices.js';
 import { renderFields } from '@/mcp-server/tools/shared/render.js';
 import {
+  checkWindow,
   clampLimit,
   fuelMwOutput,
   gapOutput,
@@ -497,7 +498,7 @@ async function readContext(
   const generation = mixes.get(region.key) ?? { gaps: [], segments: [] };
   const guide = (asked: 'demand' | 'generation', series: Series<Interval>) =>
     // Every gap from the planner names its source, so this one is never quoted.
-    seriesGuidance({ asked, id: region.key, series, source: 'EIA' });
+    seriesGuidance({ asked, gapsIn: 'none', id: region.key, series, source: 'EIA' });
   const [forLoad, forGeneration] = [guide('demand', load), guide('generation', generation)];
   // Past the end of EIA's files, what to do about generation repeats all there is to do about demand.
   const isRepeated = forLoad !== undefined && forGeneration?.startsWith(forLoad);
@@ -756,9 +757,11 @@ export const findPriceSpikesTool = tool('usgrid_find_price_spikes', {
       .min(1)
       .max(10)
       .describe(
-        'Markets or places, such as "ERCOT", "New England", or "Houston". A place scans its whole market, with the place added when it is not a main hub or zone.',
+        'Markets or places, such as "ERCOT", "New England", or "Houston". A place scans its whole market, with the place added when it is not a main hub or zone. A place in the West outside California\'s market, such as "Seattle", is scanned alone, at its one load point.',
       ),
-    ...windowInputs('today and the six days before it'),
+    ...windowInputs(
+      'today and the six days before it, with tomorrow for day_ahead once it is published',
+    ),
     market_type: z
       .enum(MARKET_TYPES)
       .default('real_time')
@@ -811,6 +814,7 @@ export const findPriceSpikesTool = tool('usgrid_find_price_spikes', {
   }),
 
   async handler(input, ctx) {
+    checkWindow(input);
     const call = createCallScope(ctx);
     const { limit, notice: clamped } = clampLimit(input.limit, EVENT_LIMIT_CAP);
     const paging = { limit, offset: input.offset };

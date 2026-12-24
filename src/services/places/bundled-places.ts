@@ -116,10 +116,13 @@ export function stateName(code: string): string {
   return STATE_NAMES.get(code) ?? code;
 }
 
-/** The state a whole text names. `Washington State` and `US-WA` count, `Washington DC` doesn't. */
+/** What people write around a state: `Washington State`, `State of Texas`, `US-WA`. */
+const STATE_WORDS = / state$|^(?:the )?(?:state|commonwealth) of |^us (?=\w\w$)/;
+
+/** The state a whole text names. `Washington State` counts, `Washington DC` doesn't. */
 export function readState(text: string): StateKey | undefined {
   const name = normalizeName(text);
-  return STATE_BY_NAME.get(name) ?? STATE_BY_NAME.get(name.replace(/ state$|^us (?=\w\w$)/, ''));
+  return STATE_BY_NAME.get(name) ?? STATE_BY_NAME.get(name.replace(STATE_WORDS, ''));
 }
 
 const COUNTRY = /[\s,]+(?:u\.?\s?s\.?(?:\s?a\.?)?|(?:the )?united states(?: of america)?)\s*$/iu;

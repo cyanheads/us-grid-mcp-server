@@ -215,7 +215,7 @@ describe('pages', () => {
       shown: 10_000,
       cap: 10_000,
       notice:
-        'limit 10001 is over the maximum, so 10000 was used. Follow next_offset for the rest. More rows start at offset 10000. Keep the same sql, with an ORDER BY so that pages line up.',
+        'limit 10001 is over the maximum, so 10000 was used. More rows start at offset 10000. Keep the same sql, with an ORDER BY so that pages line up.',
     });
     expect(over.structured.rows).toHaveLength(10_000);
     expect(shownRows(over)).toHaveLength(10_000);

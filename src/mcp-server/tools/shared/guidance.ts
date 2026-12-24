@@ -23,8 +23,12 @@ import { nextStart, priceOutcome } from './schemas.js';
 /** What a series holds. Prices go by their market type. */
 export type Asked = MarketType | 'demand' | 'generation';
 
+type GapsField = 'forecast_gaps' | 'gaps' | 'none';
+
 export interface SeriesQuestion {
   asked: Asked;
+  /** The result field that lists the gaps, for a text to point to. `gaps` unless given. */
+  gapsIn?: GapsField;
   /** The location's `id`, or the region's `key`, such as `PJM:CE`. */
   id: string;
   /**
@@ -99,11 +103,12 @@ const HISTORY_POINTER =
   'usgrid_list_reference with topic "history" lists how far back each source goes.';
 
 /** `<start> to <end>`, and how many more there are. */
-function spansOf([first, ...others]: readonly Gap[]): string {
+function spansOf([first, ...others]: readonly Gap[], gapsIn: GapsField): string {
   if (!first) return 'part of the window';
   const span = `${utcIso(first.startMs)} to ${utcIso(first.endMs)}`;
   if (others.length === 0) return span;
-  return `${span} and ${others.length} more ${others.length === 1 ? 'span' : 'spans'} listed in gaps`;
+  const more = `${span} and ${others.length} more ${others.length === 1 ? 'span' : 'spans'}`;
+  return gapsIn === 'none' ? more : `${more} listed in ${gapsIn}`;
 }
 
 /** The earliest time any of the gaps is expected to fill. */
@@ -148,9 +153,9 @@ function wholeWindowText(
 function partText(
   reason: GapReason,
   gaps: readonly Gap[],
-  { asked, isScan, id, source }: SeriesQuestion,
+  { asked, gapsIn = 'gaps', isScan, id, source }: SeriesQuestion,
 ): string {
-  const spans = spansOf(gaps);
+  const spans = spansOf(gaps, gapsIn);
   const those = gaps.length === 1 ? 'that window' : 'those windows';
   switch (reason) {
     case 'time_budget':
@@ -252,7 +257,7 @@ export function nothingNowGuidance({ asked, id }: SeriesQuestion, source: Source
 
 /** `partial` for today's peak, when part of the day so far is missing. */
 export const hiddenPeakGuidance = (gaps: readonly Gap[], source: SourceId): string =>
-  `${source} has nothing from ${spansOf(gaps)}, so today's peak so far may have been higher.`;
+  `${source} has nothing from ${spansOf(gaps, 'none')}, so today's peak so far may have been higher.`;
 
 /** `needs_eia_key`: the window is past the end of EIA's files. A key adds little to the fuel mix. */
 export function needsEiaKeyGuidance(
@@ -295,8 +300,18 @@ export function noMarketGuidance(region: NamedRegion): string {
   return `${regionLabel(region)} has no locational market price. For its demand and fuel mix, call usgrid_get_load or usgrid_get_generation with regions ["${region.key}"].`;
 }
 
-/** `forecast_not_published`: no keyless wind and solar forecast for the region. */
-export function forecastNotPublishedGuidance(region: NamedRegion): string {
+/** The operators that publish a wind and solar forecast without a key. */
+const FORECAST_MARKETS: ReadonlySet<OperatorId> = new Set(['CAISO', 'ERCOT', 'SPP']);
+
+/** `forecast_not_published`: no keyless wind and solar forecast for the region, or none in use. */
+export function forecastNotPublishedGuidance(
+  region: NamedRegion & Pick<RegionMatch, 'market'>,
+  { disabledMarkets }: Pick<ServerConfig, 'disabledMarkets'>,
+): string {
+  const { market } = region;
+  if (market && FORECAST_MARKETS.has(market) && disabledMarkets.has(market)) {
+    return `The wind and solar forecast for ${regionLabel(region)} is ${market}'s, and ${market} is switched off on this server.`;
+  }
   return `No public wind and solar forecast covers ${regionLabel(region)}. CAISO, ERCOT, and SPP publish one.`;
 }
 

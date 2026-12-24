@@ -16,6 +16,7 @@ import {
 } from '@/mcp-server/tools/shared/guidance.js';
 import { marketInput } from '@/mcp-server/tools/shared/schemas.js';
 import { FUELS, nativeFuelLabels } from '@/services/grid/fuels.js';
+import { SPP_LOAD_DAYS } from '@/services/grid/planner.js';
 import type { Fuel, OperatorId, SourceId } from '@/services/grid/types.js';
 import { OPERATOR_IDS } from '@/services/operators/operator-ids.js';
 import { pointText, regionText } from '@/services/places/bundled-places.js';
@@ -489,7 +490,7 @@ const HISTORY: readonly HistoryRow[] = [
     starts: '2017-01-01',
     delay: 'Minutes',
     minutes: 5,
-    perCall: '1 year',
+    perCall: `${SPP_LOAD_DAYS} days at 5 minutes. EIA serves most of a longer window by the hour`,
   },
   {
     source: 'SPP',

@@ -88,7 +88,10 @@ export function createNodeIndex(operators: OperatorRegistry): NodeIndex {
       return {
         exact: pick((node) => node.id === id),
         notChecked: markets.filter((_, index) => !lists[index]?.isChecked),
-        worded: pick((node) => words.every((word) => node.words.includes(word))),
+        // Single letters are in nearly every name.
+        worded: words.some((word) => word.length > 1)
+          ? pick((node) => words.every((word) => node.words.includes(word)))
+          : [],
       };
     },
   };

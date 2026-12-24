@@ -28,6 +28,7 @@ import {
 } from '@/mcp-server/tools/shared/prices.js';
 import { renderFields } from '@/mcp-server/tools/shared/render.js';
 import {
+  checkWindow,
   clampLimit,
   dataEnrichment,
   gapOutput,
@@ -347,6 +348,7 @@ export const getPricesTool = tool('usgrid_get_prices', {
   }),
 
   async handler(input, ctx) {
+    checkWindow(input);
     const call = createCallScope(ctx);
     const { deferred, processed } = splitItems(input.locations);
     const { limit, notice: clamped } = clampLimit(input.limit, ROW_LIMIT_CAP);

@@ -132,12 +132,11 @@ describe('clampLimit', () => {
     expect(clampLimit(1_000, ROW_LIMIT_CAP)).toEqual({ limit: 1_000 });
   });
 
-  it('lowers a larger one, and says both numbers and how to get the rest', () => {
+  it('lowers a larger one, and says both numbers', () => {
     const { limit, notice } = clampLimit(1_001, ROW_LIMIT_CAP);
     expect(limit).toBe(1_000);
-    expect(notice).toBe(
-      'limit 1001 is over the maximum, so 1000 was used. Follow next_offset for the rest.',
-    );
+    // Whether there is a rest is known only once the rows are.
+    expect(notice).toBe('limit 1001 is over the maximum, so 1000 was used.');
   });
 });
 
@@ -497,6 +496,21 @@ describe('output pieces', () => {
       expect.objectContaining({ files: 3, report: 'NYISO load forecast, 2026-12-22' }),
     ]);
     expect(toSources([all])[0]).not.toHaveProperty('files');
+  });
+
+  it.each([
+    [
+      'Form EIA-930 balancing authorities, Jan-Jun 2026',
+      'Form EIA-930 balancing authorities, Jul-Dec 2026',
+    ],
+    ['SPP real-time prices, 2024', 'SPP real-time prices, 2025'],
+    ['Real-time prices, 2026-12-21 to 2026-12-22', 'Real-time prices, 2026-12-23'],
+  ])('takes %s and %s for one report', (older, newer) => {
+    const sources = [older, newer].map((report) =>
+      sourceRef({ report, url: `https://x/${report}` }),
+    );
+    const entries = toSources([segment([price('2026-12-23T10:00Z', 60, 1)], { sources })]);
+    expect(entries).toMatchObject([{ files: 2, report: newer }]);
   });
 
   it('gives a gap its reason and the times that go with it', () => {

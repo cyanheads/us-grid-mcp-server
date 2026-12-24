@@ -220,9 +220,10 @@ describe('words', () => {
     expect(new Set(ids).size).toBe(50);
   });
 
-  it('that no location has all of are a miss', async () => {
+  it('that no location has all of are a miss, and so are single letters', async () => {
     const places = open();
-    for (const text of ['Xyzzyville', 'Callaway Xyzzyville']) {
+    // `ARKANSAS.HUB` has each of these letters somewhere.
+    for (const text of ['Xyzzyville', 'Callaway Xyzzyville', 'b a r k', 'A-1']) {
       expect(await places.resolve(text, 'price')).toMatchObject({
         kind: 'not_found',
         why: 'no_match',

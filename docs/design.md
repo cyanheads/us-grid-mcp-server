@@ -428,7 +428,7 @@ SPP's own forecast is used for SPP because the one in EIA's data is no benchmark
 
 **EIA's California demand counts batteries as they charge.** On 2026-12-19 it ran above CAISO's own demand by 5,867 MW at 09:00 and 9,876 MW at 13:00, while CAISO's batteries took 6,601 and 10,696 MW; in the evening, as they discharged, the two agreed within 200 MW. The same gap follows charging on every day compared from 2022 on (about 1,200 MW at midday in June 2022, 7,300 MW in June 2026). EIA's day-ahead forecast for `CISO` is CAISO's, which leaves charging out, so errors taken from EIA's rows run thousands of MW high at midday. Its four sub-regions add up to the same total. In the other regions checked for 2026-07-15 with large batteries (`ERCO`, `AZPS`, `SRP`, `PNM`), EIA's demand is generation less net interchange with charging taken off, as expected. A result with EIA demand for `CISO` or its sub-regions says so in a notice.
 
-Net interchange comes only from EIA's rows. When a result has none, a notice says `source: "eia"` returns it.
+Net interchange comes only from EIA's rows. When a whole authority's result has none, a notice says `source: "eia"` returns it. EIA has none for a sub-region, so a NYISO zone gets no such notice.
 
 `GenMix365` runs hours behind: read at 23:28 Central on 12-23, it had last changed at 17:01 and ended at 16:35. After its last row, SPP demand is the hourly `Averaged Actual` in the newest `OP-MTLF` file, and generation is a `not_published_yet` gap up to the start of `GenMix2Hour`.
 
@@ -571,6 +571,8 @@ A text that is wholly a state's name or two-letter code (`DC` included, and `US-
 | `Cook Co.` | Cook County in several states, since Colorado has no Cook |
 | `Houston, Texas, USA`, `City of Houston, TX 77002` | `Houston, Texas`; a country, a ZIP code after a state, and `City of` or `Township` are dropped when the whole text matches nothing |
 | `NYISO Zone J`, `ERCOT Houston` | the same as with a colon, when the rest means something in that market |
+| `State of Texas`, `Texas state`, `Commonwealth of Virginia` | the state |
+| `b a r k` | nothing: words of one letter are in nearly every node's name, so at least one word needs two |
 
 ### IDs
 
@@ -773,7 +775,7 @@ A problem with one location or region is an outcome beside the others' results. 
 | `price_not_covered` | The market has prices this server doesn't serve: PJM without a key, or a market the operator switched off | `region`, `guidance`, `official_url` |
 | `no_market` | The area has no locational price | `region`, `guidance` |
 | `needs_eia_key` | Every requested hour is past the end of EIA's files | `available_through`, `guidance` |
-| `forecast_not_published` | No keyless wind and solar forecast for this region | `guidance` |
+| `forecast_not_published` | No keyless wind and solar forecast for this region, or its operator is switched off | `guidance` |
 | `upstream_unavailable` | The source failed and nothing was read | `gaps`, `guidance`, `retry_after_seconds` when known |
 
 A series with rows is `ok` or `partial`. One without takes the first that applies: `partial` if any gap is `time_budget`, `upstream_unavailable` if any gap is, `needs_eia_key` if any gap is, `price_not_covered` if any gap is `key_rejected`, else `no_data`.
@@ -788,7 +790,7 @@ Guidance text, with values filled in:
 | `no_data`, `before_history` | `<source> starts at <date>. Ask for a later window; usgrid_list_reference with topic "history" lists how far back each source goes.` |
 | `no_data`, `missing_upstream` | `<source> has nothing for <id> in this window. Try another window, or check the id with usgrid_find_locations.` |
 | `no_data`, a generation-only authority's demand | `<id> reports generation only. Call usgrid_get_generation with regions ["<id>"].` |
-| `forecast_not_published` | `No public wind and solar forecast covers <region>. CAISO, ERCOT, and SPP publish one.` |
+| `forecast_not_published` | `No public wind and solar forecast covers <region>. CAISO, ERCOT, and SPP publish one.` With one of those three switched off: `The wind and solar forecast for <region> is <market>'s, and <market> is switched off on this server.` |
 | `needs_eia_key`, demand | `EIA's keyless files run through <time>. Ask for a window ending by then, or have the operator of this server set EIA_API_KEY to add later hours.` |
 | `needs_eia_key`, generation | the same, then `Even with a key, EIA's fuel mix runs only to about the end of yesterday.` |
 | `price_not_covered`, PJM | `PJM prices need a working PJM key on this server. For demand and generation, call usgrid_get_load or usgrid_get_generation with this place in regions.` |
@@ -802,7 +804,7 @@ Guidance text, with values filled in:
 
 | Reason | Code | Tools | When | Recovery |
 |:--|:--|:--|:--|:--|
-| `invalid_window` | `ValidationError` | prices, spikes, load, generation | `end` is not after `start`, a value doesn't parse, or `end` is given without `start` | `Send start and end as ISO 8601 times or bare dates with start before end, or omit both for the latest interval. usgrid_list_reference with topic "history" lists how far back each market goes.` |
+| `invalid_window` | `ValidationError` | prices, spikes, load, generation | `end` is not after `start`, a value doesn't parse, or `end` is given without `start`. Checked before any place is resolved, and again with each market's clock | `Send start and end as ISO 8601 times or bare dates with start before end, or omit both for the default window. usgrid_list_reference with topic "history" lists how far back each source goes.` |
 | `all_sources_unavailable` | `ServiceUnavailable`, retryable | conditions, prices, spikes, load, generation | Every item ended `upstream_unavailable` (below) | `Every source this call needed failed to answer. Wait a few minutes and send the same call; usgrid_list_reference with topic "regions" shows which source serves each region.` |
 | `location_list_unavailable` | `ServiceUnavailable`, retryable | `usgrid_find_locations` | No bundled match, and no location list could be loaded | `Operator location lists could not be loaded. Try again in a few minutes, or call usgrid_list_reference with topic "trading_points" for bundled hubs and zones.` |
 | `canvas_unavailable` | `ServiceUnavailable`, `retryable: false` | dataframe tools | Staging is off in this deployment | `Staged tables are not available on this server. Call usgrid_get_prices, usgrid_get_load, or usgrid_get_generation without stage and page with offset.` |
@@ -925,7 +927,7 @@ Notices: means are weighted by time, not by load; ERCOT prices include reliabili
 | Param | Type | Notes |
 |:--|:--|:--|
 | `where` | string[], 1–10 | Market names or places. A market scans its set below. A place in a market scans that market with the place added, and marks it `requested`; several places in one market make one entry. A western load point is scanned alone, for the market types it has |
-| `start`, `end` | default today and the 6 days before, by local date | |
+| `start`, `end` | default today and the 6 days before, by local date | For `day_ahead`, tomorrow too once it is published |
 | `market_type` | `real_time` \| `day_ahead`, default `real_time` | |
 | `direction` | `high` \| `low`, default `high` | |
 | `threshold` | number, optional | USD/MWh |
@@ -981,7 +983,7 @@ Sub-regions have demand only: EIA publishes no forecast or interchange for them.
 
 Inputs as `usgrid_get_load`, plus `fuels` (a list from the vocabulary above) and `include_forecast` (default `false`). The default window is the latest interval, at the source's own length. With `include_forecast`, a window that has `start` and no `end` runs through tomorrow, local time; SPP's forecast goes further, for a caller who sends `end`.
 
-Output per region as `usgrid_get_load`, with rows of `mw` (one optional number per fuel), `imports_mw?`, `total_mw`, `estimated_fuels?`; `forecast_rows[]` (`wind_mw?`, `solar_mw?`, `forecast`) with `forecast_rows_total`, `forecast_outcome` (`ok`, `partial`, `no_data`, `forecast_not_published`, `upstream_unavailable`), and `forecast_sources[]`; `fuel_labels[]` (`fuel`, `native_labels[]`); and `summary.fuels[]` (`fuel`, `average_mw`, `share?`) plus `average_total_mw`.
+Output per region as `usgrid_get_load`, with rows of `mw` (one optional number per fuel), `imports_mw?`, `total_mw`, `estimated_fuels?`; `forecast_rows[]` (`wind_mw?`, `solar_mw?`, `forecast`) with `forecast_rows_total`, `forecast_outcome` (`ok`, `partial`, `no_data`, `forecast_not_published`, `upstream_unavailable`), `forecast_sources[]`, and `forecast_gaps[]`; `fuel_labels[]` (`fuel`, `native_labels[]`); and `summary.fuels[]` (`fuel`, `average_mw`, `share?`) plus `average_total_mw`.
 
 - `total_mw` is the sum of all fuels, storage included, imports excluded, and is computed before the `fuels` filter.
 - `share` is a fuel's average over the sum of positive averages. A fuel with a negative average has none.
@@ -1029,7 +1031,7 @@ The notice about EIA's California demand appears here too, when EIA stands in fo
 | `types` | list of location types, optional | |
 | `limit`, `offset` | default 25, cap 500 | |
 
-Unlike the resolver, this returns matches from every step, in step order and then by ID, and those in the state given come before those of the bare name. A hub or zone with the word in its name comes before towns and utilities, and nodes come last. Output: `outcome` (`ok`, `not_found`), `matches[]` (`id`, `name`, `type?`, `market?`, `market_types[]`, `matched_on`, `region?` (left out for a CAISO or SPP node, whose lists cover several authorities and do not say which), `utilities[]?`, `data_year?`, `available[]`), `total`, `next_offset?`, `why?`, `guidance?`. `available` names the tools that have data for the match. If a location list can't be loaded, the others still answer and a notice names the missing one.
+Unlike the resolver, this returns matches from every step, in step order and then by ID, and those in the state given come before those of the bare name. A hub or zone with the word in its name comes before towns and utilities, and nodes come last. Output: `outcome` (`ok`, `not_found`), `matches[]` (`id`, `name`, `type?`, `market?`, `market_types[]`, `matched_on`, `region?` (left out for a CAISO or SPP node, whose lists cover several authorities and do not say which), `utilities[]?`, `data_year?`, `available[]`), `total`, `next_offset?`, `why?`, `guidance?`. `available` names the tools that take the match's `id` and have data for it. A node has the two price tools alone, because the region tools don't know its ID; its `region.id` works there. If a location list can't be loaded, the others still answer and a notice names the missing one.
 
 ### `usgrid_list_reference`
 
@@ -1078,7 +1080,7 @@ City step → `LZ_HOUSTON`. Both prices come from one ERCOT dashboard request.
       "location": {
         "id": "LZ_HOUSTON", "name": "Houston load zone", "type": "load_zone", "market": "ERCOT",
         "timezone": "America/Chicago", "matched_on": "city", "matched_name": "Houston, TX",
-        "alternates": [{ "id": "HB_HOUSTON", "name": "Houston hub", "type": "hub" }]
+        "alternates": [{ "id": "HB_HOUSTON", "name": "Houston hub", "type": "hub", "market": "ERCOT" }]
       },
       "market_type": "real_time",
       "unit": "USD/MWh",
@@ -1090,7 +1092,7 @@ City step → `LZ_HOUSTON`. Both prices come from one ERCOT dashboard request.
       }],
       "rows_total": 1,
       "sources": [{
-        "source": "ERCOT", "report": "System-wide prices",
+        "source": "ERCOT", "report": "System-wide prices, 2026-12-23",
         "url": "https://www.ercot.com/api/1/services/read/dashboards/system-wide-prices.json",
         "published_at": "2026-12-23T23:32:00Z", "retrieved_at": "2026-12-23T23:33:10Z",
         "basis": "market_result", "revision": "not_stated", "native_minutes": 15,
@@ -1159,7 +1161,7 @@ Region alias → `NYIS`, from NYISO `pal` and `isolf`. The row for the 17:00 hou
     "sub_region": "CE", "sub_region_name": "Commonwealth Edison", "timezone": "America/New_York",
     "matched_on": "city", "matched_name": "Chicago, IL"
   },
-  "guidance": "PJM prices need a working PJM key on this server. Demand and generation are available from usgrid_get_load and usgrid_get_generation.",
+  "guidance": "PJM prices need a working PJM key on this server. For demand and generation, call usgrid_get_load or usgrid_get_generation with this place in regions.",
   "official_url": "https://dataviewer.pjm.com/"
 }
 ```

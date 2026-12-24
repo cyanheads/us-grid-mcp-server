@@ -8,6 +8,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ServerConfig } from '@/config/server-config.js';
 import { findLocationsTool } from '@/mcp-server/tools/definitions/find-locations.tool.js';
+import { getConditionsTool } from '@/mcp-server/tools/definitions/get-conditions.tool.js';
 import { restoreClockAfterEach } from '../../../helpers/clock.js';
 import { fixtureBytes } from '../../../helpers/fixtures.js';
 import type { Site } from '../../../helpers/market.js';
@@ -132,6 +133,41 @@ describe('a match', () => {
         available: ['usgrid_get_prices', 'usgrid_find_price_spikes'],
       },
     ]);
+  });
+
+  it('is a node with its region, whose id is the one the region’s tools take', async () => {
+    const line = (id: string, type: string) => `${id},${type},LMP${',18.4'.repeat(24)}`;
+    const misoList = csv(
+      [
+        'Day Ahead Market ExPost LMPs',
+        '12/24/2026',
+        '',
+        ',,,All Hours-Ending are Eastern Standard Time (EST)',
+        `Node,Type,Value,${Array.from({ length: 24 }, (_, hour) => `HE ${hour + 1}`).join(',')}`,
+        line('ALTE.ALTE', 'Loadzone'),
+        line('ARKANSAS.HUB', 'Hub'),
+        '',
+      ].join('\r\n'),
+    );
+    const others = ['CAISO', 'ERCOT', 'NYISO', 'ISO-NE', 'SPP'] as const;
+    const grid = openGrid(
+      NOW,
+      { 'docs.misoenergy.org': misoList },
+      { disabledMarkets: new Set(others) },
+    );
+    const { matches } = foundIn(await grid.run(findLocationsTool, { query: 'ALTE.ALTE' }));
+    expect(matches).toMatchObject([
+      {
+        id: 'MISO:ALTE.ALTE',
+        region: { id: 'MISO' },
+        available: ['usgrid_get_prices', 'usgrid_find_price_spikes'],
+      },
+    ]);
+    // A region's tool doesn't know the node.
+    const { structured } = await grid.run(getConditionsTool, { regions: ['MISO:ALTE.ALTE'] });
+    expect(structured.results).toMatchObject([{ outcome: 'not_found' }]);
+    const hub = foundIn(await grid.run(findLocationsTool, { query: 'Arkansas hub' })).matches[0];
+    expect(hub?.available).toHaveLength(5);
   });
 
   it('is an area without a market, which has demand and no price', async () => {

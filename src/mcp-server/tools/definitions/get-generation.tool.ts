@@ -23,6 +23,7 @@ import {
 } from '@/mcp-server/tools/shared/regions.js';
 import { renderFields } from '@/mcp-server/tools/shared/render.js';
 import {
+  checkWindow,
   clampLimit,
   dataEnrichment,
   fuelMwOutput,
@@ -61,6 +62,7 @@ import {
   pageFields,
   pageOf,
   pagesOf,
+  retryAfter,
   sourcesOf,
   wordList,
 } from '@/mcp-server/tools/shared/series-results.js';
@@ -210,6 +212,10 @@ const resultOutput = z
       .array(sourceOutput)
       .optional()
       .describe('The reports behind the forecast rows.'),
+    forecast_gaps: z
+      .array(gapOutput)
+      .optional()
+      .describe('Every stretch of the window without a wind and solar forecast.'),
     ...outcomeFields,
   })
   .describe('One region.');
@@ -251,8 +257,14 @@ function forecastGuidance(
   region: RegionMatch,
   series: Series<RenewableForecastRow> | undefined,
 ): string | undefined {
-  if (!series) return forecastNotPublishedGuidance(region);
-  const text = seriesGuidance({ asked: 'generation', id: region.key, series, source: 'EIA' });
+  if (!series) return forecastNotPublishedGuidance(region, getGridService().config);
+  const text = seriesGuidance({
+    asked: 'generation',
+    gapsIn: 'forecast_gaps',
+    id: region.key,
+    series,
+    source: 'EIA',
+  });
   return text && `Wind and solar forecast: ${text}`;
 }
 
@@ -406,6 +418,7 @@ export const getGenerationTool = tool('usgrid_get_generation', {
   }),
 
   async handler(input, ctx) {
+    checkWindow(input);
     const call = createCallScope(ctx);
     const { planner } = getGridService();
     const nowMs = Date.now();
@@ -502,6 +515,7 @@ export const getGenerationTool = tool('usgrid_get_generation', {
         });
         const stops = [nextStart(series.gaps), nextStart(forecast?.gaps ?? [])];
         const [stop] = stops.filter((time) => time !== undefined).sort();
+        const wait = retryAfter([...series.gaps, ...(forecast?.gaps ?? [])]);
         const guidance = [
           details.guidance,
           input.include_forecast ? forecastGuidance(region, forecast) : undefined,
@@ -528,10 +542,12 @@ export const getGenerationTool = tool('usgrid_get_generation', {
               })),
               forecast_rows_total: forecastPage.total,
               forecast_sources: toSources(forecast.segments),
+              forecast_gaps: toGaps(forecast.gaps),
             }),
           ...details,
           ...(guidance.length > 0 && { guidance: guidance.join(' ') }),
           ...(stop !== undefined && { next_start: stop }),
+          ...(wait !== undefined && { retry_after_seconds: wait }),
         };
       }),
       ...(pages.nextOffset !== undefined && { next_offset: pages.nextOffset }),

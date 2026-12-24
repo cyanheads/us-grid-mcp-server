@@ -118,7 +118,7 @@ export function clampLimit(requested: number, cap: number): { limit: number; not
   if (requested <= cap) return { limit: requested };
   return {
     limit: cap,
-    notice: `limit ${requested} is over the maximum, so ${cap} was used. Follow next_offset for the rest.`,
+    notice: `limit ${requested} is over the maximum, so ${cap} was used.`,
   };
 }
 
@@ -206,6 +206,30 @@ export function resolveWindow(
   const endMs = toInstant(parseTime('end', input.end), 'endMs', zone);
   if (startMs < endMs) return { kind: 'range', startMs, endMs };
   throw invalidWindow(`end (${utcIso(endMs)}) is not after start (${utcIso(startMs)}).`);
+}
+
+/**
+ * Refuses a window that is none in any time zone. `resolveWindow` runs once a place has a market, so
+ * a call whose places all have none would otherwise not hear of it.
+ *
+ * @throws {McpError} `ValidationError` with reason `invalid_window`.
+ */
+export function checkWindow({ end, start }: Parameters<typeof resolveWindow>[0]): void {
+  if (start === undefined) {
+    if (end !== undefined) throw invalidWindow('end was given without start.');
+    return;
+  }
+  const from = parseTime('start', start);
+  if (end === undefined) return;
+  const to = parseTime('end', end);
+  // Two local times are on one clock. Beside a time with an offset, a local one can be on the first
+  // clock of the Lower 48 or on the last.
+  const isOneClock = from.offsetMs === undefined && to.offsetMs === undefined;
+  const startMs = toInstant(from, 'startMs', 'America/New_York');
+  const endMs = toInstant(to, 'endMs', isOneClock ? 'America/New_York' : 'America/Los_Angeles');
+  if (endMs <= startMs) {
+    throw invalidWindow(`end (${utcIso(endMs)}) is not after start (${utcIso(startMs)}).`);
+  }
 }
 
 /* ── Outcomes ───────────────────────────────────────────────────────── */
@@ -427,7 +451,9 @@ export const sourceOutput = z
   })
   .describe('One report behind the rows.');
 
-const REPORT_DATE = /\b20\d{2}-\d{2}(?:-\d{2})?\b/g;
+/** What tells one file of a report from the next: a day, a month, a year, `Jul-Dec 2026`, or two days. */
+const REPORT_DATE =
+  /\b(?:(?:Jan-Jun|Jul-Dec) )?(?:19|20)\d{2}(?:-\d{2}){0,2}\b(?: to 20\d{2}-\d{2}-\d{2}\b)?/g;
 
 /** A source with a file for each day would otherwise fill a result with a hundred names. */
 function groupReports(refs: readonly SourceRef[]): (SourceRef & { files: number })[] {

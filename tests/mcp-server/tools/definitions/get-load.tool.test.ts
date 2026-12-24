@@ -283,6 +283,13 @@ describe('demand from EIA', () => {
     expect(pjm.notice).not.toMatch(/batteries|SPP/);
   });
 
+  it('has the net interchange that an operator’s lacks, but not that of a zone', async () => {
+    const noticeFor = async (region: string) =>
+      loadIn(await openAll().run(getLoadTool, { regions: [region], ...DAY })).notice ?? '';
+    expect(await noticeFor('New York')).toContain('Net interchange comes only from EIA.');
+    expect(await noticeFor('Zone J')).not.toContain('interchange');
+  });
+
   it('is told apart from an operator’s own in one call', async () => {
     const { notice } = loadIn(
       await openAll().run(getLoadTool, { regions: ['New York', 'PJM'], ...DAY }),

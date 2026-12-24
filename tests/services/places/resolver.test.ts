@@ -52,6 +52,8 @@ const QUESTIONS: Row[] = [
 ];
 
 const STATES: Row[] = [
+  ['State of Texas', ERCOT_POINTS, 'region ERCO'],
+  ['the State of New York', NYISO_POINTS, 'region NYIS'],
   ['New York, NY', 'NYISO:N.Y.C.', 'region NYIS:ZONJ'],
   // The state, never NYISO's West zone in Virginia.
   ['West Virginia', 'price_not_covered PJM', 'region PJM'],

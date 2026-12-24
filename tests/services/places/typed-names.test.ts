@@ -203,6 +203,24 @@ describe('every city', () => {
   });
 });
 
+describe('every state', () => {
+  it('is found as a state, however it is called one', async () => {
+    const wrong = await wrongOnes(
+      Object.values(STATES)
+        .filter((name) => name !== 'District of Columbia')
+        .map((name) => ({
+          plain: `${name} State`,
+          spellings: [
+            `State of ${name}`,
+            `the state of ${name.toUpperCase()}`,
+            `Commonwealth of ${name}`,
+          ],
+        })),
+    );
+    expect(wrong).toEqual([]);
+  });
+});
+
 describe('every county', () => {
   it('is found with its state in any form', async () => {
     const wrong = await wrongOnes(

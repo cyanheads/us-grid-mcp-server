@@ -471,6 +471,14 @@ describe('history', () => {
   });
 });
 
+it('says how much of SPP’s demand fits in a call before EIA serves the rest', async () => {
+  const demand = await server.entry({ topic: 'history', market: 'SPP' }, 'spp_demand');
+  // As in the planner: SPP's forecast is a file for each day.
+  expect(demand?.per_call).toBe(
+    '100 days at 5 minutes. EIA serves most of a longer window by the hour',
+  );
+});
+
 describe('terms', () => {
   it('name whom to credit and link to the page of each source that has one', async () => {
     const { entries } = await server.list({ topic: 'terms' });

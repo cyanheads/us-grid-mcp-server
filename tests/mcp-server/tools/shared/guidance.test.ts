@@ -439,17 +439,36 @@ describe('prices this server does not have', () => {
 });
 
 describe('a region without a wind and solar forecast', () => {
+  const on = { disabledMarkets: new Set<OperatorId>() };
+
   it('is named, and a sub-region by its own name', () => {
-    expect(forecastNotPublishedGuidance({ key: 'SCL', name: 'Seattle City Light' })).toBe(
+    expect(forecastNotPublishedGuidance({ key: 'SCL', name: 'Seattle City Light' }, on)).toBe(
       'No public wind and solar forecast covers Seattle City Light (SCL). CAISO, ERCOT, and SPP publish one.',
     );
     expect(
-      forecastNotPublishedGuidance({
-        key: 'PJM:CE',
-        name: 'PJM Interconnection',
-        subRegionName: 'Commonwealth Edison',
-      }),
+      forecastNotPublishedGuidance(
+        {
+          key: 'PJM:CE',
+          market: 'PJM',
+          name: 'PJM Interconnection',
+          subRegionName: 'Commonwealth Edison',
+        },
+        { disabledMarkets: new Set(['PJM']) },
+      ),
     ).toContain('covers Commonwealth Edison (PJM:CE).');
+  });
+
+  it('has its holes in a list of their own', () => {
+    const down = (day: number) =>
+      gap(`2026-12-${day}T08:00Z`, `2026-12-${day}T10:00Z`, 'upstream_unavailable');
+    const question = { asked: 'generation', id: 'CISO', hasRows: true } as const;
+    expect(guide({ ...question, gaps: [down(10), down(12)], gapsIn: 'forecast_gaps' })).toContain(
+      'and 1 more span listed in forecast_gaps.',
+    );
+    // An event's context has no list at all.
+    expect(guide({ ...question, gaps: [down(10), down(12)], gapsIn: 'none' })).toContain(
+      'and 1 more span. Ask',
+    );
   });
 });
 

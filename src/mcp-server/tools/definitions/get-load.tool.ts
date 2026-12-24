@@ -18,6 +18,7 @@ import {
 } from '@/mcp-server/tools/shared/regions.js';
 import { renderFields } from '@/mcp-server/tools/shared/render.js';
 import {
+  checkWindow,
   clampLimit,
   dataEnrichment,
   gapOutput,
@@ -272,8 +273,10 @@ function dataNotices(reads: readonly LoadRead[]): string[] {
   const charging = chargingNotices(
     reads.map(({ match, series }) => ({ region: match.region, series })),
   );
+  // EIA has none for a sub-region either.
   const lacksInterchange = reads.some(
-    ({ series: { segments } }) =>
+    ({ match, series: { segments } }) =>
+      match.region.subRegion === undefined &&
       segments.some(({ sources }) => sources.some(({ source }) => source !== 'EIA')) &&
       !segments.some(({ rows }) => rows.some((row) => row.netInterchangeMw !== undefined)),
   );
@@ -335,6 +338,7 @@ export const getLoadTool = tool('usgrid_get_load', {
   }),
 
   async handler(input, ctx) {
+    checkWindow(input);
     const call = createCallScope(ctx);
     const { planner } = getGridService();
     const nowMs = Date.now();

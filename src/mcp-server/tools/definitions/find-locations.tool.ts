@@ -14,7 +14,6 @@ import {
   locationOutput,
   marketInput,
   outcomeFields,
-  outcomeOutput,
   regionOutput,
   toRegion,
 } from '@/mcp-server/tools/shared/schemas.js';
@@ -23,7 +22,7 @@ import { createCallScope } from '@/services/grid/call-scope.js';
 import { getGridService } from '@/services/grid/grid-service.js';
 import type { CallScope, OperatorId } from '@/services/grid/types.js';
 import type { OperatorRegistry } from '@/services/operators/registry.js';
-import { pointsIn } from '@/services/places/bundled-places.js';
+import { placeWithId, pointsIn } from '@/services/places/bundled-places.js';
 import { COUNTY_DATA_YEAR } from '@/services/places/data/counties.data.js';
 import type { PlaceMatch, PlaceResolver } from '@/services/places/types.js';
 
@@ -61,7 +60,7 @@ const matchOutput = z
       .omit({ matched_name: true, matched_on: true, utilities: true })
       .optional()
       .describe(
-        'The grid region it is in. Absent for a CAISO or SPP node, since their lists also cover neighboring regions and do not say which.',
+        'The grid region it is in. Its id works in usgrid_get_load, usgrid_get_generation, and usgrid_get_conditions. Absent for a CAISO or SPP node, since their lists also cover neighboring regions and do not say which.',
       ),
     utilities: regionOutput.shape.utilities,
     data_year: z
@@ -69,23 +68,28 @@ const matchOutput = z
       .int()
       .optional()
       .describe('Year of the county records behind a match on a county or state.'),
-    available: z.array(z.enum(DATA_TOOLS)).describe('Tools that have data for it on this server.'),
+    available: z
+      .array(z.enum(DATA_TOOLS))
+      .describe('Tools that take this id and have data for it on this server.'),
   })
   .describe('One thing the text could mean.');
 
 /** The tools that have something for a match, given the operators in use. */
 function availableFor(
-  { market, region, type }: PlaceMatch,
+  { id, market, region, type }: PlaceMatch,
   operators: OperatorRegistry,
 ): (typeof DATA_TOOLS)[number][] {
   const isPriced = type
     ? market !== undefined && operators.has(market)
     : region !== undefined && pointsIn(region).some((point) => operators.has(point.market));
-  const hasDemand = region !== undefined && !GENERATION_ONLY_AUTHORITIES.has(region.authority);
+  // The region tools don't know a node's id. Its region has one that they do.
+  const isRegionInput = region !== undefined && placeWithId(id) !== undefined;
   return [
     ...(isPriced ? (['usgrid_get_prices', 'usgrid_find_price_spikes'] as const) : []),
-    ...(hasDemand ? (['usgrid_get_load'] as const) : []),
-    ...(region ? (['usgrid_get_generation', 'usgrid_get_conditions'] as const) : []),
+    ...(isRegionInput && !GENERATION_ONLY_AUTHORITIES.has(region.authority)
+      ? (['usgrid_get_load'] as const)
+      : []),
+    ...(isRegionInput ? (['usgrid_get_generation', 'usgrid_get_conditions'] as const) : []),
   ];
 }
 
@@ -193,7 +197,9 @@ export const findLocationsTool = tool('usgrid_find_locations', {
   }),
 
   output: z.object({
-    outcome: outcomeOutput(['ok', 'not_found']),
+    outcome: z
+      .enum(['ok', 'not_found'])
+      .describe('Whether anything matched. On not_found, why and guidance say what to do next.'),
     matches: z
       .array(matchOutput)
       .describe('Matches on IDs, then names, cities, counties, and node names.'),

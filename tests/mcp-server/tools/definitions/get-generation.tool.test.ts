@@ -25,6 +25,7 @@ const DAY = { start: '2026-12-21', end: '2026-12-21' };
 const down: Site = status(503);
 
 interface Result {
+  forecast_gaps?: { end: string; reason: string; start: string }[];
   forecast_outcome?: string;
   forecast_rows?: {
     forecast: string;
@@ -39,6 +40,7 @@ interface Result {
   outcome: string;
   region?: { id: string; note?: string };
   requested: string;
+  retry_after_seconds?: number;
   rows?: {
     interval_start: string;
     minutes: number;
@@ -309,6 +311,13 @@ describe('wind and solar forecasts', () => {
       // The mix ends at 14:15 today, and doesn't end the pages.
       expect(result).toMatchObject({ outcome: 'ok', rows_total: 15, forecast_rows_total: 24 });
       expect(result.forecast_sources).toMatchObject([{ source: 'CAISO' }]);
+      expect(result.forecast_gaps).toEqual([
+        {
+          start: '2026-12-23T08:00:00Z',
+          end: '2026-12-24T08:00:00Z',
+          reason: 'missing_upstream',
+        },
+      ]);
       rows.push(...(result.forecast_rows ?? []));
       offset = page.next_offset;
     }
@@ -343,6 +352,44 @@ describe('wind and solar forecasts', () => {
     expect(results[0]?.guidance).toBe(
       'No public wind and solar forecast covers New York ISO (NYIS). CAISO, ERCOT, and SPP publish one.',
     );
+  });
+
+  it('say what is missing and how long to wait, apart from the mix', async () => {
+    const grid = openGrid(NOW, {
+      [HOSTS.caisoOutlook]: outlookHost(NOW),
+      [HOSTS.caisoOasis]: status(429, { 'retry-after': '120' }),
+    });
+    const ask = { regions: ['California'], start: '2026-12-23', include_forecast: true };
+    const result = only(generationIn(await grid.run(getGenerationTool, ask)));
+    expect(result).toMatchObject({
+      outcome: 'ok',
+      forecast_outcome: 'upstream_unavailable',
+      forecast_gaps: [
+        {
+          start: '2026-12-23T08:00:00Z',
+          end: '2026-12-25T08:00:00Z',
+          reason: 'upstream_unavailable',
+        },
+      ],
+      guidance:
+        'Wind and solar forecast: CAISO did not answer. Call again for this item in a few minutes.',
+    });
+    expect(result.retry_after_seconds).toBeGreaterThanOrEqual(120);
+  });
+
+  it('are said to be switched off with their operator', async () => {
+    const grid = openGrid(
+      NOW,
+      { [HOSTS.eiaFiles]: saved() },
+      { disabledMarkets: new Set(['CAISO']) },
+    );
+    const ask = { regions: ['California'], ...DAY, include_forecast: true };
+    expect(only(generationIn(await grid.run(getGenerationTool, ask)))).toMatchObject({
+      outcome: 'ok',
+      forecast_outcome: 'forecast_not_published',
+      guidance:
+        "The wind and solar forecast for California ISO (CISO) is CAISO's, and CAISO is switched off on this server.",
+    });
   });
 
   it('are left out unless they are asked for', async () => {
