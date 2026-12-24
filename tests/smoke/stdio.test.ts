@@ -6,22 +6,10 @@
 
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { type ServerProcess, startServer } from '../helpers/server-process.js';
+import { type ServerProcess, startServer, TOOLS } from '../helpers/server-process.js';
 
 /** A cold start on a busy machine. */
 const BOOT = { timeout: 90_000 };
-
-const TOOLS = [
-  'usgrid_get_conditions',
-  'usgrid_get_prices',
-  'usgrid_find_price_spikes',
-  'usgrid_get_load',
-  'usgrid_get_generation',
-  'usgrid_find_locations',
-  'usgrid_list_reference',
-  'usgrid_dataframe_describe',
-  'usgrid_dataframe_query',
-];
 
 const packageJson = JSON.parse(
   readFileSync(new URL('../../package.json', import.meta.url), 'utf8'),
@@ -110,20 +98,17 @@ describe('CANVAS_PROVIDER_TYPE', BOOT, () => {
     expect(structuredContent).toMatchObject({ error: { data: { reason: 'missing_table' } } });
   });
 
-  it('keeps none when set to none, and the tools say so', async () => {
-    const server = startServer({ CANVAS_PROVIDER_TYPE: 'none' });
-    await server.initialize();
-    expect(namesOf(await listTools(server))).toEqual(TOOLS);
-    for (const [name, input] of [
-      ['usgrid_dataframe_describe', {}],
-      ['usgrid_dataframe_query', { sql: 'SELECT 1' }],
-    ] as const) {
-      const { content, isError } = await server.callTool(name, input);
-      expect(isError).toBe(true);
-      expect((content as { text: string }[])[0]?.text).toContain(
-        'Staged tables are not available on this server.',
-      );
-    }
+  it('leaves the table tools out when set to none, and nothing sends a client to them', async () => {
+    const server = startServer({
+      CANVAS_PROVIDER_TYPE: 'none',
+      USGRID_DATAFRAME_DROP_ENABLED: 'true',
+    });
+    const { instructions } = await server.initialize();
+    expect(instructions).toContain('usgrid_get_prices');
+    expect(instructions).not.toMatch(/dataframe|stage/);
+    expect(namesOf(await listTools(server))).toEqual(
+      TOOLS.filter((name) => !name.startsWith('usgrid_dataframe_')),
+    );
   });
 });
 
