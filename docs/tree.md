@@ -1,6 +1,6 @@
 # us-grid-mcp-server - Directory Structure
 
-Generated on: 2026-12-24 12:06:10
+Generated on: 2026-12-24 12:11:34
 
 ```text
 us-grid-mcp-server/
@@ -345,6 +345,7 @@ us-grid-mcp-server/
 │   │       │   ├── render.test.ts
 │   │       │   ├── schemas.test.ts
 │   │       │   └── series-results.test.ts
+│   │       ├── fuzz.test.ts
 │   │       └── index.test.ts
 │   ├── services/
 │   │   ├── canvas-bridge/

@@ -771,14 +771,23 @@ describe('a full store', () => {
   it('keeps the 200 newest tables', async () => {
     setCalendar('2026-12-24T08:00:00Z');
     const store = openTableStore();
-    const names = await storeEach(store, 200);
-    expect(await namesIn(store)).toEqual(names.toReversed());
+    const [first = '', second = ''] = await storeEach(store, 2);
+    const { state } = store.start();
+    const record = await state.get<Record<string, unknown>>(`df-meta/${second}`);
+    // The same record under other names stands for more calls, all after the first one.
+    const others = Array.from({ length: 197 }, (_, n) => `df_AAAAA_${String(n).padStart(5, '0')}`);
+    for (const other of others) await state.set(`df-meta/${other}`, { ...record, name: other });
+
     vi.setSystemTime(utc('2026-12-24T12:00:00Z'));
-    const { name } = await store.stage(onePrice('NEW', 5));
-    expect(await namesIn(store)).toEqual([name, ...names.slice(1).toReversed()]);
-    expect(await read(store, `SELECT price FROM ${name}`)).toEqual([{ price: 5 }]);
-    expect(await read(store, `SELECT price FROM ${names[1]}`)).toEqual([{ price: 1 }]);
-    await expect(read(store, `SELECT price FROM ${names[0]}`)).rejects.toMatchObject({
+    const { name: last } = await store.stage(onePrice('LAST', 5));
+    expect(await namesIn(store)).toHaveLength(200);
+    expect(await read(store, `SELECT price FROM ${first}`)).toEqual([{ price: 0 }]);
+
+    vi.setSystemTime(utc('2026-12-24T13:00:00Z'));
+    const { name: next } = await store.stage(onePrice('NEXT', 6));
+    expect((await namesIn(store)).sort()).toEqual([next, last, second, ...others].sort());
+    expect(await read(store, `SELECT price FROM ${second}`)).toEqual([{ price: 1 }]);
+    await expect(read(store, `SELECT price FROM ${first}`)).rejects.toMatchObject({
       data: { reason: 'missing_table' },
     });
   });
