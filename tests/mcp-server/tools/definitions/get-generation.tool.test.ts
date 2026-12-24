@@ -485,7 +485,7 @@ describe('a list of regions', () => {
   });
 
   it.each([
-    ['NYIS', ['Con Edison', 'ConEd', 'Zone–J', '“New York”']],
+    ['NYIS', ['New York ISO', 'NYSEG', 'Zone–J', '“New York”']],
     ['CISO', ['PG&E', 'San José, CA', 'San Jose\u0301, CA', 'California']],
     ['ERCO', ['Ft. Worth, TX', 'Dallas–Fort Worth', 'Peñitas, TX', 'D’Hanis, TX']],
     ['PJM', ['ComEd', 'Chicago, IL', 'Ohio']],

@@ -616,6 +616,10 @@ export function countiesNamed(text: string, state?: string): readonly CountyRow[
   return cities.length > 0 ? cities : inState(byName.get(key));
 }
 
+/** Counties of a bare name, `Loudoun`, in any state. */
+export const countiesCalled = (name: string): readonly CountyRow[] =>
+  counties().byName.get(compactName(name)) ?? [];
+
 /** `Cook County, IL`, `Orleans Parish, LA`, or `Norfolk City, VA`: text that gives this county again. */
 export function countyLabel(row: CountyRow): string {
   const { county, state } = row;
@@ -656,22 +660,69 @@ export function townsNamed(name: string, state?: string): readonly TownRow[] {
 export const townLabel = ({ name, state }: Pick<TownRow, 'name' | 'state'>): string =>
   `${name}, ${state}`;
 
-/** Names on a bill that aren't the ones their utilities report under. */
+/** Letters to add, drop, change, or swap with their neighbor to make one text of the other. */
+function typosBetween(a: string, b: string, most: number): number {
+  if (Math.abs(a.length - b.length) > most) return most + 1;
+  let [before, last]: number[][] = [[], Array.from({ length: b.length + 1 }, (_, at) => at)];
+  for (let i = 1; i <= a.length; i++) {
+    const row = [i];
+    for (let j = 1; j <= b.length; j++) {
+      const isSame = a[i - 1] === b[j - 1];
+      const isSwap = i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1];
+      row[j] = Math.min(
+        (last?.[j] ?? 0) + 1,
+        (row[j - 1] ?? 0) + 1,
+        (last?.[j - 1] ?? 0) + (isSame ? 0 : 1),
+        isSwap ? (before?.[j - 2] ?? 0) + 1 : Number.POSITIVE_INFINITY,
+      );
+    }
+    [before, last] = [last, row];
+  }
+  return last?.[b.length] ?? most + 1;
+}
+
+/** A shorter name is one typo from too many others. */
+const SHORTEST_GUESS = 5;
+const LONG_NAME = 9;
+
+/**
+ * `Phoenix, AZ` for `Pheonix`: cities and states with one typo between, or two in a long name. With a
+ * state, its cities and towns. Only the closest.
+ */
+export function spelledLike(text: string): string[] {
+  const split = splitState(text);
+  const name = compactName(split?.name ?? text);
+  if (name.length < SHORTEST_GUESS || split?.state === 'outside' || looksLikeId(text)) return [];
+  const most = name.length >= LONG_NAME ? 2 : 1;
+  const typosIn = (other: string) => typosBetween(name, compactName(other), most);
+  const cities = CITIES.filter(({ state }) => split === undefined || state === split.state).map(
+    ({ city, state }) => ({ label: `${city}, ${state}`, typos: typosIn(city) }),
+  );
+  const others = split
+    ? Array.from(townsIn(split.state).values(), (town) => ({
+        label: townLabel(town),
+        typos: typosIn(town.name),
+      }))
+    : Array.from(STATE_NAMES.values(), (label) => ({ label, typos: typosIn(label) }));
+  const named = [...cities, ...others];
+  const closest = Math.min(most, ...named.map(({ typos }) => typos));
+  return [...new Set(named.filter(({ typos }) => typos <= closest).map(({ label }) => label))];
+}
+
+/** Names on a bill that aren't the ones their utilities report under, and that aren't one zone's. */
 export const UTILITY_BRANDS: ReadonlyMap<string, readonly string[]> = new Map([
-  ['Ameren Missouri', ['Union Electric Co']],
-  ['Alliant', ['Interstate Power and Light Co', 'Wisconsin Power & Light Co']],
-  ['CMP', ['Central Maine Power Co']],
-  ['Con Ed', ['Consolidated Edison Co-NY Inc']],
-  ['Con Edison', ['Consolidated Edison Co-NY Inc']],
+  ['CoServ', ['Denton County Elec Coop, Inc']],
   [
     'Eversource',
     ['Connecticut Light & Power Co', 'NSTAR Electric Company', 'Public Service Co of NH'],
   ],
+  ['GVEC', ['Guadalupe Valley Elec Coop Inc']],
+  ['LCEC', ['Lee County Electric Coop, Inc']],
+  ['MDU', ['Montana-Dakota Utilities Co']],
   ['National Grid', ['Massachusetts Electric Co', 'Niagara Mohawk Power Corp.']],
   ['NYSEG', ['New York State Elec & Gas Corp']],
-  ['SWEPCO', ['Southwestern Electric Power Co']],
+  ['SECO', ['Sumter Electric Coop, Inc']],
   ['TNMP', ['Texas-New Mexico Power Co']],
-  ['We', ['Wisconsin Electric Power Co']],
   [
     'Xcel',
     [
@@ -685,23 +736,78 @@ export const UTILITY_BRANDS: ReadonlyMap<string, readonly string[]> = new Map([
 
 /** Words that say what a utility is, and not which one. */
 const UTILITY_WORDS = new Set(
-  'and assn association authority board city co company coop cooperative corp corporation county dba department dept district electric energies energy inc light lighting llc municipal of power public pud service services system the town utilities utility village water works'.split(
+  'and association authority board city co commission company cooperative corp corporation county dba department district electric energies energy inc light lighting llc member municipal of power public pud rural service services system the town utilities utility village water works'.split(
     ' ',
   ),
 );
 
-const ownWords = (name: string): string[] =>
+/** The ones that can also tell a place apart: `Garden City` isn't Garden Grove. */
+const PLACE_WORDS = new Set(['city', 'county', 'town', 'village']);
+
+/** Words that utilities, and people who name them, write in more than one way. */
+const UTILITY_FORMS: ReadonlyMap<string, string> = new Map([
+  ['assn', 'association'],
+  ['comm', 'commission'],
+  ['coop', 'cooperative'],
+  ['dept', 'department'],
+  ['elec', 'electric'],
+  ['emc', 'electric member'],
+  ['membership', 'member'],
+  ['pub', 'public'],
+  ['serv', 'service'],
+  ['util', 'utility'],
+  ['utils', 'utilities'],
+]);
+
+const COMPANY_AT_END = /(?: (?:co|company|corp|corporation|inc|llc))+$/;
+
+/** `jackson electric member` for `Jackson EMC` and for `Jackson Electric Membership Corporation`. */
+const utilityForm = (name: string): string[] =>
   normalizeName(name)
+    .replace(/\be m c\b/, 'emc')
+    .replace(COMPANY_AT_END, '')
     .split(' ')
-    .filter((word) => word !== '' && !UTILITY_WORDS.has(word));
+    .flatMap((word) => (UTILITY_FORMS.get(word) ?? word).split(' '));
+
+/** `Georgia Power` for `Georgia Power Company`. `undefined` when the text has no such end. */
+export function withoutCompany(text: string): string | undefined {
+  const name = normalizeName(text);
+  const bare = name.replace(COMPANY_AT_END, '');
+  return bare === name || bare === '' ? undefined : bare;
+}
+
+const ownWords = (name: string): string[] =>
+  utilityForm(name).filter((word) => word !== '' && !UTILITY_WORDS.has(word));
+
+interface IndexedUtility {
+  /** Its name up to the end of each word. The last one is all of it. */
+  beginnings: readonly string[];
+  own: readonly string[];
+  row: UtilityRow;
+}
 
 interface UtilityIndex {
-  /** By the words of the brand, run together. */
+  /** By the name, run together. */
   brands: ReadonlyMap<string, readonly string[]>;
-  words: readonly { row: UtilityRow; words: ReadonlySet<string> }[];
+  utilities: readonly IndexedUtility[];
 }
 
 let utilityIndex: UtilityIndex | undefined;
+
+function utilities(): UtilityIndex {
+  utilityIndex ??= {
+    brands: new Map([...UTILITY_BRANDS].map(([brand, names]) => [ownWords(brand).join(''), names])),
+    utilities: utilityRows().map((row) => {
+      const words = utilityForm(row.name.replace(/^the /i, ''));
+      return {
+        beginnings: words.map((_, index) => words.slice(0, index + 1).join(' ')),
+        own: ownWords(row.name),
+        row,
+      };
+    }),
+  };
+  return utilityIndex;
+}
 
 /** `Village of Akron` is the town's own, and `Duke Energy Carolinas` isn't Duke, Oklahoma's. */
 export const isLocalUtility = ({ name }: UtilityRow): boolean =>
@@ -709,27 +815,50 @@ export const isLocalUtility = ({ name }: UtilityRow): boolean =>
     normalizeName(name),
   );
 
-/** Utilities with every word of this name, leaving out words like `Electric` and `Company`. */
-export function utilitiesNamed(text: string): readonly UtilityRow[] {
+/**
+ * Utilities by a name people use. `named` ones begin with it, as written or without words such as
+ * `Electric` and `Company`. `inside` ones only have it somewhere: `Loudoun` in `Fort Loudoun Electric`.
+ */
+export function utilitiesNamed(text: string): { inside: UtilityRow[]; named: UtilityRow[] } {
   const asked = ownWords(text);
-  if (asked.length === 0) return [];
-  utilityIndex ??= {
-    brands: new Map([...UTILITY_BRANDS].map(([brand, names]) => [ownWords(brand).join(''), names])),
-    words: utilityRows().map((row) => ({ row, words: new Set(ownWords(row.name)) })),
-  };
-  const branded = utilityIndex.brands.get(asked.join(''));
-  return utilityIndex.words.flatMap(({ row, words }) =>
-    (branded ? branded.includes(row.name) : asked.every((word) => words.has(word))) ? [row] : [],
+  if (asked.length === 0) return { inside: [], named: [] };
+  const index = utilities();
+  const rowsOf = (entries: readonly IndexedUtility[]) => entries.map(({ row }) => row);
+  const branded = index.brands.get(asked.join(''));
+  if (branded) {
+    const own = index.utilities.filter(({ row }) => branded.includes(row.name));
+    return { inside: [], named: rowsOf(own) };
+  }
+  const written = utilityForm(text).join(' ');
+  const begun = index.utilities.filter(({ beginnings }) => beginnings.includes(written));
+  if (begun.length > 0) return { inside: [], named: rowsOf(begun) };
+
+  const phrase = ` ${normalizeName(text)} `;
+  const hasPlaceWord = phrase.split(' ').some((word) => PLACE_WORDS.has(word));
+  const worded = index.utilities.filter(
+    ({ own, row }) =>
+      asked.every((word) => own.includes(word)) &&
+      (!hasPlaceWord || ` ${normalizeName(row.name)} `.includes(phrase)),
   );
+  const { inside = [], named = [] } = Object.groupBy(worded, ({ own }) =>
+    asked.every((word, index) => own[index] === word) ? 'named' : 'inside',
+  );
+  return { inside: rowsOf(inside), named: rowsOf(named) };
 }
 
 /** Whether a text is a brand, or all that sets a utility's name apart: `Portland General`. */
-export function isUtilityInFull(text: string, rows: readonly UtilityRow[]): boolean {
-  const asked = new Set(ownWords(text));
+export function isUtilityInFull(text: string): boolean {
+  const asked = ownWords(text);
+  if (asked.length === 0) return false;
+  const written = utilityForm(text).join(' ');
+  const index = utilities();
   return (
-    rows.length > 0 &&
-    (utilityIndex?.brands.has(ownWords(text).join('')) === true ||
-      rows.some(({ name }) => new Set(ownWords(name)).symmetricDifference(asked).size === 0))
+    index.brands.has(asked.join('')) ||
+    index.utilities.some(
+      ({ beginnings, own }) =>
+        beginnings.at(-1) === written ||
+        new Set(own).symmetricDifference(new Set(asked)).size === 0,
+    )
   );
 }
 

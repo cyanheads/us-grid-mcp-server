@@ -148,6 +148,13 @@ async function explainNothing(query: string, filter: Filter, call: CallScope) {
   if (found.kind === 'not_found' && found.why !== 'no_match') {
     return { why: found.why, guidance: found.guidance };
   }
+  if (found.kind === 'ambiguous') {
+    const names = found.candidates.map(({ id }) => id).join('; ');
+    return {
+      why: 'no_match' as const,
+      guidance: `Nothing has this name. Names spelled much like it: ${names}. Search for one of those.`,
+    };
+  }
   return {
     why: 'no_match' as const,
     guidance:

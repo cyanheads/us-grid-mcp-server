@@ -317,6 +317,12 @@ describe('a search that finds nothing', () => {
       /^This name matches only these kinds: .*load_zone.*\. Drop types to see them\.$/,
     ],
     ['at all', { query: 'Xyzzyville' }, 'no_match', /^No hub, zone, city, county, or node matches/],
+    [
+      'spelled that way',
+      { query: 'Pheonix' },
+      'no_match',
+      /^Nothing has this name\. Names spelled much like it: Phoenix, AZ\. Search for one of those\.$/,
+    ],
   ])('%s says so, and what to change', async (_, input, why, guidance) => {
     const found = foundIn(await openSome().run(findLocationsTool, input));
     expect(found).toMatchObject({ outcome: 'not_found', matches: [], total: 0, why });

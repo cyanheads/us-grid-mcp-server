@@ -59,6 +59,12 @@ const labelOf = ({ county, state }: CountyRow): string => {
   return `${county} ${state === 'LA' ? 'Parish' : 'County'}, ${state}`;
 };
 
+/** What a caller is offered of some candidates: those with a price, or the first when none has one. */
+function onlyPriced(answers: readonly string[]): string[] {
+  const priced = answers.filter((answer) => !answer.startsWith('no_market'));
+  return priced.length > 0 ? priced : answers.slice(0, 1);
+}
+
 describe('every name of', () => {
   it('a trading point finds it', async () => {
     const rows = TRADING_POINTS.filter(({ type }) => type !== 'interface').flatMap((point) =>
@@ -95,7 +101,7 @@ describe('every name of', () => {
     expect(await wrongOnes(rows, 'region')).toEqual([]);
   });
 
-  it('an ambiguous name gives all of its candidates', async () => {
+  it('an ambiguous name gives all of its candidates, for a price those that have one', async () => {
     for (const want of ['price', 'region'] satisfies Want[]) {
       const found = await answers(
         AMBIGUOUS_NAMES.map(({ text }) => text),
@@ -103,10 +109,17 @@ describe('every name of', () => {
       );
       for (const [index, row] of AMBIGUOUS_NAMES.entries()) {
         const answer = found[index];
-        const ids = answer?.kind === 'ambiguous' ? answer.candidates.map(({ id }) => id) : [];
+        // An answer without candidates speaks for itself: none of them has a price.
+        const ids =
+          answer?.kind === 'ambiguous'
+            ? answer.candidates.map(({ id }) => id)
+            : row[want].slice(0, 1);
         // `PJM:DOM` in the table can come back as `DOM`, so both are compared by what they give.
         const [offered, listed] = [await answers(ids, want), await answers(row[want], want)];
-        expect([row.text, ...offered.map(brief)]).toEqual([row.text, ...listed.map(brief)]);
+        expect([row.text, ...offered.map(brief)]).toEqual([
+          row.text,
+          ...onlyPriced(listed.map(brief)),
+        ]);
       }
     }
   });
@@ -136,12 +149,11 @@ describe('every named area', () => {
       const wrong = texts.flatMap(({ name, row }, index) => {
         const answer = found[index];
         const listed = readAll(row[want]);
-        // Where nothing has a price, the first speaks for all.
-        const isOne = listed.every((text) => text.startsWith('no_market')) || listed.length === 1;
         const got =
           answer?.kind === 'ambiguous' ? readAll(offered[index] ?? []) : [answer && brief(answer)];
-        const expected = isOne ? listed.slice(0, 1) : listed;
-        return got.join() === expected.join() ? [] : [`${name}: ${answer && brief(answer)}`];
+        return got.join() === onlyPriced(listed).join()
+          ? []
+          : [`${name}: ${answer && brief(answer)}`];
       });
       expect(wrong).toEqual([]);
     }

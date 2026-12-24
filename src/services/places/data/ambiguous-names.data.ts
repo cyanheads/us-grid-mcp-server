@@ -110,4 +110,69 @@ export const AMBIGUOUS_NAMES: readonly AmbiguousNameRow[] = [
     price: ['MISO:0001', 'PSCO', 'SWPP:SPS'],
     region: ['MISO:0001', 'PSCO', 'SWPP:SPS'],
   },
+  {
+    // Missouri, and Illinois.
+    text: 'Ameren',
+    price: ['MISO:0035', 'MISO:0004'],
+    region: ['MISO:0035', 'MISO:0004'],
+  },
+  {
+    // Wisconsin, and Iowa.
+    text: 'Alliant',
+    price: ['MISO:0027', 'MISO:0035'],
+    region: ['MISO:0027', 'MISO:0035'],
+  },
+  {
+    text: 'Alliant Energy',
+    price: ['MISO:0027', 'MISO:0035'],
+    region: ['MISO:0027', 'MISO:0035'],
+  },
+  {
+    // New York City, and Westchester County.
+    text: 'Con Ed',
+    price: ['N.Y.C.', 'DUNWOD', 'MILLWD'],
+    region: ['NYIS:ZONJ', 'NYIS:ZONI', 'NYIS:ZONH'],
+  },
+  {
+    text: 'Con Edison',
+    price: ['N.Y.C.', 'DUNWOD', 'MILLWD'],
+    region: ['NYIS:ZONJ', 'NYIS:ZONI', 'NYIS:ZONH'],
+  },
+  {
+    text: 'Consolidated Edison',
+    price: ['N.Y.C.', 'DUNWOD', 'MILLWD'],
+    region: ['NYIS:ZONJ', 'NYIS:ZONI', 'NYIS:ZONH'],
+  },
+  {
+    text: 'Exelon',
+    price: ['COMED', 'PECO', 'BGE', 'PEPCO', 'DPL', 'AECO'],
+    region: ['PJM:CE', 'PJM:PE', 'PJM:BC', 'PJM:PEP', 'PJM:DPL', 'PJM:AE'],
+  },
+  {
+    text: 'FirstEnergy',
+    price: ['ATSI', 'JCPL', 'PJM:APS', 'PENELEC', 'METED'],
+    region: ['PJM:ATSI', 'PJM:JC', 'PJM:AP', 'PJM:PN', 'PJM:ME'],
+  },
+  {
+    // Indianapolis, or Interstate Power and Light in Iowa.
+    text: 'IPL',
+    price: ['MISO:0006', 'MISO:0035'],
+    region: ['MISO:0006', 'MISO:0035'],
+  },
+  {
+    // The generation and transmission cooperative, or the one in north Georgia.
+    text: 'Tri-State',
+    price: ['SWPW_HUB', 'PSCO', 'ELAP_PNM-APND', 'TVA'],
+    region: ['SWPW', 'PSCO', 'PNM:TSGT', 'TVA'],
+  },
+  {
+    text: 'Tri-State Generation',
+    price: ['SWPW_HUB', 'PSCO', 'ELAP_PNM-APND'],
+    region: ['SWPW', 'PSCO', 'PNM:TSGT'],
+  },
+  {
+    text: 'Tri-State Generation and Transmission',
+    price: ['SWPW_HUB', 'PSCO', 'ELAP_PNM-APND'],
+    region: ['SWPW', 'PSCO', 'PNM:TSGT'],
+  },
 ];

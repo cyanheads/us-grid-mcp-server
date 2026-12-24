@@ -101,8 +101,8 @@ const COUNTIES: Row[] = [
   ['Orleans Parish, LA', hubsFrom('LOUISIANA.HUB'), 'region MISO'],
   // A county in New England never picks a zone.
   ['Suffolk County, MA', ISONE_POINTS, 'region ISNE'],
-  // Five authorities in EIA-861's rows for it, Chelan PUD in the mountains included.
-  ['King County, WA', 'one of BPAT, CHPD, PSEI, SCL, TPWR', 'one of BPAT, CHPD, PSEI, SCL, TPWR'],
+  // Five authorities in EIA-861's rows for it, Chelan PUD in the mountains included, which has no price.
+  ['King County, WA', 'one of BPAT, PSEI, SCL, TPWR', 'one of BPAT, CHPD, PSEI, SCL, TPWR'],
   // The city first, and the county by its own word.
   ['Roanoke, VA', 'price_not_covered PJM', 'region PJM'],
   ['Norfolk City, VA', 'price_not_covered PJM', 'region PJM'],
@@ -151,7 +151,7 @@ const AMBIGUOUS: Row[] = [
     'one of DLAP_SCE-APND, ELAP_LADWP-APND, LOUISIANA.HUB, SPPSOUTH_HUB',
     'one of CISO:SCE, LDWP, MISO, SWPP',
   ],
-  ['SC', 'one of EIA:SC, CPLE, DUK, SCEG', 'one of EIA:SC, CPLE, DUK, SCEG'],
+  ['SC', 'no_market SC', 'one of EIA:SC, CPLE, DUK, SCEG'],
 ];
 
 const CITIES: Row[] = [

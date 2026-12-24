@@ -241,6 +241,20 @@ export const NAMED_AREAS: readonly NamedAreaRow[] = [
     note: 'The first is for the Panhandle of Texas, and FPL for that of Florida.',
   },
 
+  {
+    names: [
+      ...[
+        'CenterPoint Energy',
+        'CenterPoint Energy Houston',
+        'CenterPoint Energy Houston Electric',
+      ],
+      'Houston Lighting and Power',
+    ],
+    region: ['ERCO:COAS'],
+    price: ['LZ_HOUSTON'],
+    note: "CenterPoint's customers in Indiana are in MISO:0006.",
+  },
+
   // ---- California ----
   {
     names: ['Northern California', 'North California', 'NorCal'],
@@ -378,6 +392,12 @@ export const NAMED_AREAS: readonly NamedAreaRow[] = [
   },
 
   // ---- New England ----
+  {
+    names: ['Versant', 'Versant Power', 'Emera Maine', 'Bangor Hydro'],
+    region: ['ISNE:4001'],
+    price: ['.Z.MAINE'],
+    note: "Versant's customers in the far north of Maine are on New Brunswick's system, which isn't covered.",
+  },
   {
     names: ['Cape Cod', 'Cape Cod and the Islands'],
     states: ['MA'],

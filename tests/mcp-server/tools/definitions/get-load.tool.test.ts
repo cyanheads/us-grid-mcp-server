@@ -570,7 +570,7 @@ describe('a source that fails', () => {
 
 describe('a region as people type or paste it', () => {
   it.each([
-    ['NYIS', ['Con Edison', 'ConEd', 'Con Ed', 'Consolidated Edison', 'NYISO', 'New York State']],
+    ['NYIS', ['New York ISO', 'NYISO', 'New York State', 'NYSEG']],
     ['NYIS:ZONJ', ['New York, NY', 'New York City', 'N.Y.C.', 'Zone J', 'zone‑j', 'NYIS:ZONJ']],
     ['CISO:PGAE', ['PG&E', 'Pacific Gas and Electric', 'San José, CA', 'San Jose\u0301, CA']],
     ['ERCO:NCEN', ['Ft. Worth, TX', 'Fort Worth', 'Dallas–Fort Worth', 'Dallas-Fort Worth']],

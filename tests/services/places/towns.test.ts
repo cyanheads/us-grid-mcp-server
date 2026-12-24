@@ -134,14 +134,11 @@ describe('a town without its state', () => {
 
 describe('a utility', () => {
   it.each([
-    ['Con Edison', 'NYIS'],
-    ['ConEd', 'NYIS'],
-    ['Entergy', 'MISO'],
     ['Oncor Electric Delivery', 'ERCO'],
-    ['DTE Energy', 'MISO'],
     ['Eversource', 'ISNE'],
-    ['We Energies', 'MISO'],
-    ['Ameren', 'MISO'],
+    ['NYSEG', 'NYIS'],
+    ['Pedernales Electric', 'ERCO'],
+    ['Rappahannock Electric', 'PJM'],
   ])('%s is in %s', async (text, key) => {
     expect(await ask(text)).toMatchObject({
       kind: 'region',
@@ -159,10 +156,8 @@ describe('a utility', () => {
     ['Westar', 'region SWPP:WR'],
     ['TNMP', 'region ERCO'],
     ['Oncor', 'region ERCO'],
-    ['CMP', 'region ISNE'],
     ['AEP Ohio', 'region PJM:AEP'],
     ['AEP Texas', 'region ERCO'],
-    ['Ameren Missouri', 'region MISO'],
     ['Cal ISO', 'region CISO'],
     ['Cal-ISO', 'region CISO'],
   ])('goes by its everyday name: %s is %s', async (text, expected) => {

@@ -53,7 +53,7 @@ const PARTS_OF_THE_COUNTRY: Row[] = [
   ],
   // One authority, whose prices need a key.
   ['Mid-Atlantic', 'price_not_covered PJM', 'region PJM'],
-  ['Front Range', 'one of PSCO, SWPW_HUB', 'one of PSCO, SWPW'],
+  ['Front Range', 'one of SWPW_HUB', 'one of PSCO, SWPW'],
   ['Great Plains', 'one of SPPNORTH_HUB, SPPSOUTH_HUB', 'one of SWPP, SPA'],
   // Already the name of a market.
   [
@@ -179,7 +179,7 @@ describe('what an area’s answer says', () => {
       'The parts served by GCPD, DOPD, and CHPD have no market price.',
     );
     expect(await said('Carolinas', 'price')).toContain(
-      '"Carolinas" takes in DUK, CPLE, EIA:SC, SCEG, and CPLW, and none of them has a market price.',
+      'None of DUK, CPLE, EIA:SC, SCEG, and CPLW has a market price.',
     );
   });
 

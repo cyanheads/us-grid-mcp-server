@@ -460,8 +460,8 @@ describe('a list of regions', () => {
   });
 
   it.each([
-    'Con Edison',
-    'ConEd',
+    'New York ISO',
+    'NYSEG',
     'N.Y.C.',
     '“New York City”',
     'NEW\u00a0YORK',

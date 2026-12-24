@@ -587,7 +587,7 @@ A text that is wholly a state's name or two-letter code (`DC` included, and `US-
 
 `named-areas.data.ts` comes first in the lookup. It holds about 80 areas that people name and no source reports by that name: parts of the country (`the Northwest`, `Carolinas`), and parts of a state (`West Texas`, `Bay Area`, `Upstate New York`). Each row lists its candidates for a region and for a price, with a `note` on what they leave out or take in.
 
-- **One candidate answers**, with a note on what the text was taken for: `"Bay Area" was taken for California ISO, Pacific Gas and Electric.` Several are `ambiguous`. When none has a market price, the answer is `no_market` and names them all.
+- **One candidate answers**, with a note on what the text was taken for: `"Bay Area" was taken for California ISO, Pacific Gas and Electric.` Several are `ambiguous`.
 - **Members.** Parts of the country come from the regions in EIA's reference tables, without authorities that only generate, the largest first by average demand. Where people mean more than EIA's region of that name, the row takes several and says so: `Southeast` is EIA's Southeast, Tennessee, Carolinas, and Florida. In a part of a state, the one that serves most of it comes first.
 - **Matching** ignores a leading `the`, reads `N` or `SW` in front as a direction, and takes a state's code for its name (`Western NY`). A row with `states` also matches with one of them (`Cape Cod, MA`), after the towns of that state.
 - **A town of the same name** is in the note or guidance as text that works: `For the town, send "Southeast, NY".`
@@ -595,7 +595,7 @@ A text that is wholly a state's name or two-letter code (`DC` included, and `US-
 
 ### Names with two meanings
 
-`ambiguous-names.data.ts` is checked after the named areas and before step 1, and always returns `ambiguous` with its listed candidates. It holds direction words that are IDs or parts of hub names (`West`, `North`, `South`, `West hub`, `North hub`, `South hub`), `Texas hub` (MISO's `TEXAS.HUB` or ERCOT's hubs), `LA`, and `SC`. The offline data check fails when a bare ID, alias, or state name or code has a second meaning and isn't listed here.
+`ambiguous-names.data.ts` is checked after the named areas and before step 1, and always returns `ambiguous` with its listed candidates. It holds direction words that are IDs or parts of hub names (`West`, `North`, `South`, `West hub`, `North hub`, `South hub`), `Texas hub` (MISO's `TEXAS.HUB` or ERCOT's hubs), `LA`, `SC`, and utilities over several zones or authorities. The offline data check fails when a bare ID, alias, or state name or code has a second meaning and isn't listed here.
 
 ### Steps
 
@@ -609,11 +609,13 @@ The first step that matches wins, and `matched_on` reports it. `matched_name` gi
 | 4 | `city` | `<name>, ST` for any other town in the Census Bureau's lists, by the counties it is in. `matched_name` names them: `Akron, OH (Summit County)` | utilities in those counties belong to more than one authority |
 | 5 | `county` | `<name> County`, `Parish`, or `<name>, ST` with no city or town of that name. An independent city's row (`Norfolk City`) also matches its bare name | no state was given and several states have the county (432 names do); or utilities there belong to more than one authority (1,082 of 3,106 counties) |
 | 6 | `id` | An exact ID in a node list, for prices only | it is in two markets' lists, a border point included (`MHEB`) |
-| 7 | `city`, `utility` | A town with no state, or a utility by the words of its name, leaving out words like `Electric` and `Company` (`Con Edison`, `Entergy`) | several states have the town; the utility is in several authorities; both match |
+| 7 | `city`, `utility`, `county` | A town with no state; a utility whose name begins with the text, as written or without words like `Electric` and `Company` (`Eversource`, `Jackson EMC`); or a county by its bare name (`Loudoun`) | several states have the town or the county; the utility is in several authorities; a town and a county elsewhere share the name (`Buncombe`); the text is only inside a utility's name |
 | 8 | `node_name` | Every query word starts a word of a location's name or ID, or all of them run together do, for prices only | **always**, even with one hit; what step 7 found comes first |
 
 - **A word match in a node list never resolves by itself.** The lists hold thousands of plant and substation names, so an unlisted town would otherwise price a node in another state.
 - **Words in node names.** A name or ID splits at anything that isn't a letter or digit, periods included, and a query word of three characters or fewer has to be a whole word: `LIPA` isn't in `AMIL.IP.AZ`. A word also starts after a utility's code that runs into it in SPP's IDs (`OKGEREDBUD1`) and after `LNODE` or `GNODE` in CAISO's. When the text names a state, only the markets that serve it are searched. A utility named in full, or by its brand, answers before any node is looked for.
+- **Utilities.** The large ones that lie in one zone are aliases of it (`DTE` is `MISO:0027`, `RG&E` is `NYIS:ZONB`, `Ohio Edison` is `PJM:ATSI`), because the whole market would be a much larger area than the one asked for. Those over several zones are in the table of ambiguous names (`Con Edison`, `FirstEnergy`, `Ameren`). The rest go by their name on Form EIA-861 or by `UTILITY_BRANDS`. A company's ending is dropped (`Georgia Power Company`), and `elec`, `coop`, and `EMC` count as the words they stand for. A utility that only has the text somewhere in its name is a candidate and never the answer: `Loudoun` isn't Fort Loudoun Electric in Tennessee.
+- **Several candidates for a price** are only those that have one. The guidance names the areas left out (`The parts served by PSCO have no market price.`). One that is left stays a candidate, since the text also meant the others. When none has a price the answer is `no_market` with a note that names them all, and when the only market among them is PJM without a key it is `price_not_covered`.
 - **A region asked for by a price point** (`SP15`, `HB_WEST`) is all of its authority. When the point has no sub-region and the authority has some, a `note` says so and lists them.
 - **An authority asked for a price** gives its trading point when it has exactly one (`PSEI`, `SWPW`), `ambiguous` with its hubs and zones when it has several, and `no_market` when it has none. `PGE` is Portland General Electric, with a note that Pacific Gas and Electric is `PGAE`; `PG&E` is an alias of `PGAE`.
 - **Cities.** For prices, a city gives its load zone, the price paid by load there, with the hub under `alternates`. `Houston` is `LZ_HOUSTON`; `Houston hub` is `HB_HOUSTON` by alias. Areas inside one state (`Long Island`, `Brooklyn`) are city rows or city aliases, so they also work with a state.
@@ -636,11 +638,13 @@ The first step that matches wins, and `matched_on` reports it. `matched_name` gi
 | `state_mismatch` | `<City> is in <states>, not <state>. Use one of those, or add "County" to search counties.` |
 | `county_needs_name` | `Counties need a name and a state, such as "Cook County, IL".` |
 | `no_bounds` | `East Tennessee is a part of Tennessee with no bounds of its own here. Send a city or county in it with the state, or "Tennessee" for all of it.` |
-| `outside_lower_48` | `Alaska, Hawaii, US territories, Canada, and Mexico are not covered.` Also for the largest cities there by name alone (`Honolulu`, `Toronto`), unless a town in the Lower 48 has the name |
+| `outside_lower_48` | `Alaska, Hawaii, US territories, Canada, and Mexico are not covered.` Also for the largest cities there by name alone (`Honolulu`, `Toronto`), with the text that gives a town in the Lower 48 of that name: `For the town, send "Anchorage, KY".` |
 | `market_mismatch` (`usgrid_find_locations`, or a prefix) | `This name exists in <market>, not <market>. Drop the market or change it.` |
 | `not_a_name` | `ZIP codes and coordinates can't be looked up. Send a city or county with its state, such as "Seattle, WA" or "King County, WA".` |
 | `too_short` | `Give at least two letters or digits.` |
 | `whole_country` (`US`, `USA`, `Lower 48`) | `There is no figure for the whole country. Ask for regions, such as "PJM", "MISO", and "Texas". usgrid_list_reference with topic "regions" lists them all.` |
+
+**Misspellings.** A name that nothing matches, or that no place in its state has, is compared with the cities of `cities.data.ts` and the states, or with the towns of its state when it has one. The closest ones with one typo between, or two in a name of nine letters or more, come back as `ambiguous` candidates: `Pheonix` offers `Phoenix, AZ`. A swap of two neighbors is one typo. Names under five letters get no guess, and a guess is never an answer by itself, even when it is the only one.
 
 Region text comes from the caller, so `requested` is echoed as data and escaped in `content[]`.
 
@@ -653,7 +657,7 @@ All live in `src/services/places/data/` as TypeScript modules, so `tsc` puts the
 | `trading-points.data.ts` | about 80, plus PJM's | about 15 KB | `id`, `name`, `type`, `market`, `marketTypes`, `authority`, `subRegion?`, `aliases[]`, `scan` | By hand. Check: every ID returns a price for a recent hour in each of its `marketTypes`. Being in the operator's list isn't enough: 10 of CAISO's 34 western load points return nothing |
 | `cities.data.ts` | about 290 | about 85 KB | `city`, `state`, `aliases[]`, `sameNameIn[]`, `candidates[]` of `{ authority, subRegion?, pointId?, hubId? }`, `checkedUrl`, `checkedOn` | By hand against each operator's zone map. `sameNameIn` lists other states with a city of that name and at least 50,000 people. Check: every `pointId`, `hubId`, and authority exists in the other tables |
 | `named-areas.data.ts` | about 80 | 20 KB | `names[]`, `region[]`, `price[]` (candidate IDs), `states[]?`, `note?` | By hand, from EIA's reference tables and the operators' zone maps. Check: every ID resolves, and no name is also another table's |
-| `ambiguous-names.data.ts` | about 15 | 1 KB | `text`, `price[]`, `region[]` (candidate IDs) | By hand. Check: covers every collision, as above |
+| `ambiguous-names.data.ts` | about 35 | 4 KB | `text`, `price[]`, `region[]` (candidate IDs) | By hand. Check: covers every collision, as above |
 | `regions.data.ts` | 60, plus retired codes | about 10 KB | `id`, `name`, `aliases[]`, `timeZone`, `market?`, `note?` | Codes from the EIA files; names and zones from `EIA930_Reference_Tables.xlsx` on EIA's About page (not read yet). Check: each zone gives the offset between the file's local and UTC columns, in July and in December. `MISO` and `LGEE` stay at UTC−5 all year |
 | `sub-regions.data.ts` | 89 | about 6 KB | `authority`, `id`, `name`, `aliases[]` | same |
 | `counties.data.ts` | 3,106 | 76 KB, plus 75 KB of utilities | `state\|county\|AUTH:utility,utility;AUTH:…`, and `utility\|AUTH,AUTH` | Generated from the Form EIA-861 zip (4.8 MB, 2025 data) |
