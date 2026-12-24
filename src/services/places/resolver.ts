@@ -285,23 +285,28 @@ interface Served {
   utilities: readonly string[];
 }
 
+const ON_NEW_BRUNSWICK = "on New Brunswick's system, which isn't covered";
+
 /** The covered authorities of some counties, and a note on parts on another country's system. */
 function readCounties(rows: readonly CountyRow[]): { note?: string; served: Served[] } {
   const served = new Map<string, { region: RegionMatch; utilities: Set<string> }>();
   const notes: string[] = [];
   for (const row of rows) {
-    const outside = new Set<string>();
-    for (const { authority, utilities } of row.authorities) {
-      const region = findRegion(authority);
-      const known = served.get(authority)?.utilities ?? (region ? new Set<string>() : outside);
+    const { covered = [], outside = [] } = Object.groupBy(row.authorities, ({ authority }) =>
+      findRegion(authority) ? 'covered' : 'outside',
+    );
+    for (const { authority, utilities } of covered) {
+      const known = served.get(authority)?.utilities ?? new Set<string>();
       for (const utility of utilities) known.add(utility);
-      if (region) served.set(authority, { region, utilities: known });
+      served.set(authority, { region: regionOf(authority), utilities: known });
     }
-    if (outside.size > 0) {
-      notes.push(
-        `Part of ${countyLabel(row)} is on New Brunswick's system, which isn't covered: customers there of ${list(outside)}.`,
-      );
-    }
+    if (outside.length === 0) continue;
+    const customersOf = list(outside.flatMap(({ utilities }) => utilities));
+    notes.push(
+      covered.length === 0
+        ? `${countyLabel(row)} is ${ON_NEW_BRUNSWICK}.`
+        : `Part of ${countyLabel(row)} is ${ON_NEW_BRUNSWICK}: customers there of ${customersOf}.`,
+    );
   }
   return {
     served: Array.from(served.values(), ({ region, utilities }) => ({
@@ -630,9 +635,7 @@ export function createPlaceResolver({ operators }: PlaceResolverDeps): PlaceReso
     if (others.length === 0) {
       const isPartOutside = countiesIn(code).some((row) => readCounties([row]).note !== undefined);
       const alone = own && `${matchedName} alone is ${regionText(own)}.`;
-      const outside = isPartOutside
-        ? `Part of ${matchedName} is on New Brunswick's system, which isn't covered.`
-        : undefined;
+      const outside = isPartOutside ? `Part of ${matchedName} is ${ON_NEW_BRUNSWICK}.` : undefined;
       return answerRegion(withNote(withNote(main, alone), outside), matched, want);
     }
     const city = citiesNamed(matchedName)[0];
@@ -668,13 +671,13 @@ export function createPlaceResolver({ operators }: PlaceResolverDeps): PlaceReso
     return answerPlace(place, { matchedName, matchedOn: 'id' }, want);
   }
 
-  /** `Georgia Power`, and `Georgia Power Company` for it. */
-  function byAlias(text: string, want: Want): Resolution | undefined {
-    const bare = withoutCompany(text);
-    return byExactAlias(text, want) ?? (bare === undefined ? undefined : byExactAlias(bare, want));
+  /** `Georgia Power Company`, for `Georgia Power`. */
+  function byCompany(text: string, want: Want): Resolution | undefined {
+    const name = withoutCompany(text);
+    return name === undefined ? undefined : (byAmbiguousName(name, want) ?? byAlias(name, want));
   }
 
-  function byExactAlias(text: string, want: Want): Resolution | undefined {
+  function byAlias(text: string, want: Want): Resolution | undefined {
     const market = parseOperatorId(text);
     if (market && want === 'price') {
       // SPP runs two authorities, so its name covers more points than either code.
@@ -781,7 +784,10 @@ export function createPlaceResolver({ operators }: PlaceResolverDeps): PlaceReso
     );
   }
 
-  /** One authority answers. Several are candidates, and `why` begins their guidance. */
+  /**
+   * One authority answers. Several are candidates, and `why` begins their guidance. With none, `note`
+   * says where the place is instead.
+   */
   function answerServed(
     { note, served }: { note?: string; served: readonly Served[] },
     matched: Matched,
@@ -789,7 +795,7 @@ export function createPlaceResolver({ operators }: PlaceResolverDeps): PlaceReso
     { pick, state, why }: { pick?: string; state?: string; why: string },
   ): Resolution | undefined {
     const [only, ...others] = served;
-    if (!only) return;
+    if (!only) return note === undefined ? undefined : notFound('not_covered', note);
     const region = withNote(only.region, note);
     if (others.length === 0) {
       return answerRegion(region, matched, want, { state, utilities: only.utilities });
@@ -871,8 +877,14 @@ export function createPlaceResolver({ operators }: PlaceResolverDeps): PlaceReso
 
   function byUtility(rows: readonly UtilityRow[], want: Want): Resolution | undefined {
     const names = list(rows.map(({ name }) => name));
+    const served = readUtilities(rows);
     return answerServed(
-      { served: readUtilities(rows) },
+      {
+        served,
+        ...(served.length === 0 && {
+          note: `${names} ${rows.length > 1 ? 'are' : 'is'} ${ON_NEW_BRUNSWICK}.`,
+        }),
+      },
       { matchedName: names, matchedOn: 'utility' },
       want,
       { why: 'These utilities are in several authorities.' },
@@ -906,7 +918,8 @@ export function createPlaceResolver({ operators }: PlaceResolverDeps): PlaceReso
   /** `the Twin Cities`. Only listed names, since `The Dalles` is a town and `Dalles` is none. */
   function byNameAfterThe(text: string, want: Want): Resolution | undefined {
     const name = withoutThe(text);
-    return name === text ? undefined : (byAlias(name, want) ?? byCity(name, want));
+    if (name === text) return;
+    return byAlias(name, want) ?? byCompany(name, want) ?? byCity(name, want);
   }
 
   /** The first step that matches wins. */
@@ -928,6 +941,8 @@ export function createPlaceResolver({ operators }: PlaceResolverDeps): PlaceReso
       (split?.isInFull ? explainPart(text) : undefined) ??
       // With its state before without: run together, `Victor IA` is Victoria.
       (split && byPlaceInState(split, want)) ??
+      // After the towns of Colorado, which `CO` also stands for.
+      byCompany(text, want) ??
       byCity(text, want) ??
       byCounty(text, want) ??
       // `Cook Co.` is in Colorado only if Colorado has one.

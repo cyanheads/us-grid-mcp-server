@@ -17,6 +17,7 @@ export type NotFoundWhy =
   | 'state_mismatch'
   | 'county_needs_name'
   | 'no_bounds'
+  | 'not_covered'
   | 'outside_lower_48'
   | 'market_mismatch'
   | 'not_a_name'

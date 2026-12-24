@@ -747,6 +747,7 @@ export function spelledLike(text: string): string[] {
 
 /** Names on a bill that aren't the ones their utilities report under, and that aren't one zone's. */
 export const UTILITY_BRANDS: ReadonlyMap<string, readonly string[]> = new Map([
+  ['CalPeco', ['Liberty Utilities']],
   ['CoServ', ['Denton County Elec Coop, Inc']],
   [
     'Eversource',
@@ -754,6 +755,7 @@ export const UTILITY_BRANDS: ReadonlyMap<string, readonly string[]> = new Map([
   ],
   ['GVEC', ['Guadalupe Valley Elec Coop Inc']],
   ['LCEC', ['Lee County Electric Coop, Inc']],
+  ['Liberty Utilities CalPeco', ['Liberty Utilities']],
   ['MDU', ['Montana-Dakota Utilities Co']],
   ['National Grid', ['Massachusetts Electric Co', 'Niagara Mohawk Power Corp.']],
   ['NYSEG', ['New York State Elec & Gas Corp']],

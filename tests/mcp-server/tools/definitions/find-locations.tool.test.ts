@@ -336,6 +336,7 @@ describe('a search that finds nothing', () => {
     ['77002', 'not_a_name'],
     ['29.76, -95.37', 'not_a_name'],
     ['Honolulu, HI', 'outside_lower_48'],
+    ['Presque Isle, ME', 'not_covered'],
   ])('for %j says why', async (query, why) => {
     const found = foundIn(await openSome().run(findLocationsTool, { query }));
     expect(found).toMatchObject({ outcome: 'not_found', why });

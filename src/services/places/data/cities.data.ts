@@ -654,6 +654,16 @@ export const CITIES: readonly CityRow[] = [
     checkedOn: '2026-12-23',
   },
   {
+    city: 'South Lake Tahoe',
+    state: 'CA',
+    aliases: [],
+    sameNameIn: [],
+    candidates: [{ authority: 'NEVP', pointId: 'ELAP_NEVP-APND' }],
+    checkedUrl:
+      'https://california.libertyutilities.com/uploads/CalPeco%20ALs/Liberty%20AL%20287-E%20Liberty%20Energy%20Supply%20RFP%20Public%20Version.pdf',
+    checkedOn: '2026-12-24',
+  },
+  {
     city: 'Stockton',
     state: 'CA',
     aliases: [],
@@ -1616,6 +1626,16 @@ export const CITIES: readonly CityRow[] = [
     checkedUrl:
       'https://usea.org/sites/default/files/event-file/501/OverviewPresentationDavidMcRee.pdf',
     checkedOn: '2026-12-23',
+  },
+  {
+    city: 'Asheville',
+    state: 'NC',
+    aliases: [],
+    sameNameIn: [],
+    candidates: [{ authority: 'CPLW' }],
+    checkedUrl:
+      'https://www.eia.gov/electricity/data/eia860m/archive/xls/october_generator2026.xlsx',
+    checkedOn: '2026-12-24',
   },
   {
     city: 'Raleigh',

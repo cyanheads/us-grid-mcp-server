@@ -57,6 +57,7 @@ import {
 import { AMBIGUOUS_NAMES } from '@/services/places/data/ambiguous-names.data.js';
 import { CITIES } from '@/services/places/data/cities.data.js';
 import { utilityRows } from '@/services/places/data/counties.data.js';
+import { NAMED_AREAS } from '@/services/places/data/named-areas.data.js';
 import { REGIONS } from '@/services/places/data/regions.data.js';
 import { SUB_REGIONS } from '@/services/places/data/sub-regions.data.js';
 import { TRADING_POINTS } from '@/services/places/data/trading-points.data.js';
@@ -212,6 +213,8 @@ function readTable<Column extends string>(
 // ---- Counties ----
 
 interface AuthorityOverride {
+  /** Only these, where a utility has areas on several systems. The form gives one code for them all. */
+  counties?: readonly string[];
   /** What the form says. An override whose code has changed there no longer applies. */
   from: readonly string[];
   states?: readonly string[];
@@ -221,6 +224,10 @@ interface AuthorityOverride {
   /** Where that is shown. */
   why: string;
 }
+
+const PLANTS_URL = `${EIA}/data/eia860m/archive/xls/october_generator2026.xlsx`;
+
+const NORTHERN_MAINE_URL = 'https://lldc.mainelegislature.org/Open/Rpts/hd9685_z99b26_2022.pdf';
 
 /** Codes on the form that are wrong today. */
 const OVERRIDES: readonly AuthorityOverride[] = [
@@ -290,6 +297,51 @@ const OVERRIDES: readonly AuthorityOverride[] = [
     why: "Eastern Interconnection: the form's Service_Territory sheet has only SWPP and MISO utilities around them",
   },
   {
+    // The form's counties for Duke Energy Progress fall in two blocks, with Duke Energy Carolinas
+    // between them. This is the western one. French Broad has no county outside it in the state.
+    utilities: [
+      { number: '3046', name: 'Duke Energy Progress - (NC)' },
+      { number: '6784', name: 'French Broad Elec Member Corp' },
+    ],
+    states: ['NC'],
+    counties: [
+      ...['Avery', 'Buncombe', 'Haywood', 'Henderson', 'Jackson', 'Madison', 'McDowell'],
+      ...['Mitchell', 'Rutherford', 'Yancey'],
+    ],
+    from: ['CPLE'],
+    to: ['CPLW'],
+    why: `Duke's batteries and solar plants in Buncombe and Madison are in CPLW in ${PLANTS_URL}, and https://energy.sc.gov/sites/energy/files/Documents/IRPs/PROGRESS2014IRP.pdf section 2 has the area around Asheville as one of its own`,
+  },
+  {
+    utilities: [{ number: '57483', name: 'Liberty Utilities' }],
+    states: ['CA'],
+    from: ['CISO'],
+    to: ['NEVP'],
+    why: `"Liberty's service area falls within NV Energy's Balancing Authority Area": https://california.libertyutilities.com/uploads/CalPeco%20ALs/Liberty%20AL%20287-E%20Liberty%20Energy%20Supply%20RFP%20Public%20Version.pdf, and its plant at Kings Beach is in NEVP in ${PLANTS_URL}`,
+  },
+  {
+    utilities: [{ number: '12199', name: 'Montana-Dakota Utilities Co' }],
+    states: ['MT'],
+    from: ['SWPP'],
+    to: ['MISO'],
+    why: `A local balancing authority within MISO that uses SPP's lines: https://mylrc.sdlegislature.gov/api/Documents/Required%20Report/267888.pdf, and all its plants in Montana are in MISO in ${PLANTS_URL}`,
+  },
+  {
+    // Its two districts are on two systems. Penobscot has some of each, and keeps both codes.
+    utilities: [{ number: '1179', name: 'Versant Power' }],
+    counties: ['Aroostook'],
+    from: ['ISNE'],
+    to: ['NBSO'],
+    why: `Its Maine Public District is on New Brunswick's system, and not connected to New England's: ${NORTHERN_MAINE_URL}`,
+  },
+  {
+    utilities: [{ number: '1179', name: 'Versant Power' }],
+    counties: ['Hancock', 'Piscataquis', 'Waldo', 'Washington'],
+    from: ['NBSO'],
+    to: ['ISNE'],
+    why: `New Brunswick's system reaches only Aroostook, Penobscot, and in Washington the customers of Eastern Maine Electric: ${NORTHERN_MAINE_URL}`,
+  },
+  {
     // It sells to federal sites and irrigators, and gives one code for each state.
     utilities: [{ number: '27000', name: 'WAPA-- Western Area Power Administration' }],
     states: ['KS', 'MT', 'NE', 'SD'],
@@ -342,14 +394,10 @@ function buildCounties(form: Uint8Array): { counties: Map<string, string[]>; tex
     }
   }
 
-  const overrides = new Map(
-    OVERRIDES.flatMap((override) =>
-      override.utilities.map((utility) => [
-        utility.number,
-        { ...override, name: utility.name, isUsed: false },
-      ]),
-    ),
+  const overrides = OVERRIDES.flatMap((override) =>
+    override.utilities.map((utility) => ({ ...override, ...utility, usedIn: new Set<string>() })),
   );
+  const overridesOf = Map.groupBy(overrides, ({ number }) => number);
   const territory = readTable(open('Service_Territory'), 'Counties_States', {
     county: 'County',
     name: 'Utility Name',
@@ -369,28 +417,41 @@ function buildCounties(form: Uint8Array): { counties: Map<string, string[]>; tex
     const key = `${state}|${county.replace(/\s+/g, ' ')}`;
     const inCounty = counties.get(key) ?? new Map<string, Set<string>>();
     counties.set(key, inCounty);
-    const override = overrides.get(utility);
     for (const code of codes) {
-      const applies =
-        override?.from.includes(code) && (override.states?.includes(state) ?? true)
-          ? override
-          : undefined;
+      const applies = overridesOf
+        .get(utility)
+        ?.find(
+          (override) =>
+            override.from.includes(code) &&
+            (override.states?.includes(state) ?? true) &&
+            (override.counties?.includes(county) ?? true),
+        );
       if (applies && applies.name !== name) {
         problems.push(
           `override: utility ${utility} is "${name}" on the form, not "${applies.name}"`,
         );
       }
-      if (applies) applies.isUsed = true;
+      applies?.usedIn.add(county);
       for (const authority of applies ? applies.to : [RENAMED.get(code) ?? code]) {
         inCounty.set(authority, (inCounty.get(authority) ?? new Set()).add(cleanUtility(name)));
       }
     }
   }
-  for (const [utility, { from, isUsed, name }] of overrides) {
-    if (!isUsed) {
+  for (const { from, name, number, usedIn } of overrides) {
+    if (usedIn.size === 0) {
       problems.push(
-        `override: ${name} (${utility}) no longer reports ${from.join(' or ')}; remove it`,
+        `override: ${name} (${number}) no longer reports ${from.join(' or ')}; remove it`,
       );
+    }
+  }
+  for (const { counties = [], utilities } of OVERRIDES) {
+    const numbers = new Set(utilities.map(({ number }) => number));
+    const unused = counties.filter(
+      (county) =>
+        !overrides.some(({ number, usedIn }) => numbers.has(number) && usedIn.has(county)),
+    );
+    if (unused.length > 0) {
+      problems.push(`override: ${utilities[0]?.name} no longer serves ${unused.join(', ')}`);
     }
   }
 
@@ -910,6 +971,15 @@ function checkNames(): void {
     if (!utilities.has(name)) problems.push(`bundled-places.ts: no utility reports as "${name}"`);
   }
   const listed = new Set(AMBIGUOUS_NAMES.map((row) => compactName(row.text)));
+  for (const { names } of NAMED_AREAS) {
+    for (const name of names) {
+      // The named areas come first in the lookup, so a name in both tables hides the other row.
+      if (listed.has(compactName(name))) {
+        problems.push(`named-areas.data.ts: "${name}" is in ambiguous-names.data.ts too`);
+      }
+      listed.add(compactName(name));
+    }
+  }
   const meanings = new Map<string, { matchedName: string; place: Place }[]>();
   for (const names of bundledNames()) {
     for (const [key, places] of names) {
@@ -978,16 +1048,18 @@ async function checkIds(): Promise<void> {
       problems.push(`ids: ${text} doesn't resolve to region ${region.key} (${answer.kind})`);
     }
   }
-  for (const { price, region, text } of AMBIGUOUS_NAMES) {
+  const candidateRows = [
+    ...AMBIGUOUS_NAMES.map((row) => ({ ...row, where: `ambiguous-names.data.ts ${row.text}` })),
+    ...NAMED_AREAS.map((row) => ({ ...row, where: `named-areas.data.ts ${row.names[0]}` })),
+  ];
+  for (const { price, region, where } of candidateRows) {
     for (const [want, ids] of [
       ['price', price],
       ['region', region],
     ] as const) {
       for (const id of ids) {
         const { kind } = await resolver.resolve(id, want, call);
-        if (kind === 'not_found') {
-          problems.push(`ambiguous-names.data.ts ${text}: candidate ${id} matches nothing`);
-        }
+        if (kind === 'not_found') problems.push(`${where}: candidate ${id} matches nothing`);
       }
     }
   }

@@ -240,7 +240,7 @@ describe('every city', () => {
   }));
 
   it('is priced at the point its row records', async () => {
-    expect(CITIES).toHaveLength(305);
+    expect(CITIES).toHaveLength(307);
     const rows = texts.flatMap(({ names, row: { candidates, state } }) => {
       const [only] = candidates;
       const marketOf = (id: string | undefined) =>
@@ -297,7 +297,12 @@ describe('every county', () => {
       const codes = covered(row).map((code) => (code === 'SC' ? 'EIA:SC' : code));
       return [
         labelOf(row),
-        codes.length === 1 ? `region ${codes[0]}` : `one of ${codes.join(', ')}`,
+        // Aroostook alone is wholly on New Brunswick's system.
+        codes.length === 0
+          ? 'not_found not_covered'
+          : codes.length === 1
+            ? `region ${codes[0]}`
+            : `one of ${codes.join(', ')}`,
       ];
     });
     expect(await wrongOnes(texts, 'region')).toEqual([]);

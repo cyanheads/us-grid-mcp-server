@@ -399,6 +399,13 @@ export const NAMED_AREAS: readonly NamedAreaRow[] = [
     note: "Versant's customers in the far north of Maine are on New Brunswick's system, which isn't covered.",
   },
   {
+    names: ['Lake Tahoe', 'Tahoe'],
+    states: ['CA', 'NV'],
+    region: ['NEVP'],
+    price: ['ELAP_NEVP-APND'],
+    note: 'Liberty, on the California side, is in it too.',
+  },
+  {
     names: ['Cape Cod', 'Cape Cod and the Islands'],
     states: ['MA'],
     region: ['ISNE:4006'],

@@ -225,8 +225,11 @@ describe('every county', () => {
   it('is found with its state in any form', async () => {
     const wrong = await wrongOnes(
       countyRows()
-        // The District has no counties, and a city outside any county isn't called one.
-        .filter(({ county, state }) => state !== 'DC' && !/ City$/.test(county))
+        // The District has no counties, a city outside any county isn't called one, and Aroostook is
+        // on another country's system.
+        .filter(
+          ({ county, state }) => state !== 'DC' && !/ City$/.test(county) && county !== 'Aroostook',
+        )
         .map(({ county, state }) => {
           const word = state === 'LA' ? 'Parish' : 'County';
           return {

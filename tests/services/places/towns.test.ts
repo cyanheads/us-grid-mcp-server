@@ -73,6 +73,15 @@ describe('a town with its state', () => {
     });
   });
 
+  it('is in Colorado after CO, which is only short for a company where no town has the name', async () => {
+    // Genesee is also a zone of New York, around Rochester.
+    expect(await ask('Genesee CO')).toEqual(await ask('Genesee, CO'));
+    expect(brief(await ask('Genesee, CO'))).toBe('one of PSCO, SWPW');
+    expect(brief(await ask('Georgia Power Co'))).toBe('region SOCO');
+    expect(await ask('Consolidated Edison Co')).toEqual(await ask('Consolidated Edison'));
+    expect(brief(await ask('Consolidated Edison Co.'))).toMatch(/^one of NYIS:ZON/);
+  });
+
   it('is not the township of its name in another county', async () => {
     expect(await ask('Clinton, MI')).toMatchObject({
       guidance: expect.stringContaining('Clinton, MI is in Lenawee County'),
@@ -281,6 +290,69 @@ describe('a town without its state', () => {
   });
 });
 
+describe('a place whose utility reports another authority than its own', () => {
+  it.each([
+    // Duke Energy Progress has two areas, and reports the eastern one for both.
+    ['Asheville, NC', 'region CPLW'],
+    ['Asheville', 'region CPLW'],
+    ['Burnsville, NC', 'region CPLW'],
+    ['Hendersonville, NC', 'one of CPLW, DUK'],
+    ['Rutherford County, NC', 'one of CPLW, DUK'],
+    ['Raleigh, NC', 'region CPLE'],
+    ['Goldsboro, NC', 'region CPLE'],
+    // Liberty reports California's grid operator, and buys all its power from NV Energy.
+    ['South Lake Tahoe, CA', 'region NEVP'],
+    ['Lake Tahoe', 'region NEVP'],
+    ['Markleeville, CA', 'one of CISO, NEVP'],
+    ['El Dorado County, CA', 'one of CISO, NEVP'],
+    ['Liberty Utilities', 'one of NEVP, ISNE'],
+    // Montana-Dakota is in MISO in both Dakotas, and in Montana.
+    ['Sidney, MT', 'one of MISO, SWPP, SWPW'],
+    ['Montana-Dakota Utilities', 'one of MISO, SWPW'],
+  ])('%s is %s', async (text, expected) => {
+    expect(brief(await ask(text))).toBe(expected);
+  });
+
+  it('has the price of its own area, or none', async () => {
+    expect(brief(await ask('South Lake Tahoe, CA', 'price'))).toBe('CAISO:ELAP_NEVP-APND');
+    expect(await ask('Asheville, NC', 'price')).toMatchObject({
+      kind: 'no_market',
+      region: { key: 'CPLW' },
+    });
+  });
+});
+
+describe('northern Maine, on New Brunswick’s system', () => {
+  it.each([
+    ['Presque Isle, ME', 'Aroostook County, ME is'],
+    ['Caribou, Maine', 'Aroostook County, ME is'],
+    ['Fort Kent, ME', 'Aroostook County, ME is'],
+    ['Aroostook County, ME', 'Aroostook County, ME is'],
+    ['Houlton Water Company', 'Houlton Water Company is'],
+    ['Eastern Maine Electric Coop', 'Eastern Maine Electric Coop is'],
+  ])('has no figure, and says why: %s', async (text, subject) => {
+    for (const want of ['region', 'price'] as const) {
+      expect(await openPlaces().resolve(text, want)).toEqual({
+        kind: 'not_found',
+        why: 'not_covered',
+        guidance: `${subject} on New Brunswick's system, which isn't covered.`,
+      });
+    }
+  });
+
+  it('is only part of the counties below it, and none of the coast', async () => {
+    expect(await ask('Calais, ME')).toMatchObject({
+      region: {
+        key: 'ISNE',
+        note: "Part of Washington County, ME is on New Brunswick's system, which isn't covered: customers there of Eastern Maine Electric Coop.",
+      },
+    });
+    const { region } = (await ask('Bar Harbor, ME')) as { region?: { key: string; note?: string } };
+    expect(region).toMatchObject({ key: 'ISNE' });
+    expect(region?.note).toBeUndefined();
+  });
+});
+
 describe('a utility', () => {
   it.each([
     ['Oncor Electric Delivery', 'ERCO'],
@@ -326,6 +398,37 @@ describe('a utility', () => {
 
   it('needs a word of its own', async () => {
     expect(await ask('Municipal Electric Utility Co')).toMatchObject({ why: 'no_match' });
+  });
+});
+
+describe('a search with a state', () => {
+  it('has only the locations of markets that serve the state', async () => {
+    const lists = new Map<OperatorId, string>([
+      ['ISO-NE', 'UN.LINCOLN 34.5'],
+      ['SPP', 'NPPD.LINCOLN.LD'],
+    ]);
+    const operators = new Map(
+      [...lists].map(([id, node]): [OperatorId, OperatorModule] => [
+        id,
+        {
+          id,
+          timeZone: 'UTC',
+          coverage: () => undefined,
+          locations: async () => [
+            { id: node, name: node, type: 'node', market: id, marketTypes: ['real_time'] },
+          ],
+          prices: async () => new Map(),
+        },
+      ]),
+    );
+    const search = async (text: string) => {
+      const { call } = startCall();
+      const { matches } = await createPlaceResolver({ operators }).search(text, {}, call);
+      return matches.filter(({ type }) => type === 'node').map(({ name }) => name);
+    };
+    expect(await search('Lincoln, NE')).toEqual(['NPPD.LINCOLN.LD']);
+    expect(await search('Lincoln, NH')).toEqual(['UN.LINCOLN 34.5']);
+    expect(await search('Lincoln')).toEqual(['UN.LINCOLN 34.5', 'NPPD.LINCOLN.LD']);
   });
 });
 
