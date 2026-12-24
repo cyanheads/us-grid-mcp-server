@@ -30,7 +30,7 @@ const PNODES = [
   ...[
     ...['0096WD_7_N001', 'CLARK_GNODE 4', 'CLARK_GNODE14', 'OAKLAND_1_N001', 'AKRON_LNODERON'],
     ...['HUGHESBH_LNODEGILLETTE', 'CONDA_LNODED1', 'LONGMEAD_LNODEDOW'],
-    'BPAT_COBH-APND',
+    ...['BPAT_COBH-APND', 'BPAT_MIDCREMOTE-APND'],
   ].map((id) => pnode(id)),
 ].join('\n');
 
@@ -222,6 +222,9 @@ describe('words', () => {
     ['Hughes Gillette', 'one of CAISO:HUGHESBH_LNODEGILLETTE'],
     // The California-Oregon Border, which CAISO's list calls `COBH`.
     ['COB', 'one of BPAT_COBH-APND'],
+    // Mid-Columbia, which it calls `MIDC`.
+    ['Mid-C', 'one of BPAT_MIDCREMOTE-APND'],
+    ['Mid-Columbia', 'one of BPAT_MIDCREMOTE-APND'],
     // Two words that run together there.
     ['Palo Verde 500', 'one of AZPS_PALOVERDE500-APND'],
   ])('%s starts where a word of the ID starts: %s', async (text, expected) => {

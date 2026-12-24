@@ -63,8 +63,11 @@ const toNode = (record: LocationRecord): IndexedNode => ({
 
 const bundledNodes = (market: OperatorId): IndexedNode[] => bundledPoints(market).map(toNode);
 
-/** Trading names that a list has another word for: the California-Oregon Border. */
-const LISTED_AS: ReadonlyMap<string, string> = new Map([['cob', 'cobh']]);
+/** Trading names that a list has another word for: the California-Oregon Border, and Mid-Columbia. */
+const LISTED_AS: ReadonlyMap<string, string> = new Map([
+  ['cob', 'cobh'],
+  ['mid columbia', 'midc'],
+]);
 
 /** Up to this length a word has to be a whole one: `CMP` isn't in `CMPEVRS`. */
 const SHORT_WORD = 3;
@@ -105,7 +108,8 @@ export function createNodeIndex(operators: OperatorRegistry): NodeIndex {
   return {
     async find(query, markets, call) {
       const id = idForm(query.id);
-      const words = normalizeName(query.words)
+      const name = normalizeName(query.words);
+      const words = (LISTED_AS.get(name) ?? name)
         .split(' ')
         .map((word) => LISTED_AS.get(word) ?? word);
       // `Palo Verde` is one word in `AZPS_PALOVERDE500-APND`.

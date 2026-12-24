@@ -38,7 +38,8 @@ export const REGIONS: readonly RegionRow[] = [
     id: 'BANC',
     name: 'Balancing Authority of Northern California',
     timeZone: 'America/Los_Angeles',
-    aliases: ['SMUD', 'Sacramento Municipal Utility District'],
+    aliases: [],
+    utilities: ['SMUD', 'Sacramento Municipal Utility District'],
   },
   {
     id: 'BHBA',
@@ -51,9 +52,8 @@ export const REGIONS: readonly RegionRow[] = [
     id: 'BPAT',
     name: 'Bonneville Power Administration',
     timeZone: 'America/Los_Angeles',
-    aliases: [
-      'Bonneville',
-      'BPA',
+    aliases: ['Bonneville', 'BPA'],
+    utilities: [
       'Clark Public Utilities',
       'Clark PUD',
       'Eugene Water and Electric Board',
@@ -73,21 +73,16 @@ export const REGIONS: readonly RegionRow[] = [
     name: 'California ISO',
     timeZone: 'America/Los_Angeles',
     market: 'CAISO',
-    aliases: [
-      'CAISO',
-      'Cal ISO',
-      'California',
-      'California Independent System Operator',
-      'Riverside Public Utilities',
-      'Silicon Valley Power',
-    ],
+    aliases: ['CAISO', 'Cal ISO', 'California', 'California Independent System Operator'],
+    utilities: ['Riverside Public Utilities', 'Silicon Valley Power'],
     note: 'Covers most of California and part of Nevada. The city of Los Angeles (LDWP), Sacramento (BANC), Turlock (TIDC), the Imperial Valley (IID), and the far north (PACW) are separate.',
   },
   {
     id: 'CPLE',
     name: 'Duke Energy Progress East',
     timeZone: 'America/New_York',
-    aliases: ['Fayetteville PWC'],
+    aliases: [],
+    utilities: ['Fayetteville PWC'],
   },
   {
     id: 'CPLW',
@@ -125,14 +120,16 @@ export const REGIONS: readonly RegionRow[] = [
     name: 'Electric Reliability Council of Texas',
     timeZone: 'America/Chicago',
     market: 'ERCOT',
-    aliases: ['Bryan Texas Utilities', 'ERCOT', 'Texas'],
+    aliases: ['ERCOT', 'Texas'],
+    utilities: ['Bryan Texas Utilities'],
     note: 'Covers most of Texas. El Paso (EPE), the northern Panhandle and the northeast (SWPP), and the southeast around Beaumont (MISO) are separate.',
   },
   {
     id: 'FMPP',
     name: 'Florida Municipal Power Pool',
     timeZone: 'America/New_York',
-    aliases: ['Lakeland Electric', 'Orlando Utilities Commission', 'OUC'],
+    aliases: [],
+    utilities: ['Lakeland Electric', 'Orlando Utilities Commission', 'OUC'],
   },
   {
     id: 'FPC',
@@ -214,7 +211,8 @@ export const REGIONS: readonly RegionRow[] = [
     id: 'LGEE',
     name: 'Louisville Gas and Electric and Kentucky Utilities',
     timeZone: 'EST',
-    aliases: ['Kentucky Utilities', 'KU', 'LG&E', 'LG&E and KU', 'Louisville Gas and Electric'],
+    aliases: ['LG&E and KU'],
+    utilities: ['Kentucky Utilities', 'KU', 'LG&E', 'Louisville Gas and Electric'],
   },
   {
     id: 'MISO',
@@ -267,7 +265,8 @@ export const REGIONS: readonly RegionRow[] = [
     name: 'PJM Interconnection',
     timeZone: 'America/New_York',
     market: 'PJM',
-    aliases: ['ODEC', 'Old Dominion Electric Cooperative'],
+    aliases: [],
+    utilities: ['ODEC', 'Old Dominion Electric Cooperative'],
   },
   {
     id: 'PNM',
@@ -329,7 +328,8 @@ export const REGIONS: readonly RegionRow[] = [
     id: 'SOCO',
     name: 'Southern Company',
     timeZone: 'America/Chicago',
-    aliases: ['Alabama Power', 'Georgia Power', 'Mississippi Power', 'Oglethorpe Power'],
+    aliases: [],
+    utilities: ['Alabama Power', 'Georgia Power', 'Mississippi Power', 'Oglethorpe Power'],
   },
   {
     id: 'SPA',
@@ -393,7 +393,8 @@ export const REGIONS: readonly RegionRow[] = [
     id: 'TVA',
     name: 'Tennessee Valley Authority',
     timeZone: 'America/Chicago',
-    aliases: [
+    aliases: [],
+    utilities: [
       'Chattanooga EPB',
       'EPB',
       'Knoxville Utilities Board',

@@ -92,6 +92,25 @@ describe('a utility by its everyday name', () => {
     expect(brief(await answer(text))).toBe(expected);
   });
 
+  it.each([
+    ['Silicon Valley Power', 'CISO'],
+    ['Bryan Texas Utilities', 'ERCO'],
+    ['Old Dominion Electric Cooperative', 'PJM'],
+    ['Georgia Power Company', 'SOCO'],
+    ['EWEB', 'BPAT'],
+  ])('%s is a utility inside its area, and not another name for it', async (text, key) => {
+    expect(await answer(text)).toMatchObject({ matchedOn: 'utility', region: { key } });
+  });
+
+  it.each([
+    ['CAISO', 'CISO'],
+    ['Bonneville', 'BPAT'],
+    ['NV Energy', 'NEVP'],
+    ['LG&E and KU', 'LGEE'],
+  ])('%s is another name for its whole area', async (text, key) => {
+    expect(await answer(text)).toMatchObject({ matchedOn: 'alias', region: { key } });
+  });
+
   it('has the price of its own zone', async () => {
     const prices = await openPlaces().resolveAll(
       ['CenterPoint Energy', 'CMP', 'RG&E', 'Rhode Island Energy', 'PSO'],

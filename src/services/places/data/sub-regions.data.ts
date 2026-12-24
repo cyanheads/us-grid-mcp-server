@@ -54,10 +54,10 @@ export const SUB_REGIONS: readonly SubRegionRow[] = [
     aliases: ['ERCOT Far West'],
   },
   { authority: 'ERCO', id: 'NCEN', name: 'North Central', aliases: ['ERCOT North Central'] },
-  { authority: 'ERCO', id: 'NRTH', name: 'North', aliases: ['ERCOT North'] },
+  { authority: 'ERCO', id: 'NRTH', name: 'North', aliases: [] },
   { authority: 'ERCO', id: 'SCEN', name: 'South Central', aliases: ['ERCOT South Central'] },
-  { authority: 'ERCO', id: 'SOUT', name: 'South', aliases: ['ERCOT South'] },
-  { authority: 'ERCO', id: 'WEST', name: 'West', aliases: ['ERCOT West'] },
+  { authority: 'ERCO', id: 'SOUT', name: 'South', aliases: [] },
+  { authority: 'ERCO', id: 'WEST', name: 'West', aliases: [] },
   { authority: 'ISNE', id: '4001', name: 'Maine', aliases: ['Central Maine Power', 'CMP'] },
   { authority: 'ISNE', id: '4002', name: 'New Hampshire', aliases: [] },
   {

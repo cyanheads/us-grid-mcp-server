@@ -39,6 +39,14 @@ export const NAMED_AREAS: readonly NamedAreaRow[] = [
     ],
   },
   {
+    // For a price, CAISO's list has a node there that `node-index.ts` finds by this name.
+    names: ['Mid-Columbia', 'Mid-C'],
+    states: ['WA'],
+    region: ['GCPD', 'DOPD', 'CHPD'],
+    price: [],
+    note: 'It is a trading hub with no demand of its own. These are the utility districts whose dams on the Columbia River it is named for.',
+  },
+  {
     names: ['Southwest', 'Desert Southwest', 'American Southwest'],
     region: ['AZPS', 'SRP', 'TEPC', 'PNM', 'EPE', 'WALC'],
     price: [
@@ -190,6 +198,24 @@ export const NAMED_AREAS: readonly NamedAreaRow[] = [
     region: ['ERCO:SOUT'],
     price: ['LZ_SOUTH'],
     note: 'San Antonio is in ERCO:SCEN.',
+  },
+  {
+    names: ['ERCOT North'],
+    region: ['ERCO:NRTH'],
+    price: ['LZ_NORTH', 'HB_NORTH'],
+    note: 'Demand goes by other areas than prices: Dallas and Fort Worth are in ERCO:NCEN, and Wichita Falls in ERCO:NRTH.',
+  },
+  {
+    names: ['ERCOT South'],
+    region: ['ERCO:SOUT'],
+    price: ['LZ_SOUTH', 'HB_SOUTH'],
+    note: 'Demand goes by other areas than prices: San Antonio is in ERCO:SCEN, and Corpus Christi in ERCO:SOUT.',
+  },
+  {
+    names: ['ERCOT West'],
+    region: ['ERCO:WEST'],
+    price: ['LZ_WEST', 'HB_WEST'],
+    note: 'Demand goes by other areas than prices: the Permian Basin is in ERCO:FWES.',
   },
   {
     names: ['Rio Grande Valley', 'Lower Rio Grande Valley', 'RGV'],

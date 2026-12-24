@@ -15,7 +15,7 @@ restoreClockAfterEach();
 const CAISO_POINTS =
   'one of TH_NP15_GEN-APND, TH_SP15_GEN-APND, TH_ZP26_GEN-APND, DLAP_PGAE-APND, DLAP_SCE-APND, DLAP_SDGE-APND, DLAP_VEA-APND';
 const ERCOT_POINTS =
-  'one of HB_HOUSTON, HB_NORTH, HB_PAN, HB_SOUTH, HB_WEST, LZ_AEN, LZ_CPS, LZ_HOUSTON, LZ_LCRA, LZ_NORTH, LZ_RAYBN, LZ_SOUTH, LZ_WEST';
+  'one of HB_HOUSTON, HB_NORTH, HB_PAN, HB_SOUTH, HB_WEST, HB_HUBAVG, HB_BUSAVG, LZ_AEN, LZ_CPS, LZ_HOUSTON, LZ_LCRA, LZ_NORTH, LZ_RAYBN, LZ_SOUTH, LZ_WEST';
 // `WEST` and `NORTH` alone are ERCOT's and SPP's too.
 const NYISO_POINTS =
   'one of NYISO:WEST, GENESE, CENTRL, NYISO:NORTH, MHK VL, CAPITL, HUD VL, MILLWD, DUNWOD, N.Y.C., LONGIL';
@@ -44,6 +44,18 @@ const QUESTIONS: Row[] = [
   ['Chicago', 'price_not_covered PJM:CE', 'region PJM:CE'],
   ['California', CAISO_POINTS, 'region CISO'],
   ['PJM', 'price_not_covered PJM', 'region PJM'],
+  ['PJM RTO', 'price_not_covered PJM', 'region PJM'],
+  ['ERCOT grid', ERCOT_POINTS, 'region ERCO'],
+  ['hub average', 'ERCOT:HB_HUBAVG', 'region ERCO'],
+  ['ERCOT hub average', 'ERCOT:HB_HUBAVG', 'region ERCO'],
+  ['ISO New England Internal Hub', 'ISO-NE:.H.INTERNAL_HUB', 'region ISNE'],
+  // A second name in parentheses, and a region the way results write it.
+  ['Zone J (NYC)', 'NYISO:N.Y.C.', 'region NYIS:ZONJ'],
+  ['Commonwealth Edison (PJM:CE)', 'price_not_covered PJM:CE', 'region PJM:CE'],
+  ['Houston (HB_HOUSTON)', 'ERCOT:HB_HOUSTON', 'region ERCO'],
+  ['Western Hub (PJM)', 'price_not_covered PJM', 'region PJM'],
+  ['Portland (Maine)', 'ISO-NE:.Z.MAINE', 'region ISNE:4001'],
+  ['Vancouver (Canada)', 'not_found outside_lower_48', 'not_found outside_lower_48'],
   ['Seattle', 'CAISO:ELAP_SCL-APND', 'region SCL'],
   ['Los Angeles', 'one of DLAP_SCE-APND, ELAP_LADWP-APND', 'one of CISO:SCE, LDWP'],
   ['Atlanta', 'no_market SOCO', 'region SOCO'],

@@ -67,6 +67,9 @@ const PARTS_OF_STATES: Row[] = [
   ['West Texas', 'ERCOT:LZ_WEST', 'one of ERCO:FWES, ERCO:WEST'],
   ['North Texas', 'ERCOT:LZ_NORTH', 'one of ERCO:NCEN, ERCO:NRTH'],
   ['South Texas', 'ERCOT:LZ_SOUTH', 'region ERCO:SOUT'],
+  ['ERCOT North', 'one of LZ_NORTH, HB_NORTH', 'region ERCO:NRTH'],
+  ['ERCOT South', 'one of LZ_SOUTH, HB_SOUTH', 'region ERCO:SOUT'],
+  ['ERCOT West', 'one of LZ_WEST, HB_WEST', 'region ERCO:WEST'],
   // Oncor, Entergy Texas, and SWEPCO.
   [
     'East Texas',

@@ -35,6 +35,8 @@ export type Place =
 export interface NamedPlace {
   /** The entry that matched, as the table spells it. */
   matchedName: string;
+  /** `utility` where the name is of a utility inside the place. */
+  matchedOn: 'alias' | 'utility';
   place: Place;
 }
 
@@ -155,12 +157,24 @@ const ZIP_AT_END = /[\s,]+\d{5}(?:-\d{4})?\s*$/u;
 const STATE_AT_END = /\s+state\s*$/iu;
 
 /**
+ * `Zone J` for `Zone J (NYC)`, and `PJM:CE` for `Commonwealth Edison (PJM:CE)`, as results write a
+ * region. A state or a market in parentheses stays: `Portland (Maine)`, and `Western hub (PJM)`.
+ */
+function withoutAside(text: string): string {
+  const at = text.lastIndexOf('(');
+  if (at <= 0 || !text.endsWith(')') || isInState(text)) return text;
+  const aside = text.slice(at + 1, -1).trim();
+  if (parseOperatorId(aside) !== undefined) return text;
+  return placeWithId(aside) === undefined ? text.slice(0, at).trim() : aside;
+}
+
+/**
  * `Houston, Texas` for `City of Houston, Texas 77002, USA`: a place without what people write around
  * its name. `undefined` when the text has none of that.
  */
 export function withoutExtras(text: string): string | undefined {
   if (isCountry(text)) return;
-  const local = withoutCountry(text);
+  const local = withoutCountry(withoutAside(text));
   // Only after a state is a number a ZIP code, and `state` a word about it.
   const named =
     [ZIP_AT_END, STATE_AT_END].map((end) => local.replace(end, '')).find(isInState) ?? local;
@@ -359,13 +373,16 @@ export function bundledPoints(market: OperatorId): readonly TradingPointRow[] {
 }
 
 /** Every name a bundled point or region answers to beside its exact ID, by {@link compactName}. */
-function indexNames(entries: Iterable<[names: readonly string[], place: Place]>) {
+function indexNames(
+  entries: Iterable<[names: readonly string[], place: Place, matchedOn?: NamedPlace['matchedOn']]>,
+) {
   const index = new Map<string, NamedPlace[]>();
-  for (const [names, place] of entries) {
+  for (const [names, place, matchedOn = 'alias'] of entries) {
     for (const matchedName of names) {
       const key = compactName(matchedName);
       const places = index.get(key) ?? [];
-      if (!places.some((known) => known.place === place)) places.push({ matchedName, place });
+      if (!places.some((known) => known.place === place))
+        places.push({ matchedName, matchedOn, place });
       index.set(key, places);
     }
   }
@@ -380,10 +397,13 @@ const pointNames = indexNames(
 );
 
 const regionNames = indexNames([
-  ...REGIONS.map((row): [string[], Place] => [
-    [...row.aliases, row.name, row.id],
-    { kind: 'region', region: toMatch(row) },
-  ]),
+  ...REGIONS.flatMap((row): [readonly string[], Place, NamedPlace['matchedOn']][] => {
+    const place: Place = { kind: 'region', region: toMatch(row) };
+    return [
+      [[...row.aliases, row.name, row.id], place, 'alias'],
+      [row.utilities ?? [], place, 'utility'],
+    ];
+  }),
   ...SUB_REGIONS.map((row): [readonly string[], Place] => [
     row.aliases,
     { kind: 'region', region: regionOf(row.authority, row.id) },

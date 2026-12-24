@@ -122,6 +122,7 @@ export interface CityRow {
 
 /** One row of `regions.data.ts`: a balancing authority, by its EIA code. */
 export interface RegionRow {
+  /** Other names of the whole authority. */
   aliases: readonly string[];
   id: string;
   market?: OperatorId;
@@ -129,6 +130,8 @@ export interface RegionRow {
   note?: string;
   /** IANA name, or `EST` for an authority that keeps Eastern Standard Time all year. */
   timeZone: string;
+  /** Everyday names of utilities inside it, which have no figures of their own. */
+  utilities?: readonly string[];
 }
 
 /** One row of `sub-regions.data.ts`. `id` is unique only within its authority. */
@@ -181,7 +184,7 @@ export interface NamedAreaRow {
   names: readonly string[];
   /** What else the candidates cover, or what they leave out. */
   note?: string;
-  /** Candidate ids when a price is wanted. */
+  /** Candidate ids when a price is wanted. Empty where only an operator's own list has one. */
   price: readonly string[];
   /** Candidate ids when a region is wanted. */
   region: readonly string[];

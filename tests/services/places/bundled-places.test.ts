@@ -45,6 +45,9 @@ async function wrongOnes(
   });
 }
 
+/** A price for the others is only in an operator's own list, and none is loaded here. */
+const PRICED_AREAS = NAMED_AREAS.filter(({ price }) => price.length > 0);
+
 const ambiguousKeys = new Set(AMBIGUOUS_NAMES.map(({ text }) => compactName(text)));
 const isAmbiguous = (text: string) => ambiguousKeys.has(compactName(text));
 
@@ -85,7 +88,7 @@ describe('every name of', () => {
 
   it('a region finds it', async () => {
     const rows = REGIONS.flatMap((region) =>
-      [region.id, region.name, `EIA:${region.id}`, ...region.aliases]
+      [region.id, region.name, `EIA:${region.id}`, ...region.aliases, ...(region.utilities ?? [])]
         .filter((text) => !isAmbiguous(text))
         .map((text) => [text, `region ${region.id}`] as const),
     );
@@ -127,7 +130,7 @@ describe('every name of', () => {
 
 describe('every named area', () => {
   /** A text for each name, plain and with each of its states. */
-  const texts = NAMED_AREAS.flatMap((row) =>
+  const texts = PRICED_AREAS.flatMap((row) =>
     row.names.map((name) => ({ name, row, states: row.states ?? [] })),
   );
 
@@ -184,11 +187,13 @@ describe('every named area', () => {
 
   it('lists ids that each mean one place, with nothing twice', async () => {
     const twice = NAMED_AREAS.flatMap(({ names, price, region }) =>
-      [price, region].some((ids) => new Set(ids).size !== ids.length || ids.length === 0)
+      [price, region].some((ids) => new Set(ids).size !== ids.length) || region.length === 0
         ? [names[0]]
         : [],
     );
     expect(twice).toEqual([]);
+    const unpriced = NAMED_AREAS.filter(({ price }) => price.length === 0);
+    expect(unpriced.map(({ names }) => names[0])).toEqual(['Mid-Columbia']);
     const regions = [...new Set(NAMED_AREAS.flatMap(({ region }) => region))];
     const areas = await wrongOnes(
       regions.map((id) => [id, `region ${id.replace('EIA:', '')}`] as const),
@@ -343,11 +348,16 @@ describe('an id beside others', () => {
   it('works as typed back, and is the same place', async () => {
     const texts = [
       ...AMBIGUOUS_NAMES.map(({ text }) => text),
-      ...NAMED_AREAS.flatMap(({ names }) => names),
+      ...PRICED_AREAS.flatMap(({ names }) => names),
       ...TRADING_POINTS.filter(({ type }) => type !== 'interface').flatMap(
         ({ aliases, id, name }) => [id, name, ...aliases],
       ),
-      ...REGIONS.flatMap(({ aliases, id, name }) => [id, name, ...aliases]),
+      ...REGIONS.flatMap(({ aliases, id, name, utilities = [] }) => [
+        id,
+        name,
+        ...aliases,
+        ...utilities,
+      ]),
       ...CITIES.flatMap(({ city, state }) => [city, `${city}, ${state}`]),
       ...countyRows().map(labelOf),
       ...new Set(countyRows().map(({ state }) => state)),
@@ -426,7 +436,12 @@ describe('the tables', () => {
       [
         ...AMBIGUOUS_NAMES.map(({ text }) => text),
         ...TRADING_POINTS.flatMap(({ aliases, id, name }) => [id, name, ...aliases]),
-        ...REGIONS.flatMap(({ aliases, id, name }) => [id, name, ...aliases]),
+        ...REGIONS.flatMap(({ aliases, id, name, utilities = [] }) => [
+          id,
+          name,
+          ...aliases,
+          ...utilities,
+        ]),
         ...SUB_REGIONS.flatMap(({ aliases }) => aliases),
         ...CITIES.flatMap(({ aliases, city }) => [city, ...aliases]),
         ...countyRows().flatMap(({ county, state }) => [`${county} County`, state]),

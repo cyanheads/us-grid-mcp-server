@@ -368,6 +368,26 @@ export const TRADING_POINTS: readonly TradingPointRow[] = [
     scan: true,
   },
   {
+    id: 'HB_HUBAVG',
+    name: 'ERCOT hub average',
+    type: 'hub',
+    market: 'ERCOT',
+    marketTypes: ['real_time', 'day_ahead'],
+    authority: 'ERCO',
+    aliases: ['ERCOT hub avg', 'Hub average', 'Hub avg'],
+    scan: false,
+  },
+  {
+    id: 'HB_BUSAVG',
+    name: 'ERCOT bus average',
+    type: 'hub',
+    market: 'ERCOT',
+    marketTypes: ['real_time', 'day_ahead'],
+    authority: 'ERCO',
+    aliases: ['Bus average', 'Bus avg', 'ERCOT bus avg'],
+    scan: false,
+  },
+  {
     id: 'LZ_AEN',
     name: 'Austin Energy load zone',
     type: 'load_zone',
@@ -615,7 +635,10 @@ export const TRADING_POINTS: readonly TradingPointRow[] = [
     market: 'ISO-NE',
     marketTypes: ['real_time', 'day_ahead'],
     authority: 'ISNE',
-    aliases: ['Internal hub', 'Mass hub', 'Massachusetts hub', 'New England hub'],
+    aliases: [
+      ...['Internal hub', 'ISO-NE hub', 'ISO New England hub', 'ISO New England Internal hub'],
+      ...['Mass hub', 'Massachusetts hub', 'New England hub', 'New England Internal hub'],
+    ],
     scan: true,
   },
   {
