@@ -16,6 +16,7 @@ export type NotFoundWhy =
   | 'no_match'
   | 'state_mismatch'
   | 'county_needs_name'
+  | 'no_bounds'
   | 'outside_lower_48'
   | 'market_mismatch'
   | 'not_a_name'
@@ -171,4 +172,18 @@ export interface AmbiguousNameRow {
   /** Candidate ids when a region is wanted. */
   region: readonly string[];
   text: string;
+}
+
+/** One row of `named-areas.data.ts`: an area with no figures under the name people give it. */
+export interface NamedAreaRow {
+  /** What people call it, without `the`. */
+  names: readonly string[];
+  /** What else the candidates cover, or what they leave out. */
+  note?: string;
+  /** Candidate ids when a price is wanted. */
+  price: readonly string[];
+  /** Candidate ids when a region is wanted. */
+  region: readonly string[];
+  /** Two-letter codes of the states a name can be given with: `Cape Cod, MA`. */
+  states?: readonly string[];
 }

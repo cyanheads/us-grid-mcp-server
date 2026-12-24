@@ -27,9 +27,11 @@ const pnode = (id: string, since = '2015-07-23') =>
   `${id},,${id},,${since}T00:00:00,2030-12-31T23:59:59,${since}T07:00:00-00:00,2031-01-01T07:59:59-00:00,N,,,,,`;
 const PNODES = [
   'PNODE_ID,PNODE_TYPE,DESCRIPTION,COMMENTS,EFF_START_DT,EFF_END_DT,EFF_START_DT_GMT,EFF_END_DT_GMT,CB_NODE_FLAG,MAX_CB_MW,MAX_CB_MW_EFF_START_DT,MAX_CB_MW_EFF_END_DT,MAX_CB_MW_EFF_START_DT_GMT,MAX_CB_MW_EFF_END_DT_GMT',
-  ...['0096WD_7_N001', 'CLARK_GNODE 4', 'CLARK_GNODE14', 'OAKLAND_1_N001', 'AKRON_LNODERON'].map(
-    (id) => pnode(id),
-  ),
+  ...[
+    ...['0096WD_7_N001', 'CLARK_GNODE 4', 'CLARK_GNODE14', 'OAKLAND_1_N001', 'AKRON_LNODERON'],
+    ...['HUGHESBH_LNODEGILLETTE', 'CONDA_LNODED1', 'LONGMEAD_LNODEDOW'],
+    'BPAT_COBH-APND',
+  ].map((id) => pnode(id)),
 ].join('\n');
 
 const ERCOT_FILES = {
@@ -66,9 +68,12 @@ const MISO_FILE = [
   '',
   ',,,All Hours-Ending are Eastern Standard Time (EST)',
   `Node,Type,Value,${Array.from({ length: 24 }, (_, hour) => `HE ${hour + 1}`).join(',')}`,
+  misoLine('AMIL.IP.AZ', 'Hub'),
   misoLine('AMMO.CALLAWAY1', 'Gennode'),
   misoLine('ARKANSAS.HUB', 'Hub'),
   misoLine('CE', 'Interface'),
+  misoLine('DECO.PUTNMP11', 'Gennode'),
+  misoLine('EES.CONCORDIA', 'Loadzone'),
   misoLine('MISOSPLIT_1', 'Loadzone'),
   misoLine('WEC.OAKCREKC5', 'Gennode'),
   '',
@@ -92,6 +97,7 @@ const ISONE_FILE = `"C","Day-Ahead Energy Market Hourly LMP Report"
 const SPP_FILE = `Interval,GMTIntervalEnd,Settlement Location,Pnode,LMP,MLC,MCC,MEC,BAA
 12/23/2026 23:00:00,12/24/2026 05:00:00,MISOSPLIT_1,MISOSPLIT_1,7.5065,-0.6045,-9.2682,17.3792,SPP
 12/23/2026 23:00:00,12/24/2026 05:00:00,NPPD.MEAN.CALLAWAYGEN,NPPDCALAWAYUNCALLAWAY_RA,6.5938,-1.7808,-9.0046,17.3792,SPP
+12/23/2026 23:00:00,12/24/2026 05:00:00,OKGEREDBUD1,OKGEREDBUDUNREDBUD1,14.1,-0.8794,-2.0969,17.3791,SPP
 12/23/2026 23:00:00,12/24/2026 05:00:00,SPPNORTH_HUB,SPPNORTH_H,14.4028,-0.8794,-2.0969,17.3791,SPP
 `;
 
@@ -198,7 +204,6 @@ describe('words', () => {
     ['Amistad', 'one of Amistad, TX, ERCOT:AMISTAD_ALL'],
     // One hit is still a guess about a name in another state.
     ['hill oak', 'one of ISO-NE:LD.OAK_HILL34.5'],
-    ['Callaway gen', 'one of SPP:NPPD.MEAN.CALLAWAYGEN'],
     // The state isn't part of any node's name.
     ['Hill Oak, Maine', 'one of ISO-NE:LD.OAK_HILL34.5'],
     ['MISO:Callaway', 'one of MISO:AMMO.CALLAWAY1'],
@@ -208,6 +213,57 @@ describe('words', () => {
     expect(answer).toMatchObject({
       guidance: expect.stringContaining('may be anywhere in their market'),
     });
+  });
+
+  it.each([
+    // An owner's code runs into the name in SPP's IDs, and `LNODE` in CAISO's.
+    ['Redbud plant', 'not_found no_match'],
+    ['OKGE Redbud', 'one of SPP:OKGEREDBUD1'],
+    ['Hughes Gillette', 'one of CAISO:HUGHESBH_LNODEGILLETTE'],
+    // The California-Oregon Border, which CAISO's list calls `COBH`.
+    ['COB', 'one of BPAT_COBH-APND'],
+    // Two words that run together there.
+    ['Palo Verde 500', 'one of AZPS_PALOVERDE500-APND'],
+  ])('%s starts where a word of the ID starts: %s', async (text, expected) => {
+    expect(brief(await open().resolve(text, 'price'))).toBe(expected);
+  });
+
+  it('don’t match inside a word, and short ones need a whole word', async () => {
+    const places = open();
+    const ids = async (text: string) =>
+      (await places.search(text)).matches
+        .filter(({ matchedOn }) => matchedOn === 'node_name')
+        .map(({ id }) => id);
+    // AMIL.IP.AZ, DECO.PUTNMP11, and EES.CONCORDIA have these letters in them.
+    for (const text of ['LIPA', 'TNMP', 'Oncor', 'Con Ed']) {
+      expect([text, await ids(text)]).toEqual([text, []]);
+    }
+    expect(await ids('mead')).not.toContain('CAISO:LONGMEAD_LNODEDOW');
+    expect(await ids('concordia')).toEqual(['MISO:EES.CONCORDIA']);
+  });
+
+  it('in a state are looked for in the markets that serve it', async () => {
+    const places = open();
+    expect(brief(await places.resolve('Hill Oak, Vermont', 'price'))).toBe(
+      'one of ISO-NE:LD.OAK_HILL34.5',
+    );
+    expect(hostsOf(places)).toEqual(['www.iso-ne.com']);
+    expect(brief(await places.resolve('Hill Oak, Missouri', 'price'))).toBe('not_found no_match');
+    // No market serves Alabama's authorities.
+    expect(brief(await places.resolve('Oak Hill plant, Alabama', 'price'))).toBe(
+      'not_found no_match',
+    );
+  });
+
+  it('are not looked for when the text is a utility in full', async () => {
+    const places = open();
+    expect(brief(await places.resolve('Portland General', 'price'))).toBe('CAISO:ELAP_PGE-APND');
+    // The hub in Indiana and Duke's zone in Ohio only share words with it.
+    expect(await places.resolve('Duke Energy Indiana', 'price')).toMatchObject({
+      candidates: expect.arrayContaining([expect.objectContaining({ id: 'INDIANA.HUB' })]),
+      total: 8,
+    });
+    expect(places.asked()).toEqual([]);
   });
 
   it('that more than 50 locations have give the first 50 and the count', async () => {
@@ -419,7 +475,7 @@ describe('a search', () => {
 
   it('names the lists it couldn’t check', async () => {
     const places = open({ 'misoenergy.org': status(404) });
-    const { matches, notChecked } = await places.search('Callaway gen');
+    const { matches, notChecked } = await places.search('NPPD Callaway');
     expect(notChecked).toEqual<OperatorId[]>(['MISO']);
     expect(matches.map(({ id }) => id)).toEqual(['SPP:NPPD.MEAN.CALLAWAYGEN']);
   });

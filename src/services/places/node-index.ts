@@ -13,14 +13,14 @@ import { normalizeName } from './normalize.js';
 interface IndexedNode {
   id: string;
   record: LocationRecord;
-  /** Name and ID as one searchable text. */
-  words: string;
+  /** The words of its name and ID, by {@link normalizeName}. */
+  words: readonly string[];
 }
 
 export interface NodeQuery {
   /** Compared with whole IDs. */
   id: string;
-  /** Text whose every word has to appear. */
+  /** Text whose every word has to start a word of the name or ID. */
   words: string;
 }
 
@@ -29,7 +29,7 @@ export interface NodeHits {
   exact: readonly LocationRecord[];
   /** Markets whose list couldn't be loaded. Their hubs and zones were still searched. */
   notChecked: readonly OperatorId[];
-  /** Every word of the text appears in a node's name or ID. In ID order. */
+  /** Every word of the text starts a word of a node's name or ID. In ID order. */
   worded: readonly LocationRecord[];
 }
 
@@ -38,11 +38,37 @@ export interface NodeIndex {
   find(query: NodeQuery, markets: readonly OperatorId[], call: CallScope): Promise<NodeHits>;
 }
 
+/**
+ * What runs into the next word in an operator's IDs: a utility's code in SPP's (`OKGEREDBUD1`), and
+ * the kind of node in CAISO's (`HUGHESBH_LNODEGILLETTE`).
+ */
+const RUN_IN: ReadonlyMap<OperatorId, RegExp> = new Map([
+  ['CAISO', /^[gl]node(?=[a-z])/],
+  ['SPP', /^(?:csw|ede|grda|indn|kacy|kcpl|mkec|mps|okge|seci|ucu|wr)(?=[a-z]{3})/],
+]);
+
+/** A period ends a word here, unlike in `St. Louis`: `AMIL.IP.AZ` is three words. */
+function wordsOf({ id, market, name }: LocationRecord): readonly string[] {
+  const words = normalizeName(`${name} ${id}`.replaceAll('.', ' ')).split(' ');
+  const runIn = RUN_IN.get(market);
+  const inner = runIn ? words.map((word) => word.replace(runIn, '')) : [];
+  return [...new Set([...words, ...inner])];
+}
+
 const toNode = (record: LocationRecord): IndexedNode => ({
   id: idForm(record.id),
   record,
-  words: normalizeName(`${record.name} ${record.id}`),
+  words: wordsOf(record),
 });
+
+/** Trading names that a list has another word for: the California-Oregon Border. */
+const LISTED_AS: ReadonlyMap<string, string> = new Map([['cob', 'cobh']]);
+
+/** Up to this length a word has to be a whole one: `CMP` isn't in `CMPEVRS`. */
+const SHORT_WORD = 3;
+
+const hasWord = (node: IndexedNode, asked: string): boolean =>
+  node.words.some((word) => (asked.length > SHORT_WORD ? word.startsWith(asked) : word === asked));
 
 const byId = (a: LocationRecord, b: LocationRecord): number =>
   a.id < b.id ? -1 : a.id > b.id ? 1 : a.market < b.market ? -1 : 1;
@@ -77,7 +103,11 @@ export function createNodeIndex(operators: OperatorRegistry): NodeIndex {
   return {
     async find(query, markets, call) {
       const id = idForm(query.id);
-      const words = normalizeName(query.words).split(' ');
+      const words = normalizeName(query.words)
+        .split(' ')
+        .map((word) => LISTED_AS.get(word) ?? word);
+      // `Palo Verde` is one word in `AZPS_PALOVERDE500-APND`.
+      const runTogether = words.join('');
       const lists = await Promise.all(markets.map((market) => read(market, call)));
       const nodes = lists.flatMap((list) => list.nodes);
       const pick = (isHit: (node: IndexedNode) => boolean) =>
@@ -90,7 +120,11 @@ export function createNodeIndex(operators: OperatorRegistry): NodeIndex {
         notChecked: markets.filter((_, index) => !lists[index]?.isChecked),
         // Single letters are in nearly every name.
         worded: words.some((word) => word.length > 1)
-          ? pick((node) => words.every((word) => node.words.includes(word)))
+          ? pick(
+              (node) =>
+                words.every((word) => hasWord(node, word)) ||
+                (words.length > 1 && hasWord(node, runTogether)),
+            )
           : [],
       };
     },

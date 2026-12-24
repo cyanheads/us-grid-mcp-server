@@ -1462,7 +1462,7 @@ export const CITIES: readonly CityRow[] = [
   {
     city: 'Minneapolis',
     state: 'MN',
-    aliases: [],
+    aliases: ['Minneapolis-St. Paul', 'Twin Cities'],
     sameNameIn: [],
     candidates: [{ authority: 'MISO', subRegion: '0001' }],
     checkedUrl:

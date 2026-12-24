@@ -21,8 +21,12 @@ const NYISO_POINTS =
   'one of NYISO:WEST, GENESE, CENTRL, NYISO:NORTH, MHK VL, CAPITL, HUD VL, MILLWD, DUNWOD, N.Y.C., LONGIL';
 const ISONE_POINTS =
   'one of .H.INTERNAL_HUB, .Z.MAINE, .Z.NEWHAMPSHIRE, .Z.VERMONT, .Z.CONNECTICUT, .Z.RHODEISLAND, .Z.SEMASS, .Z.WCMASS, .Z.NEMASSBOST';
-const MISO_HUBS =
-  'one of ARKANSAS.HUB, ILLINOIS.HUB, INDIANA.HUB, LOUISIANA.HUB, MICHIGAN.HUB, MINN.HUB, MS.HUB, TEXAS.HUB';
+const MISO_IDS =
+  'ARKANSAS.HUB, ILLINOIS.HUB, INDIANA.HUB, LOUISIANA.HUB, MICHIGAN.HUB, MINN.HUB, MS.HUB, TEXAS.HUB';
+const MISO_HUBS = `one of ${MISO_IDS}`;
+/** For a place in MISO, with the hub of its own state first. */
+const hubsFrom = (own: string) =>
+  `one of ${[own, ...MISO_IDS.split(', ').filter((id) => id !== own)].join(', ')}`;
 const SPP_HUBS = 'one of SPPNORTH_HUB, SPPSOUTH_HUB, SWPW_HUB';
 
 /** Both answers for a text. No market serves an area `no_market`, or one PJM prices with a key. */
@@ -35,7 +39,7 @@ const QUESTIONS: Row[] = [
   ['ERCOT', ERCOT_POINTS, 'region ERCO'],
   ['Texas', ERCOT_POINTS, 'region ERCO'],
   ['HB_WEST', 'ERCOT:HB_WEST', 'region ERCO'],
-  ['West Texas', 'ERCOT:LZ_WEST', 'region ERCO'],
+  ['West Texas', 'ERCOT:LZ_WEST', 'one of ERCO:FWES, ERCO:WEST'],
   ['New York', NYISO_POINTS, 'region NYIS'],
   ['Chicago', 'price_not_covered PJM:CE', 'region PJM:CE'],
   ['California', CAISO_POINTS, 'region CISO'],
@@ -94,7 +98,7 @@ const COUNTIES: Row[] = [
     'one of Cook County, GA, Cook County, IL, Cook County, MN',
     'one of Cook County, GA, Cook County, IL, Cook County, MN',
   ],
-  ['Orleans Parish, LA', MISO_HUBS, 'region MISO'],
+  ['Orleans Parish, LA', hubsFrom('LOUISIANA.HUB'), 'region MISO'],
   // A county in New England never picks a zone.
   ['Suffolk County, MA', ISONE_POINTS, 'region ISNE'],
   // Five authorities in EIA-861's rows for it, Chelan PUD in the mountains included.
@@ -151,6 +155,8 @@ const AMBIGUOUS: Row[] = [
 ];
 
 const CITIES: Row[] = [
+  // The one in Texas, and not Puerto Rico's.
+  ['San Juan, TX', ERCOT_POINTS, 'region ERCO'],
   // One listed row, in a state that isn't the only one with such a city.
   [
     'Columbus',
@@ -163,7 +169,12 @@ const CITIES: Row[] = [
     'one of .Z.WCMASS, SWPP:SPRM, Springfield, IL, Springfield, OH, Springfield, OR',
     'one of ISNE:4007, SWPP:SPRM, Springfield, IL, Springfield, OH, Springfield, OR',
   ],
-  ['Minneapolis', MISO_HUBS, 'region MISO:0001'],
+  ['Minneapolis', hubsFrom('MINN.HUB'), 'region MISO:0001'],
+  ['Detroit', hubsFrom('MICHIGAN.HUB'), 'region MISO:0027'],
+  ['Dearborn, MI', hubsFrom('MICHIGAN.HUB'), 'region MISO'],
+  // Wisconsin and Iowa have none.
+  ['Milwaukee', MISO_HUBS, 'region MISO:0027'],
+  ['Waterloo, IA', MISO_HUBS, 'region MISO'],
   ['Philadelphia', 'price_not_covered PJM:PE', 'region PJM:PE'],
   ['Boston', 'ISO-NE:.Z.NEMASSBOST', 'region ISNE:4008'],
   ['Dallas', 'ERCOT:LZ_NORTH', 'region ERCO:NCEN'],
@@ -192,6 +203,13 @@ const NOT_FOUND: [text: string, why: string][] = [
   ['Vancouver, BC', 'outside_lower_48'],
   ['Canada', 'outside_lower_48'],
   ['Tijuana, Baja California', 'outside_lower_48'],
+  // Cities that no town of the Lower 48 is named after.
+  ['Honolulu', 'outside_lower_48'],
+  ['Montréal, QC', 'outside_lower_48'],
+  ['Calgary', 'outside_lower_48'],
+  ['Mexico City', 'outside_lower_48'],
+  ['tijuana', 'outside_lower_48'],
+  ['Hilo', 'outside_lower_48'],
   ['Houston, CA', 'state_mismatch'],
   ['Cook County, TX', 'state_mismatch'],
   ['County', 'county_needs_name'],
@@ -311,6 +329,31 @@ describe('what an answer says about itself', () => {
     });
   });
 
+  it('says that a price point’s region is all of its authority, and what is smaller', async () => {
+    for (const text of ['SP15', 'sp-15', 'TH_SP15_GEN-APND', 'CAISO:SP15']) {
+      expect(await answer(text, 'region')).toMatchObject({
+        region: {
+          key: 'CISO',
+          note: 'SP15 hub is a price location. These figures are for all of California ISO. Its sub-regions are CISO:PGAE (Pacific Gas and Electric), CISO:SCE (Southern California Edison), CISO:SDGE (San Diego Gas and Electric), and CISO:VEA (Valley Electric Association).',
+        },
+      });
+    }
+    for (const text of ['HB_WEST', 'LZ_WEST', 'ERCOT West zone', 'Austin Energy']) {
+      expect(await answer(text, 'region')).toMatchObject({
+        region: {
+          key: 'ERCO',
+          note: expect.stringMatching(/ is a price location\. .*ERCO:FWES \(Far West\)/),
+        },
+      });
+    }
+    // These have an area of their own, or an authority with no smaller part.
+    for (const text of ['Zone J', 'COMED', 'DLAP_SCE-APND', 'ELAP_PSEI-APND', 'ELAP_PNM-APND']) {
+      const { region } = (await answer(text, 'region')) as { region: { note?: string } };
+      expect([text, region.note ?? '']).toEqual([text, expect.not.stringContaining('price loc')]);
+    }
+    expect(await answer('SP15', 'price')).not.toHaveProperty('note');
+  });
+
   it('says when a city’s only price point isn’t its own', async () => {
     expect(await answer('Colorado Springs', 'price')).toMatchObject({
       note: 'Colorado Springs, CO has no price zone of its own. This is the only price point in Southwest Power Pool West.',
@@ -333,7 +376,19 @@ describe('what an answer says about itself', () => {
     expect(await answer('Minneapolis', 'price')).toMatchObject({
       total: 8,
       guidance:
-        'No single price point represents Minneapolis, MN. These are the hubs of Midcontinent ISO. Call again with the id of one candidate in place of this text.',
+        "No single price point represents Minneapolis, MN. These are the hubs of Midcontinent ISO. MINN.HUB is Minnesota's hub. Call again with the id of one candidate in place of this text.",
+    });
+    expect(await answer('Dearborn, MI', 'price')).toMatchObject({
+      guidance: expect.stringContaining("MICHIGAN.HUB is Michigan's hub."),
+    });
+    // The state itself, between two markets.
+    expect(await answer('Michigan', 'price')).toMatchObject({
+      candidates: expect.arrayContaining([expect.objectContaining({ id: 'WESTERN HUB' })]),
+      guidance: expect.stringContaining("MICHIGAN.HUB is Michigan's hub."),
+    });
+    expect(brief(await answer('Michigan', 'price'))).toMatch(/^one of MICHIGAN\.HUB, ARKANSAS/);
+    expect(await answer('Milwaukee', 'price')).toMatchObject({
+      guidance: expect.not.stringContaining("'s hub"),
     });
     expect(await answer('Columbus', 'price')).toMatchObject({
       guidance: expect.stringContaining('Columbus in OH, GA, and IN.'),

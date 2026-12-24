@@ -317,7 +317,9 @@ describe('resolveWindow', () => {
     });
     for (const late of ['2026-12-23T12:00Z', '2026-12-24']) {
       expect(() => resolveWindow({ start: late }, EASTERN, NOW)).toThrow(
-        invalidWindow('is not before 2026-12-23T12:00:00Z, where a window without end stops'),
+        invalidWindow(
+          'is not before 2026-12-23T12:00:00Z, where a window without end stops. Send an earlier start, or an end as well.',
+        ),
       );
     }
     // With an end of its own, a window may lie ahead: a forecast has one.
@@ -474,7 +476,8 @@ describe('output pieces', () => {
       }),
     ]);
     const month = sourceRef({ report: 'NYISO real-time actual load, archive of 2026-11' });
-    const all = segment([price('2026-12-23T10:00Z', 60, 1)], { sources: [month, ...files] });
+    const rows = [price('2026-11-20T10:00Z', 60, 1), price('2026-12-22T10:00Z', 60, 1)];
+    const all = segment(rows, { sources: [month, ...files] });
     expect(
       toSources([all]).map(({ files, published_at, report, retrieved_at, url }) => ({
         files,
@@ -495,7 +498,58 @@ describe('output pieces', () => {
       },
       expect.objectContaining({ files: 3, report: 'NYISO load forecast, 2026-12-22' }),
     ]);
-    expect(toSources([all])[0]).not.toHaveProperty('files');
+    const [alone, several] = toSources([all]);
+    expect(alone).not.toHaveProperty('files');
+    expect(alone).not.toHaveProperty('oldest_url');
+    expect(several).toHaveProperty('oldest_url', 'https://mis.nyiso.com/2026-12-20pal.csv');
+  });
+
+  it('names only files from the time of the segment', () => {
+    const archive = (month: string) =>
+      sourceRef({
+        report: `NYISO real-time actual load, archive of ${month}`,
+        url: `https://mis.nyiso.com/${month}pal.zip`,
+      });
+    const half = (name: string) =>
+      sourceRef({
+        source: 'EIA',
+        report: `Form EIA-930 balancing authorities, ${name}`,
+        url: name,
+      });
+    // One read of three months gives both segments the same list.
+    const sources = [archive('2026-10'), archive('2026-11'), archive('2026-12')];
+    const [october, november, eia] = toSources([
+      segment([price('2026-10-24T04:00Z', 60, 1), price('2026-10-31T23:00Z', 60, 1)], { sources }),
+      segment([price('2026-11-19T05:00Z', 60, 1), price('2026-12-22T05:00Z', 60, 1)], { sources }),
+      segment([price('2026-07-01T04:00Z', 60, 1)], {
+        sources: [half('Jan-Jun 2026'), half('Jul-Dec 2026')],
+      }),
+    ]);
+    // The month beside it stays when the segment comes within a day of it.
+    expect(october).toMatchObject({
+      files: 2,
+      oldest_url: 'https://mis.nyiso.com/2026-10pal.zip',
+      url: 'https://mis.nyiso.com/2026-11pal.zip',
+    });
+    expect(november).toMatchObject({
+      files: 2,
+      oldest_url: 'https://mis.nyiso.com/2026-11pal.zip',
+      url: 'https://mis.nyiso.com/2026-12pal.zip',
+    });
+    expect(eia).toMatchObject({ files: 2 });
+  });
+
+  it('keeps a forecast that was issued days before, and a file with no date in its name', () => {
+    const rows = [price('2026-12-23T10:00Z', 60, 1)];
+    const issued = sourceRef({ report: 'NYISO load forecast, 2026-12-17', url: 'early' });
+    const later = sourceRef({ report: 'NYISO load forecast, 2026-12-26', url: 'late' });
+    const undated = sourceRef({ report: 'Real-time dashboard', url: 'none' });
+    const named = toSources([segment(rows, { sources: [issued, later, undated] })]);
+    expect(named.map(({ url }) => url)).toEqual(['early', 'none']);
+    // Files that are all from another time are still the ones the rows came from.
+    expect(toSources([segment(rows, { sources: [later] })]).map(({ url }) => url)).toEqual([
+      'late',
+    ]);
   });
 
   it.each([
@@ -509,7 +563,9 @@ describe('output pieces', () => {
     const sources = [older, newer].map((report) =>
       sourceRef({ report, url: `https://x/${report}` }),
     );
-    const entries = toSources([segment([price('2026-12-23T10:00Z', 60, 1)], { sources })]);
+    const span = { startMs: utc('2024-12-01T00:00Z'), endMs: utc('2026-12-24T00:00Z') };
+    const rows = [price('2026-12-23T10:00Z', 60, 1)];
+    const entries = toSources([segment(rows, { sources, span })]);
     expect(entries).toMatchObject([{ files: 2, report: newer }]);
   });
 

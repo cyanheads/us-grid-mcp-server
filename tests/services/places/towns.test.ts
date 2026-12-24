@@ -150,6 +150,25 @@ describe('a utility', () => {
     });
   });
 
+  it.each([
+    ['SoCal Edison', 'region CISO:SCE'],
+    ['LIPA', 'region NYIS:ZONK'],
+    ['PSEG Long Island', 'region NYIS:ZONK'],
+    ['Mon Power', 'region PJM:AP'],
+    ['Monongahela Power', 'region PJM:AP'],
+    ['Westar', 'region SWPP:WR'],
+    ['TNMP', 'region ERCO'],
+    ['Oncor', 'region ERCO'],
+    ['CMP', 'region ISNE'],
+    ['AEP Ohio', 'region PJM:AEP'],
+    ['AEP Texas', 'region ERCO'],
+    ['Ameren Missouri', 'region MISO'],
+    ['Cal ISO', 'region CISO'],
+    ['Cal-ISO', 'region CISO'],
+  ])('goes by its everyday name: %s is %s', async (text, expected) => {
+    expect(brief(await ask(text))).toBe(expected);
+  });
+
   it('is one candidate for each authority it is in, and beside towns of its name', async () => {
     expect(brief(await ask('National Grid'))).toBe('one of ISNE, NYIS');
     expect(brief(await ask('CenterPoint'))).toMatch(/^one of ERCO, Center Point, AL, /);

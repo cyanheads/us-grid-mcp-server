@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest';
 import { AMBIGUOUS_NAMES } from '@/services/places/data/ambiguous-names.data.js';
 import { CITIES } from '@/services/places/data/cities.data.js';
 import { countyRows } from '@/services/places/data/counties.data.js';
+import { NAMED_AREAS } from '@/services/places/data/named-areas.data.js';
 import { REGIONS } from '@/services/places/data/regions.data.js';
 import { SUB_REGIONS } from '@/services/places/data/sub-regions.data.js';
 import { TRADING_POINTS } from '@/services/places/data/trading-points.data.js';
@@ -111,11 +112,113 @@ describe('every name of', () => {
   });
 });
 
+describe('every named area', () => {
+  /** A text for each name, plain and with each of its states. */
+  const texts = NAMED_AREAS.flatMap((row) =>
+    row.names.map((name) => ({ name, row, states: row.states ?? [] })),
+  );
+
+  it('offers its own candidates, by each of its names', async () => {
+    for (const want of ['price', 'region'] satisfies Want[]) {
+      const found = await answers(
+        texts.map(({ name }) => `the ${name}`),
+        want,
+      );
+      const offered = found.map((answer) =>
+        answer.kind === 'ambiguous' ? answer.candidates.map(({ id }) => id) : [],
+      );
+      // `PJM:DOM` in the table can come back as `DOM`, so both are compared by what they give.
+      const ids = [...new Set([...offered.flat(), ...texts.flatMap(({ row }) => row[want])])];
+      const alone = await answers(ids, want);
+      const given = new Map(ids.map((id, index) => [id, alone[index]] as const));
+      const readAll = (of: readonly string[]) =>
+        of.map((id) => given.get(id)).map((answer) => (answer ? brief(answer) : 'nothing'));
+      const wrong = texts.flatMap(({ name, row }, index) => {
+        const answer = found[index];
+        const listed = readAll(row[want]);
+        // Where nothing has a price, the first speaks for all.
+        const isOne = listed.every((text) => text.startsWith('no_market')) || listed.length === 1;
+        const got =
+          answer?.kind === 'ambiguous' ? readAll(offered[index] ?? []) : [answer && brief(answer)];
+        const expected = isOne ? listed.slice(0, 1) : listed;
+        return got.join() === expected.join() ? [] : [`${name}: ${answer && brief(answer)}`];
+      });
+      expect(wrong).toEqual([]);
+    }
+  });
+
+  it('is found with its state in any form', async () => {
+    const rows = texts.flatMap(({ name, states }) =>
+      states.flatMap((state) =>
+        [`${name}, ${state}`, `${name} ${state}`].map((text) => ({ name, text })),
+      ),
+    );
+    expect(rows.length).toBeGreaterThan(80);
+    const plain = await answers(
+      rows.map(({ name }) => name),
+      'region',
+    );
+    const withState = await answers(
+      rows.map(({ text }) => text),
+      'region',
+    );
+    const wrong = rows.flatMap(({ text }, index) => {
+      const [bare, full] = [plain[index], withState[index]];
+      return bare && full && brief(bare) === brief(full) ? [] : [`${text}: ${full && brief(full)}`];
+    });
+    // A town of that name in that state comes first.
+    expect(wrong).toEqual([]);
+  });
+
+  it('lists ids that each mean one place, with nothing twice', async () => {
+    const twice = NAMED_AREAS.flatMap(({ names, price, region }) =>
+      [price, region].some((ids) => new Set(ids).size !== ids.length || ids.length === 0)
+        ? [names[0]]
+        : [],
+    );
+    expect(twice).toEqual([]);
+    const regions = [...new Set(NAMED_AREAS.flatMap(({ region }) => region))];
+    const areas = await wrongOnes(
+      regions.map((id) => [id, `region ${id.replace('EIA:', '')}`] as const),
+      'region',
+    );
+    expect(areas).toEqual([]);
+    const points = [...new Set(NAMED_AREAS.flatMap(({ price }) => price))];
+    const kinds = await wrongOnes(
+      points.map((id) => [id, 'one place'] as const),
+      'price',
+      (answer) => (['no_market', 'point'].includes(answer.kind) ? 'one place' : brief(answer)),
+    );
+    expect(kinds).toEqual([]);
+  });
+
+  it('leaves out authorities that only generate, and those that have retired', () => {
+    const idle = new Set(
+      REGIONS.filter(({ note = '' }) => /^Retired|Generation only/.test(note)).map(({ id }) => id),
+    );
+    expect(NAMED_AREAS.flatMap(({ region }) => region).filter((id) => idle.has(id))).toEqual([]);
+  });
+});
+
 describe('every city', () => {
   /** What an area gives for a price when no zone of it is known to hold the city. */
+  const OWN_HUBS: Record<string, string> = {
+    AR: 'ARKANSAS.HUB',
+    IL: 'ILLINOIS.HUB',
+    IN: 'INDIANA.HUB',
+    LA: 'LOUISIANA.HUB',
+    MI: 'MICHIGAN.HUB',
+    MN: 'MINN.HUB',
+    MS: 'MS.HUB',
+    TX: 'TEXAS.HUB',
+  };
+  const misoHubs = (state: string) => {
+    const own = OWN_HUBS[state];
+    const others = Object.values(OWN_HUBS).filter((id) => id !== own);
+    return `one of ${[...(own ? [own] : []), ...others].join(', ')}`;
+  };
   const WITHOUT_ZONE: Record<string, string> = {
     CISO: 'one of TH_NP15_GEN-APND, TH_SP15_GEN-APND, TH_ZP26_GEN-APND',
-    MISO: 'one of ARKANSAS.HUB, ILLINOIS.HUB, INDIANA.HUB, LOUISIANA.HUB, MICHIGAN.HUB, MINN.HUB, MS.HUB, TEXAS.HUB',
     SWPP: 'one of SPPNORTH_HUB, SPPSOUTH_HUB',
     SWPW: 'SPP:SWPW_HUB',
   };
@@ -126,7 +229,7 @@ describe('every city', () => {
 
   it('is priced at the point its row records', async () => {
     expect(CITIES).toHaveLength(305);
-    const rows = texts.flatMap(({ names, row: { candidates } }) => {
+    const rows = texts.flatMap(({ names, row: { candidates, state } }) => {
       const [only] = candidates;
       const marketOf = (id: string | undefined) =>
         TRADING_POINTS.find((point) => point.id === id)?.market;
@@ -135,8 +238,10 @@ describe('every city', () => {
         expected =
           candidates.length > 1
             ? `one of ${candidates.map(({ authority, subRegion }) => keyOf(authority, subRegion)).join(', ')}`
-            : (WITHOUT_ZONE[only?.authority ?? ''] ??
-              `no_market ${keyOf(only?.authority ?? '', only?.subRegion)}`);
+            : only?.authority === 'MISO'
+              ? misoHubs(state)
+              : (WITHOUT_ZONE[only?.authority ?? ''] ??
+                `no_market ${keyOf(only?.authority ?? '', only?.subRegion)}`);
       } else if (candidates.length === 1) {
         expected = `${marketOf(only?.pointId)}:${only?.pointId}`;
       }
@@ -221,6 +326,7 @@ describe('an id beside others', () => {
   it('works as typed back, and is the same place', async () => {
     const texts = [
       ...AMBIGUOUS_NAMES.map(({ text }) => text),
+      ...NAMED_AREAS.flatMap(({ names }) => names),
       ...TRADING_POINTS.filter(({ type }) => type !== 'interface').flatMap(
         ({ aliases, id, name }) => [id, name, ...aliases],
       ),
@@ -287,12 +393,32 @@ describe('the tables', () => {
     expect(duplicates(SUB_REGIONS.map(({ authority, id }) => `${authority}:${id}`))).toEqual([]);
     expect(duplicates(AMBIGUOUS_NAMES.map(({ text }) => compactName(text)))).toEqual([]);
     expect(
+      duplicates(NAMED_AREAS.flatMap(({ names }) => names.map((name) => compactName(name)))),
+    ).toEqual([]);
+    expect(
       duplicates(countyRows().map(({ county, state }) => compactName(`${county} ${state}`))),
     ).toEqual([]);
     const cities = CITIES.flatMap(({ aliases, city, state }) =>
       [...new Set([city, ...aliases].map(compactName))].map((name) => `${name} ${state}`),
     );
     expect(duplicates(cities)).toEqual([]);
+  });
+
+  it('give no area the name of something else', () => {
+    const others = new Set(
+      [
+        ...AMBIGUOUS_NAMES.map(({ text }) => text),
+        ...TRADING_POINTS.flatMap(({ aliases, id, name }) => [id, name, ...aliases]),
+        ...REGIONS.flatMap(({ aliases, id, name }) => [id, name, ...aliases]),
+        ...SUB_REGIONS.flatMap(({ aliases }) => aliases),
+        ...CITIES.flatMap(({ aliases, city }) => [city, ...aliases]),
+        ...countyRows().flatMap(({ county, state }) => [`${county} County`, state]),
+      ].map(compactName),
+    );
+    const taken = NAMED_AREAS.flatMap(({ names }) => names).filter((name) =>
+      others.has(compactName(name)),
+    );
+    expect(taken).toEqual([]);
   });
 
   it('list each name with two meanings among the ambiguous ones', () => {

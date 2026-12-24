@@ -200,7 +200,7 @@ export function resolveWindow(
   if (input.end === undefined) {
     if (startMs < openEndMs) return { kind: 'range', startMs, endMs: openEndMs };
     throw invalidWindow(
-      `start (${utcIso(startMs)}) is not before ${utcIso(openEndMs)}, where a window without end stops.`,
+      `start (${utcIso(startMs)}) is not before ${utcIso(openEndMs)}, where a window without end stops. Send an earlier start, or an end as well.`,
     );
   }
   const endMs = toInstant(parseTime('end', input.end), 'endMs', zone);
@@ -281,6 +281,10 @@ export function priceOutcome(series: Series<Interval>): SeriesOutcome | 'price_n
   return refused && outcome === 'no_data' ? 'price_not_covered' : outcome;
 }
 
+/** Out of time with nothing to show, where a call that goes on would be the same call. */
+export const isStuck = ({ gaps, segments }: Series<Interval>): boolean =>
+  segments.length === 0 && gaps[0]?.reason === 'time_budget';
+
 /** Where reading stopped, as a `start` for the next call. Undefined when the window was finished. */
 export function nextStart(gaps: readonly Gap[]): string | undefined {
   const stop = gaps.find(({ reason }) => reason === 'time_budget' || reason === 'row_ceiling');
@@ -318,6 +322,7 @@ export const outcomeFields = {
       'no_match',
       'state_mismatch',
       'county_needs_name',
+      'no_bounds',
       'outside_lower_48',
       'market_mismatch',
       'not_a_name',
@@ -347,8 +352,8 @@ export const outcomeFields = {
 export const dataEnrichment = {
   notice: z.string().optional().describe('What to know before using these numbers.'),
   truncated: z.boolean().optional().describe('True when more rows were read than this page holds.'),
-  shown: z.number().optional().describe('Rows on this page.'),
-  cap: z.number().optional().describe('The row limit applied.'),
+  shown: z.number().optional().describe('Rows on this page, in all series together.'),
+  cap: z.number().optional().describe('The row limit applied to each series.'),
 };
 
 /* ── Numbers ────────────────────────────────────────────────────────── */
@@ -430,6 +435,10 @@ export const sourceOutput = z
       .describe(
         'How many files or requests this entry stands for, when more than one. report and url are those of the newest.',
       ),
+    oldest_url: z
+      .string()
+      .optional()
+      .describe('The oldest of those files. The ones between are named the same way.'),
     published_at: z.string().optional().describe('When the source published it, in UTC.'),
     retrieved_at: z.string().describe('When this server read it, in UTC.'),
     basis: z
@@ -451,20 +460,65 @@ export const sourceOutput = z
   })
   .describe('One report behind the rows.');
 
+const DAY_MS = 86_400_000;
+
 /** What tells one file of a report from the next: a day, a month, a year, `Jul-Dec 2026`, or two days. */
 const REPORT_DATE =
   /\b(?:(?:Jan-Jun|Jul-Dec) )?(?:19|20)\d{2}(?:-\d{2}){0,2}\b(?: to 20\d{2}-\d{2}-\d{2}\b)?/g;
 
+/** The time a report's name gives it, in UTC and so a few hours off. `undefined` without a date. */
+function namedSpan(report: string): Span | undefined {
+  const [name] = report.match(REPORT_DATE) ?? [];
+  if (name === undefined) return;
+  const [first = '', last = first] = name.split(' to ');
+  const half = /^(Jan|Jul)-\w+ (\d{4})$/.exec(first);
+  if (half) {
+    const year = Number(half[2]);
+    const month = half[1] === 'Jan' ? 0 : 6;
+    return { startMs: Date.UTC(year, month), endMs: Date.UTC(year, month + 6) };
+  }
+  const [year = 0, month, day] = last.split('-').map(Number);
+  const endMs =
+    month === undefined
+      ? Date.UTC(year + 1, 0)
+      : day === undefined
+        ? Date.UTC(year, month)
+        : Date.UTC(year, month - 1, day + 1);
+  return { startMs: Date.parse(first), endMs };
+}
+
+/** A forecast can be this much older than the hours it is for. */
+const FORECAST_REACH_MS = 8 * DAY_MS;
+
+/** One read can fill several segments, and gives each the files of all of them. */
+function reportsFor(refs: readonly SourceRef[], span: Span): readonly SourceRef[] {
+  const near = refs.filter(({ report }) => {
+    const named = namedSpan(report);
+    return (
+      !named ||
+      (named.startMs < span.endMs + DAY_MS && named.endMs > span.startMs - FORECAST_REACH_MS)
+    );
+  });
+  return near.length > 0 ? near : refs;
+}
+
+type ReportGroup = SourceRef & { files: number; oldestUrl: string };
+
 /** A source with a file for each day would otherwise fill a result with a hundred names. */
-function groupReports(refs: readonly SourceRef[]): (SourceRef & { files: number })[] {
-  const groups = new Map<string, SourceRef & { files: number }>();
+function groupReports(refs: readonly SourceRef[]): ReportGroup[] {
+  const groups = new Map<string, ReportGroup>();
   for (const ref of refs) {
     const key = [ref.source, ref.supplies, ref.report.replace(REPORT_DATE, '')].join('|');
-    const { files = 0, retrievedAtMs = ref.retrievedAtMs } = groups.get(key) ?? {};
+    const {
+      files = 0,
+      oldestUrl = ref.url,
+      retrievedAtMs = ref.retrievedAtMs,
+    } = groups.get(key) ?? {};
     // Sources come oldest first, so the last of a group is its newest.
     groups.set(key, {
       ...ref,
       files: files + 1,
+      oldestUrl,
       retrievedAtMs: Math.min(retrievedAtMs, ref.retrievedAtMs),
     });
   }
@@ -474,12 +528,14 @@ function groupReports(refs: readonly SourceRef[]): (SourceRef & { files: number 
 /** One entry per kind of report, so a segment built from two has two. */
 export function toSources(segments: readonly Segment<Interval>[]): z.infer<typeof sourceOutput>[] {
   return segments.flatMap((segment, index) =>
-    groupReports(segment.sources).map((ref) => ({
+    groupReports(reportsFor(segment.sources, segment.span)).map((ref) => ({
       source: ref.source,
       report: ref.report,
       url: ref.url,
       ...(ref.supplies !== undefined && { supplies: ref.supplies }),
       ...(ref.files > 1 && { files: ref.files }),
+      // The same address for all where a source answers requests.
+      ...(ref.oldestUrl !== ref.url && { oldest_url: ref.oldestUrl }),
       ...(ref.publishedAtMs !== undefined && { published_at: utcIso(ref.publishedAtMs) }),
       retrieved_at: utcIso(ref.retrievedAtMs),
       basis: segment.basis,

@@ -15,25 +15,32 @@ import {
   countiesNamed,
   countyLabel,
   findAmbiguousName,
+  findNamedArea,
   findPoint,
   findRegion,
   hubBeside,
   idForm,
   isCountry,
   isLocalUtility,
+  isOutsideCity,
+  isUtilityInFull,
   looksLikeId,
   marketOfShape,
   marketRegion,
+  type NamedArea,
   type NamedPlace,
   type NameInState,
+  ownHubFirst,
   type Place,
   placeWithId,
   pointOf,
+  pointRegionNote,
   pointsIn,
   pointsNamed,
   pointsOfMarket,
   pointText,
   readCountyName,
+  readPart,
   readState,
   regionOf,
   regionsNamed,
@@ -46,7 +53,9 @@ import {
   townLabel,
   townsNamed,
   utilitiesNamed,
+  withoutCountry,
   withoutExtras,
+  withoutThe,
 } from './bundled-places.js';
 import { createNodeIndex } from './node-index.js';
 import { compactName } from './normalize.js';
@@ -141,6 +150,14 @@ function regionCandidate(region: RegionMatch, utilities: readonly string[] = [])
 const placeCandidate = (place: Place): Candidate =>
   place.kind === 'point' ? pointCandidate(place.point) : regionCandidate(place.region);
 
+/** The area a place is, or is in. */
+const regionOfPlace = (place: Place): RegionMatch =>
+  place.kind === 'point' ? regionOfPoint(place.point) : place.region;
+
+/** Whether an area has no hub or zone, in this server's markets or in any other. */
+const isUnpriced = (place: Place): boolean =>
+  place.kind === 'region' && pointsIn(place.region).length === 0;
+
 /** The area a location is in. A node's list doesn't say, so it gets its market's main authority. */
 function regionOfPoint(point: LocationRecord): RegionMatch {
   const bundled = findPoint(point.id, point.market);
@@ -181,6 +198,31 @@ function noMatch(want: Want, more?: string): Resolution {
   return notFound('no_match', sentences(guidance, more));
 }
 
+/** `East Tennessee`, or `Western US`: a part of something that no listed area is. */
+function explainPart(text: string): Resolution | undefined {
+  const split = splitState(text);
+  if (split) {
+    if (split.hasComma || split.state === 'outside') return;
+    const part = readPart(split.name);
+    const state = stateName(split.state);
+    if (part === undefined) return;
+    const [town] = townsNamed(split.name, split.state);
+    return notFound(
+      'no_bounds',
+      sentences(
+        `${part} ${state} is a part of ${state} with no bounds of its own here. Send a city or county in it with the state, or "${state}" for all of it.`,
+        town && `For the town, send "${townLabel(town)}".`,
+      ),
+    );
+  }
+  const local = withoutCountry(text);
+  if (local === text || findNamedArea(local) || readPart(local) === undefined) return;
+  return notFound(
+    'no_bounds',
+    'There is no figure for this part of the country. Ask for regions in it, such as "Pacific Northwest", "PJM", and "Texas". usgrid_list_reference with topic "regions" lists them all.',
+  );
+}
+
 const uncheckedNote = (markets: readonly OperatorId[]): string | undefined =>
   markets.length === 0
     ? undefined
@@ -197,6 +239,15 @@ function authoritiesIn(state: string): RegionMatch[] {
   return [...counted]
     .sort(([a, countA], [b, countB]) => countB - countA || (a < b ? -1 : 1))
     .flatMap(([authority]) => findRegion(authority) ?? []);
+}
+
+/** The markets with nodes in a state. CAISO's list has those of the western authorities. */
+function marketsIn(state: string): ReadonlySet<OperatorId> {
+  const authorities = authoritiesIn(state);
+  return new Set([
+    ...authorities.flatMap(({ market }) => market ?? []),
+    ...authorities.flatMap(pointsIn).map(({ market }) => market),
+  ]);
 }
 
 interface Served {
@@ -260,6 +311,12 @@ function readUtilities(rows: readonly UtilityRow[]): Served[] {
   });
 }
 
+const outsideLower48 = (): Resolution =>
+  notFound(
+    'outside_lower_48',
+    'Alaska, Hawaii, US territories, Canada, and Mexico are not covered.',
+  );
+
 const ZIP_CODE = /^\s*\d{5}(?:-\d{4})?\s*$/;
 /** Two numbers, each with or without a sign, a degree mark, or a compass letter. */
 const COORDINATES =
@@ -282,11 +339,10 @@ function explainMiss(text: string): Resolution | undefined {
     );
   }
   if (split?.state === 'outside' || readState(text) === 'outside') {
-    return notFound(
-      'outside_lower_48',
-      'Alaska, Hawaii, US territories, Canada, and Mexico are not covered.',
-    );
+    return outsideLower48();
   }
+  // Before the utilities, one of which is New Mexico's.
+  if (isOutsideCity(text) && townsNamed(text).length === 0) return outsideLower48();
   if (!split) return;
   if (county) {
     const [first, ...others] = countiesNamed(split.name);
@@ -356,17 +412,28 @@ export function createPlaceResolver({ operators }: PlaceResolverDeps): PlaceReso
     return ambiguous(candidates, guidance);
   }
 
-  /** An area asked for a price gives its trading point, if it has exactly one. */
+  /**
+   * An area asked for a price gives its trading point, if it has exactly one. `state` is where the
+   * place that was asked for is.
+   */
   function answerRegion(
     region: RegionMatch,
     matched: Matched,
     want: Want,
-    { note, utilities = [] }: { note?: string | undefined; utilities?: readonly string[] } = {},
+    {
+      note,
+      state,
+      utilities = [],
+    }: {
+      note?: string | undefined;
+      state?: string | undefined;
+      utilities?: readonly string[];
+    } = {},
   ): Resolution {
     if (want === 'region') {
       return { kind: 'region', region, ...matched, ...(utilities.length > 0 && { utilities }) };
     }
-    const points = pointsIn(region);
+    const { note: hubNote, points } = ownHubFirst(pointsIn(region), state);
     const [point] = points;
     if (!point) {
       return isUncovered(region.market)
@@ -385,6 +452,7 @@ export function createPlaceResolver({ operators }: PlaceResolverDeps): PlaceReso
       guidance: sentences(
         `${regionName(region)} has several hubs and zones.`,
         region.note,
+        hubNote,
         PICK_ONE,
       ),
       matched,
@@ -392,17 +460,88 @@ export function createPlaceResolver({ operators }: PlaceResolverDeps): PlaceReso
     });
   }
 
-  function answerPlace(place: Place, matched: Matched, want: Want): Resolution {
+  /** `note` is about the text, and comes before what there is to know about the place. */
+  function answerPlace(place: Place, matched: Matched, want: Want, note?: string): Resolution {
     if (place.kind === 'region') {
-      return answerRegion(withNote(place.region, authorityNote(place.region)), matched, want);
+      const region = withNote(withNote(place.region, note), authorityNote(place.region));
+      return answerRegion(region, matched, want, { note });
     }
     const { point } = place;
-    if (want === 'region') return answerRegion(regionOfPoint(point), matched, want);
+    const region = withNote(regionOfPoint(point), note);
+    if (want === 'region') {
+      return answerRegion(withNote(region, pointRegionNote(point)), matched, want);
+    }
     const hub = matched.matchedOn === 'id' ? undefined : hubBeside(point.id);
-    return answerPoint(point, matched, { alternates: hub ? [pointCandidate(hub)] : [] });
+    return answerPoint(point, matched, {
+      alternates: hub ? [pointCandidate(hub)] : [],
+      note,
+      region: isUncovered(point.market) ? region : regionOfPoint(point),
+    });
   }
 
   // ---- The steps over bundled tables ----
+
+  /** What to send for a town that has the name of an area: `Southeast, NY`, or `Western, NY`. */
+  function townBeside(text: string): string | undefined {
+    const split = splitState(text);
+    const [first, ...others] = [
+      ...townsNamed(withoutThe(text)),
+      ...(split && split.state !== 'outside' ? townsNamed(split.name, split.state) : []),
+    ];
+    if (!first) return;
+    return others.length === 0
+      ? `For the town, send "${townLabel(first)}".`
+      : `Towns have this name too. Add the state, such as "${townLabel(first)}".`;
+  }
+
+  /** One candidate answers, with a note on what the text was taken for. Several go to the caller. */
+  function answerArea(
+    { area, name }: NamedArea,
+    want: Want,
+    town: string | undefined,
+  ): Resolution | undefined {
+    const matched: Matched = { matchedName: name, matchedOn: 'alias' };
+    const places = area[want].flatMap((id) => placeWithId(id) ?? []);
+    const [first, ...others] = places;
+    if (!first) return;
+    if (others.length === 0) {
+      const taken = first.kind === 'point' ? first.point.name : regionName(first.region);
+      return answerPlace(
+        first,
+        matched,
+        want,
+        sentences(`"${name}" was taken for ${taken}.`, area.note, town),
+      );
+    }
+    const candidates = places.map(placeCandidate);
+    const region = regionOfPlace(first);
+    if (want === 'price' && places.every(isUnpriced)) {
+      const names = list(candidates.map(({ id }) => id));
+      const note = `"${name}" takes in ${names}, and none of them has a market price.`;
+      return { kind: 'no_market', region: withNote(region, note), ...matched };
+    }
+    const listed = new Set(candidates.map(({ id }) => id));
+    const unpriced = area.region
+      .flatMap((id) => placeWithId(id) ?? [])
+      .filter(isUnpriced)
+      .map((place) => placeCandidate(place).id)
+      .filter((id) => !listed.has(id));
+    const guidance = sentences(
+      `"${name}" takes in several ${want === 'price' ? 'hubs and zones' : 'regions'}.`,
+      area.note,
+      want === 'price' && unpriced.length > 0
+        ? `The parts served by ${list(unpriced)} have no market price.`
+        : undefined,
+      town,
+      PICK_ONE,
+    );
+    return answerSeveral(candidates, want, { guidance, matched, region });
+  }
+
+  function byNamedArea(text: string, want: Want): Resolution | undefined {
+    const found = findNamedArea(text);
+    return found && answerArea(found, want, townBeside(text));
+  }
 
   function byAmbiguousName(text: string, want: Want): Resolution | undefined {
     const row = findAmbiguousName(text);
@@ -437,8 +576,8 @@ export function createPlaceResolver({ operators }: PlaceResolverDeps): PlaceReso
     }
     const city = citiesNamed(matchedName)[0];
     const cityHint = city && `For the city, send "${city.city}, ${city.state}".`;
-    const guide = (more?: string) =>
-      sentences(`Several authorities serve ${matchedName}.`, more, cityHint, PICK_ONE);
+    const guide = (...more: (string | undefined)[]) =>
+      sentences(`Several authorities serve ${matchedName}.`, ...more, cityHint, PICK_ONE);
     if (want === 'region')
       return ambiguous(
         regions.map((r) => regionCandidate(r)),
@@ -455,8 +594,9 @@ export function createPlaceResolver({ operators }: PlaceResolverDeps): PlaceReso
       unpriced.length === 0
         ? undefined
         : `The parts served by ${list(unpriced.map(regionText))} have no market price.`;
-    return answerSeveral(regions.flatMap(pointsIn).map(pointCandidate), want, {
-      guidance: guide(note),
+    const { note: hubNote, points } = ownHubFirst(regions.flatMap(pointsIn), code);
+    return answerSeveral(points.map(pointCandidate), want, {
+      guidance: guide(note, hubNote),
       matched,
       region: withNote(main, note),
     });
@@ -539,8 +679,13 @@ export function createPlaceResolver({ operators }: PlaceResolverDeps): PlaceReso
       return answerRegion(region, matched, want, { note });
     }
     const hubs = points.filter((candidate) => candidate.type === 'hub');
-    return answerSeveral((hubs.length > 0 ? hubs : points).map(pointCandidate), want, {
-      guidance: `No single price point represents ${matchedName}. These are the hubs of ${region.name}. ${PICK_ONE}`,
+    const own = ownHubFirst(hubs.length > 0 ? hubs : points, state);
+    return answerSeveral(own.points.map(pointCandidate), want, {
+      guidance: sentences(
+        `No single price point represents ${matchedName}. These are the hubs of ${region.name}.`,
+        own.note,
+        PICK_ONE,
+      ),
       matched,
       region,
     });
@@ -575,12 +720,13 @@ export function createPlaceResolver({ operators }: PlaceResolverDeps): PlaceReso
     matched: Matched,
     want: Want,
     why: string,
+    state?: string,
   ): Resolution | undefined {
     const [only, ...others] = served;
     if (!only) return;
     const region = withNote(only.region, note);
     if (others.length === 0) {
-      return answerRegion(region, matched, want, { utilities: only.utilities });
+      return answerRegion(region, matched, want, { state, utilities: only.utilities });
     }
     return answerSeveral(
       served.map((entry) => regionCandidate(entry.region, entry.utilities)),
@@ -596,12 +742,12 @@ export function createPlaceResolver({ operators }: PlaceResolverDeps): PlaceReso
     const label = countyLabel(row);
     const matched: Matched = { matchedName: label, matchedOn: 'county' };
     const why = `Several authorities serve ${label}. ${BILL_SETTLES}`;
-    return answerServed(readCounties([row]), matched, want, why);
+    return answerServed(readCounties([row]), matched, want, why, row.state);
   }
 
   function answerTown(town: TownRow, want: Want): Resolution | undefined {
     const why = `${townLabel(town)} is in ${countiesOf(town)}, which several authorities serve. ${BILL_SETTLES}`;
-    return answerServed(readCounties(town.counties), matchedTown(town), want, why);
+    return answerServed(readCounties(town.counties), matchedTown(town), want, why, town.state);
   }
 
   function byTown(name: string, want: Want, state?: string): Resolution | undefined {
@@ -638,12 +784,22 @@ export function createPlaceResolver({ operators }: PlaceResolverDeps): PlaceReso
   function byPlaceInState({ name, state }: NameInState, want: Want): Resolution | undefined {
     if (state === 'outside') return;
     // A town before a county: `Sherman, TX` isn't in Sherman County.
-    return byCity(name, want, state) ?? byTown(name, want, state) ?? byCounty(name, want, state);
+    const place =
+      byCity(name, want, state) ?? byTown(name, want, state) ?? byCounty(name, want, state);
+    if (place) return place;
+    const area = findNamedArea(name, state) ?? findNamedArea(`${name} ${stateName(state)}`);
+    return area && answerArea(area, want, undefined);
+  }
+
+  /** `the Twin Cities`. Only listed names, since `The Dalles` is a town and `Dalles` is none. */
+  function byNameAfterThe(text: string, want: Want): Resolution | undefined {
+    const name = withoutThe(text);
+    return name === text ? undefined : (byAlias(name, want) ?? byCity(name, want));
   }
 
   /** The first step that matches wins. */
   function resolveBundled(text: string, want: Want): Resolution | undefined {
-    const known = byAmbiguousName(text, want) ?? byState(text, want);
+    const known = byNamedArea(text, want) ?? byAmbiguousName(text, want) ?? byState(text, want);
     if (known) return known;
     const split = splitState(text);
     // `West, Texas` is a town, and `West Texas` a zone.
@@ -652,12 +808,15 @@ export function createPlaceResolver({ operators }: PlaceResolverDeps): PlaceReso
     return (
       byId(text, want) ??
       byAlias(text, want) ??
+      // `Central Louisiana` isn't the town of Central, and `Central LA` can be.
+      (split?.isInFull ? explainPart(text) : undefined) ??
       // With its state before without: run together, `Victor IA` is Victoria.
       (split && byPlaceInState(split, want)) ??
       byCity(text, want) ??
       byCounty(text, want) ??
       // `Cook Co.` is in Colorado only if Colorado has one.
-      (split && /\sco\.\s*$/i.test(text) ? byCounty(`${split.name} county`, want) : undefined)
+      (split && /\sco\.\s*$/i.test(text) ? byCounty(`${split.name} county`, want) : undefined) ??
+      byNameAfterThe(text, want)
     );
   }
 
@@ -718,8 +877,16 @@ export function createPlaceResolver({ operators }: PlaceResolverDeps): PlaceReso
     { markets, prefix }: { markets: readonly OperatorId[]; prefix?: OperatorId },
     call: CallScope,
   ): Promise<{ answer?: Resolution; unchecked?: string }> {
-    const words = looksLikeId(text) ? text : (splitState(text)?.name ?? text);
-    const hits = await nodes.find({ id: text, words }, markets, call);
+    const matches = looseMatches(text);
+    const isNamed = matches.towns.length > 0 || matches.utilities.length > 0;
+    // A state sets nodes apart by their market, unless it belongs to a name: `Duke Energy Indiana`.
+    const split = looksLikeId(text) || isNamed ? undefined : splitState(text);
+    const served = split && split.state !== 'outside' ? marketsIn(split.state) : undefined;
+    const hits = await nodes.find(
+      { id: text, words: split?.name ?? text },
+      markets.filter((market) => served?.has(market) ?? true),
+      call,
+    );
     const note = uncheckedNote(hits.notChecked);
     const unchecked = note === undefined ? {} : { unchecked: note };
     const [only, ...others] = hits.exact;
@@ -741,7 +908,7 @@ export function createPlaceResolver({ operators }: PlaceResolverDeps): PlaceReso
       const loose = prefix ? undefined : resolveLoose(text, 'price');
       return { ...(loose && { answer: withUnchecked(loose, note) }), ...unchecked };
     }
-    const loose = prefix ? [] : looseCandidates(looseMatches(text));
+    const loose = prefix ? [] : looseCandidates(matches);
     const guidance = sentences(
       loose.length > 0
         ? 'This is the name of a town or utility, and part of the name or ID of some locations, which may be anywhere in their market.'
@@ -863,10 +1030,12 @@ export function createPlaceResolver({ operators }: PlaceResolverDeps): PlaceReso
   }
 
   function nameMatches(text: string): PlaceMatch[] {
-    const row = findAmbiguousName(text);
+    const found = findNamedArea(text);
+    const row = found?.area ?? findAmbiguousName(text);
+    const matchedName = found?.name ?? findAmbiguousName(text)?.text ?? text;
     const listed = [...new Set([...(row?.price ?? []), ...(row?.region ?? [])])]
       .flatMap((id) => placeWithId(id) ?? [])
-      .map((place) => namedMatch({ matchedName: row?.text ?? text, place }));
+      .map((place) => namedMatch({ matchedName, place }));
     return [...listed, ...[...pointsNamed(text), ...regionsNamed(text)].map(namedMatch)];
   }
 
@@ -936,6 +1105,8 @@ export function createPlaceResolver({ operators }: PlaceResolverDeps): PlaceReso
           'There is no figure for the whole country. Ask for regions, such as "PJM", "MISO", and "Texas". usgrid_list_reference with topic "regions" lists them all.',
         );
       }
+      const part = explainPart(text);
+      if (part) return part;
       const local = withoutExtras(text);
       if (local !== undefined && !looksLikeId(local)) return this.resolve(local, want, call);
       const inMarket = byMarketWord(text, want);
@@ -947,6 +1118,12 @@ export function createPlaceResolver({ operators }: PlaceResolverDeps): PlaceReso
         if (coded.length === 0) return resolveLoose(text, want) ?? miss ?? noMatch(want);
         return ambiguous(coded, `A sub-region needs its authority in front. ${PICK_ONE}`);
       }
+      const { towns, utilities } = looseMatches(text);
+      const utility =
+        towns.length === 0 && isUtilityInFull(text, utilities)
+          ? byUtility(utilities, want)
+          : undefined;
+      if (utility) return utility;
       const shape = marketOfShape(text);
       if (isUncovered(shape)) return passOn(text, shape);
       const { answer, unchecked } = await byNode(

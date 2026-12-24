@@ -64,7 +64,7 @@ export const REGIONS: readonly RegionRow[] = [
     name: 'California ISO',
     timeZone: 'America/Los_Angeles',
     market: 'CAISO',
-    aliases: ['CAISO', 'California', 'California Independent System Operator'],
+    aliases: ['CAISO', 'Cal ISO', 'California', 'California Independent System Operator'],
     note: 'Covers most of California and part of Nevada. The city of Los Angeles (LDWP), Sacramento (BANC), Turlock (TIDC), the Imperial Valley (IID), and the far north (PACW) are separate.',
   },
   {

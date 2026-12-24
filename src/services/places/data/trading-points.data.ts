@@ -414,7 +414,7 @@ export const TRADING_POINTS: readonly TradingPointRow[] = [
     market: 'ERCOT',
     marketTypes: ['real_time', 'day_ahead'],
     authority: 'ERCO',
-    aliases: ['North Texas', 'ERCOT North zone'],
+    aliases: ['ERCOT North zone'],
     scan: true,
   },
   {
@@ -434,7 +434,7 @@ export const TRADING_POINTS: readonly TradingPointRow[] = [
     market: 'ERCOT',
     marketTypes: ['real_time', 'day_ahead'],
     authority: 'ERCO',
-    aliases: ['South Texas', 'ERCOT South zone'],
+    aliases: ['ERCOT South zone'],
     scan: true,
   },
   {
@@ -444,7 +444,7 @@ export const TRADING_POINTS: readonly TradingPointRow[] = [
     market: 'ERCOT',
     marketTypes: ['real_time', 'day_ahead'],
     authority: 'ERCO',
-    aliases: ['West Texas', 'ERCOT West zone'],
+    aliases: ['ERCOT West zone'],
     scan: true,
   },
   {
@@ -499,7 +499,7 @@ export const TRADING_POINTS: readonly TradingPointRow[] = [
     marketTypes: ['real_time', 'day_ahead'],
     authority: 'NYIS',
     subRegion: 'ZONE',
-    aliases: ['Zone E', 'Mohawk Valley'],
+    aliases: ['Zone E'],
     scan: true,
   },
   {
@@ -521,7 +521,7 @@ export const TRADING_POINTS: readonly TradingPointRow[] = [
     marketTypes: ['real_time', 'day_ahead'],
     authority: 'NYIS',
     subRegion: 'ZONG',
-    aliases: ['Zone G', 'Hudson Valley'],
+    aliases: ['Zone G'],
     scan: true,
   },
   {

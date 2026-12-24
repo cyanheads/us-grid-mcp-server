@@ -9,6 +9,7 @@ import { parseOperatorId } from '@/services/operators/operator-ids.js';
 import { AMBIGUOUS_NAMES } from './data/ambiguous-names.data.js';
 import { CITIES } from './data/cities.data.js';
 import { countyRows, utilityRows } from './data/counties.data.js';
+import { NAMED_AREAS } from './data/named-areas.data.js';
 import { REGIONS } from './data/regions.data.js';
 import { SUB_REGIONS } from './data/sub-regions.data.js';
 import { townLines } from './data/towns.data.js';
@@ -18,6 +19,7 @@ import type {
   AmbiguousNameRow,
   CityRow,
   CountyRow,
+  NamedAreaRow,
   RegionMatch,
   RegionRow,
   SubRegionRow,
@@ -98,6 +100,18 @@ const OUTSIDE_NAMES = [
   ...['Prince Edward Island', 'SK', 'Saskatchewan', 'Yukon', 'Mexico', 'Baja California'],
 ];
 
+/** The largest cities there, for a caller who gives no state or country. */
+const OUTSIDE_CITIES: ReadonlySet<string> = new Set(
+  [
+    ...['Anchorage', 'Fairbanks', 'Juneau', 'Hilo', 'Honolulu', 'Kailua-Kona', 'Maui', 'Oahu'],
+    ...['Bayamon', 'Ponce', 'San Juan', 'Calgary', 'Edmonton', 'Halifax', 'Montreal', 'Ottawa'],
+    ...['Quebec City', 'Regina', 'Saskatoon', 'Toronto', 'Winnipeg', 'Ciudad Juarez', 'Ensenada'],
+    ...['Guadalajara', 'Mexicali', 'Mexico City', 'Monterrey', 'Tijuana'],
+  ].map(compactName),
+);
+
+export const isOutsideCity = (text: string): boolean => OUTSIDE_CITIES.has(compactName(text));
+
 /** A code (`TX`), or `outside` for a place no source covers. */
 export type StateKey = string | 'outside';
 
@@ -132,9 +146,13 @@ export const isCountry = (text: string): boolean =>
   (text.trim() !== '' && ` ${text}`.replace(COUNTRY, '').trim() === '') ||
   /^(?:contiguous|continental|lower 48)(?: (?:us|states))?$/.test(normalizeName(text));
 
+/** `Western` for `the Western United States`: a text without the country at its end. */
+export const withoutCountry = (text: string): string => text.replace(COUNTRY, '');
+
 const CITY_OF = /^\s*(?:the\s+)?(?:city|town|township|village|borough)\s+of\s+/iu;
 const TOWN_WORD = /\s+(?:(?:charter\s+)?township|twp\.?|borough|village)(?=\s*(?:,|$))/iu;
 const ZIP_AT_END = /[\s,]+\d{5}(?:-\d{4})?\s*$/u;
+const STATE_AT_END = /\s+state\s*$/iu;
 
 /**
  * `Houston, Texas` for `City of Houston, Texas 77002, USA`: a place without what people write around
@@ -142,18 +160,22 @@ const ZIP_AT_END = /[\s,]+\d{5}(?:-\d{4})?\s*$/u;
  */
 export function withoutExtras(text: string): string | undefined {
   if (isCountry(text)) return;
-  const local = text.replace(COUNTRY, '');
-  const beforeZip = local.replace(ZIP_AT_END, '');
-  // Only after a state is a number a ZIP code.
-  const named = splitState(beforeZip) ? beforeZip : local;
+  const local = withoutCountry(text);
+  // Only after a state is a number a ZIP code, and `state` a word about it.
+  const named =
+    [ZIP_AT_END, STATE_AT_END].map((end) => local.replace(end, '')).find(isInState) ?? local;
   const name = named.replace(CITY_OF, '').replace(TOWN_WORD, '');
   return name === text || name.trim() === '' ? undefined : name;
 }
+
+const isInState = (text: string): boolean => splitState(text) !== undefined;
 
 /** A name with its state split off. */
 export interface NameInState {
   /** Whether a comma stood between them, so that they can't be one name: `West, Texas`. */
   hasComma: boolean;
+  /** Whether the state is written out, and not as a code. */
+  isInFull: boolean;
   name: string;
   state: StateKey;
 }
@@ -165,20 +187,31 @@ const LAST_COMMA = /^(.*\S)\s*,([^,]+)$/su;
  * Between a name and a state, `Co.` is short for County.
  */
 export function splitState(text: string): NameInState | undefined {
-  const inState = (name: string, state: StateKey, hasComma: boolean): NameInState => ({
+  const inState = (
+    name: string,
+    state: StateKey,
+    { hasComma, stateText }: { hasComma: boolean; stateText: string },
+  ): NameInState => ({
     hasComma,
+    isInFull: stateText.length > 2,
     name: name.replace(/ co$/, ' county'),
     state,
   });
   const [, before = '', after = ''] = LAST_COMMA.exec(text.normalize('NFKC')) ?? [];
   const name = normalizeName(before);
-  const named = STATE_BY_NAME.get(normalizeName(after));
-  if (name !== '' && named !== undefined) return inState(name, named, true);
+  const stateAfter = normalizeName(after);
+  const named = STATE_BY_NAME.get(stateAfter);
+  if (name !== '' && named !== undefined) {
+    return inState(name, named, { hasComma: true, stateText: stateAfter });
+  }
 
   const words = normalizeName(text).split(' ');
   for (let count = Math.min(MAX_STATE_WORDS, words.length - 1); count > 0; count--) {
-    const state = STATE_BY_NAME.get(words.slice(-count).join(' '));
-    if (state !== undefined) return inState(words.slice(0, -count).join(' '), state, false);
+    const stateText = words.slice(-count).join(' ');
+    const state = STATE_BY_NAME.get(stateText);
+    if (state !== undefined) {
+      return inState(words.slice(0, -count).join(' '), state, { hasComma: false, stateText });
+    }
   }
   return;
 }
@@ -251,6 +284,16 @@ export function subRegionsCoded(code: string): readonly RegionMatch[] {
   );
 }
 
+/** What to know when the region of a price point is asked for, and is much more than the point. */
+export function pointRegionNote(point: TradingPointRow): string | undefined {
+  // A western load point is all of its authority.
+  if (point.subRegion !== undefined || point.type === 'western_load_point') return;
+  const parts = SUB_REGIONS.filter(({ authority }) => authority === point.authority);
+  if (parts.length === 0) return;
+  const named = parts.map(({ authority, id, name }) => `${authority}:${id} (${name})`);
+  return `${point.name} is a price location. These figures are for all of ${regionOf(point.authority).name}. Its sub-regions are ${new Intl.ListFormat('en').format(named)}.`;
+}
+
 /** The main authority of a market. */
 export function marketRegion(market: OperatorId): RegionMatch {
   const row = REGIONS.find((candidate) => candidate.market === market);
@@ -282,6 +325,23 @@ export function pointsIn(region: RegionMatch): readonly TradingPointRow[] {
   );
   const own = inAuthority.filter((point) => point.subRegion === region.subRegion);
   return region.subRegion !== undefined && own.length > 0 ? own : inAuthority;
+}
+
+/** The hub that has the name of a state: `MINN.HUB`, the Minnesota hub, for `MN`. */
+const isHubOfState = (point: TradingPointRow, state: string): boolean =>
+  point.type === 'hub' && point.name === `${stateName(state)} hub`;
+
+/** Points with the hub of a state first, where there is one, and a sentence that says so. */
+export function ownHubFirst(
+  points: readonly TradingPointRow[],
+  state: string | undefined,
+): { note?: string; points: readonly TradingPointRow[] } {
+  const own = state === undefined ? undefined : points.find((point) => isHubOfState(point, state));
+  if (state === undefined || !own || points.length === 1) return { points };
+  return {
+    note: `${own.id} is ${stateName(state)}'s hub.`,
+    points: [own, ...points.filter((point) => point !== own)],
+  };
 }
 
 /** A market's own hubs and zones, over every authority it runs. */
@@ -355,6 +415,83 @@ export function looksLikeId(text: string): boolean {
 /** `Texas hub` is ambiguous. `TEXAS.HUB` is an exact ID that no one types for anything else. */
 export function findAmbiguousName(text: string): AmbiguousNameRow | undefined {
   return looksLikeId(text) && findPoint(text) ? undefined : ambiguousByName.get(compactName(text));
+}
+
+/** A listed area, by the name of it that a text gave. */
+export interface NamedArea {
+  area: NamedAreaRow;
+  name: string;
+}
+
+/** `Western New York`, and `Western NY` for it. */
+function areaKeys(name: string): string[] {
+  const split = splitState(name);
+  return [name, ...(split ? [`${split.name} ${split.state}`] : [])].map(compactName);
+}
+
+const areasByName: ReadonlyMap<string, NamedArea> = new Map(
+  NAMED_AREAS.flatMap((area) =>
+    area.names.flatMap((name) => areaKeys(name).map((key) => [key, { area, name }] as const)),
+  ),
+);
+
+const DIRECTIONS: ReadonlyMap<string, string> = new Map([
+  ['n', 'north'],
+  ['s', 'south'],
+  ['e', 'east'],
+  ['w', 'west'],
+  ['ne', 'northeast'],
+  ['nw', 'northwest'],
+  ['se', 'southeast'],
+  ['sw', 'southwest'],
+]);
+
+/** Words for where in a state or in the country something is. */
+const PART_WORDS = new Set([
+  ...[...DIRECTIONS.values()].flatMap((word) => [word, `${word}ern`]),
+  ...['central', 'coastal', 'downeast', 'downstate', 'far', 'greater', 'inland', 'interior'],
+  ...['lower', 'metro', 'metropolitan', 'mid', 'middle', 'rural', 'upper', 'upstate'],
+]);
+
+/** Words that only join those: `the southern half of Illinois`. */
+const PART_FILLERS = new Set([
+  'and',
+  'corner',
+  'end',
+  'half',
+  'of',
+  'part',
+  'parts',
+  'side',
+  'the',
+]);
+
+/** `Northeast` for `NE`, when a text says where in an area something is and nothing more. */
+export function readPart(text: string): string | undefined {
+  const words = normalizeName(withoutThe(text))
+    .split(' ')
+    .map((word) => DIRECTIONS.get(word) ?? word);
+  if (!words.some((word) => PART_WORDS.has(word))) return;
+  if (!words.every((word) => PART_WORDS.has(word) || PART_FILLERS.has(word))) return;
+  const [first = '', ...rest] = words.join(' ');
+  return `${first.toUpperCase()}${rest.join('')}`;
+}
+
+/** A text without the `the` in front of it. */
+export const withoutThe = (text: string): string => text.replace(/^\s*the\s+/iu, '');
+
+/**
+ * An area that no source reports by its name. `state` is the one the name was given with, and has to be
+ * one of the area's own. A comma before a state is for a town: `West, Texas` isn't West Texas.
+ */
+export function findNamedArea(text: string, state?: string): NamedArea | undefined {
+  if (state === undefined && splitState(text)?.hasComma) return;
+  const [first = '', ...rest] = normalizeName(withoutThe(text)).split(' ');
+  const direction = rest.length > 0 ? DIRECTIONS.get(first) : undefined;
+  const found =
+    areasByName.get(compactName([first, ...rest].join(' '))) ??
+    (direction && areasByName.get(compactName([direction, ...rest].join(' '))));
+  return found && (state === undefined || found.area.states?.includes(state)) ? found : undefined;
 }
 
 /** Splits `NYISO:WEST` at its colon. `undefined` when there is none, or nothing on one side of it. */
@@ -521,7 +658,9 @@ export const townLabel = ({ name, state }: Pick<TownRow, 'name' | 'state'>): str
 
 /** Names on a bill that aren't the ones their utilities report under. */
 export const UTILITY_BRANDS: ReadonlyMap<string, readonly string[]> = new Map([
+  ['Ameren Missouri', ['Union Electric Co']],
   ['Alliant', ['Interstate Power and Light Co', 'Wisconsin Power & Light Co']],
+  ['CMP', ['Central Maine Power Co']],
   ['Con Ed', ['Consolidated Edison Co-NY Inc']],
   ['Con Edison', ['Consolidated Edison Co-NY Inc']],
   [
@@ -531,6 +670,7 @@ export const UTILITY_BRANDS: ReadonlyMap<string, readonly string[]> = new Map([
   ['National Grid', ['Massachusetts Electric Co', 'Niagara Mohawk Power Corp.']],
   ['NYSEG', ['New York State Elec & Gas Corp']],
   ['SWEPCO', ['Southwestern Electric Power Co']],
+  ['TNMP', ['Texas-New Mexico Power Co']],
   ['We', ['Wisconsin Electric Power Co']],
   [
     'Xcel',
@@ -580,6 +720,16 @@ export function utilitiesNamed(text: string): readonly UtilityRow[] {
   const branded = utilityIndex.brands.get(asked.join(''));
   return utilityIndex.words.flatMap(({ row, words }) =>
     (branded ? branded.includes(row.name) : asked.every((word) => words.has(word))) ? [row] : [],
+  );
+}
+
+/** Whether a text is a brand, or all that sets a utility's name apart: `Portland General`. */
+export function isUtilityInFull(text: string, rows: readonly UtilityRow[]): boolean {
+  const asked = new Set(ownWords(text));
+  return (
+    rows.length > 0 &&
+    (utilityIndex?.brands.has(ownWords(text).join('')) === true ||
+      rows.some(({ name }) => new Set(ownWords(name)).symmetricDifference(asked).size === 0))
   );
 }
 
