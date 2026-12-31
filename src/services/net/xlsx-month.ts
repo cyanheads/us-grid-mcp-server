@@ -59,7 +59,7 @@ function* tags(xml: string, name: string): Generator<string> {
 }
 
 /** Cells hold an index into this list instead of their text. Text in several runs is joined. */
-function readSharedStrings(xml: string): string[] {
+export function readSharedStrings(xml: string): string[] {
   const strings: string[] = [];
   let textAt = xml.indexOf('<t');
   for (let at = xml.indexOf('<si'); at >= 0; at = xml.indexOf('<si', at + 3)) {
@@ -94,7 +94,7 @@ export function columnOf(reference: string): number {
 }
 
 /** Each search goes on from the last one, so a sheet is passed over once whatever it lacks. */
-function readRows(
+export function readSheetRows(
   xml: string,
   strings: readonly string[],
   onRow: (cells: readonly string[]) => void,
@@ -171,7 +171,7 @@ export function openMonthWorkbook(bytes: Uint8Array): MonthWorkbook {
     months: new Set(sheets.keys()),
     readMonth(month, onRow) {
       for (const sheet of sheets.get(month) ?? []) {
-        readRows(decoder.decode(sheet.read()), strings, onRow);
+        readSheetRows(decoder.decode(sheet.read()), strings, onRow);
       }
     },
   };
