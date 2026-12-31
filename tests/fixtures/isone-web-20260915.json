@@ -1,0 +1,346 @@
+{
+  "/fiveminuteexternalflow/day/20260915": {
+    "ExternalFlows": {
+      "ExternalFlow": [
+        {
+          "Sale": 300,
+          "Purchase": -2,
+          "TotalExports": 3330,
+          "TotalImports": -6063,
+          "ExportLimit": 400,
+          "CurrentSchedule": 298,
+          "ActualFlow": 353.855,
+          "ImportLimit": -650,
+          "BeginDate": "2026-09-15T00:00:00.000-04:00",
+          "Location": {
+            "@LocId": "4010",
+            "$": ".I.SALBRYNB345 1"
+          }
+        },
+        {
+          "Sale": 1023,
+          "Purchase": -849,
+          "TotalExports": 3330,
+          "TotalImports": -6063,
+          "ExportLimit": 1200,
+          "CurrentSchedule": 174,
+          "ActualFlow": -9.263,
+          "ImportLimit": -1400,
+          "BeginDate": "2026-09-15T00:00:00.000-04:00",
+          "Location": {
+            "@LocId": "4011",
+            "$": ".I.ROSETON 345 1"
+          }
+        },
+        {
+          "Sale": 559,
+          "Purchase": -57,
+          "TotalExports": 3330,
+          "TotalImports": -6063,
+          "ExportLimit": 1200,
+          "CurrentSchedule": 502,
+          "ActualFlow": 532.454,
+          "ImportLimit": -2000,
+          "BeginDate": "2026-09-15T00:00:00.000-04:00",
+          "Location": {
+            "@LocId": "4012",
+            "$": ".I.HQ_P1_P2345 5"
+          }
+        },
+        {
+          "Sale": 0,
+          "Purchase": 0,
+          "TotalExports": 3330,
+          "TotalImports": -6063,
+          "ExportLimit": 0,
+          "CurrentSchedule": 0,
+          "ActualFlow": -0.32,
+          "ImportLimit": -217,
+          "BeginDate": "2026-09-15T00:00:00.000-04:00",
+          "Location": {
+            "@LocId": "4013",
+            "$": ".I.HQHIGATE120 2"
+          }
+        },
+        {
+          "Sale": 138,
+          "Purchase": 0,
+          "TotalExports": 3330,
+          "TotalImports": -6063,
+          "ExportLimit": 330,
+          "CurrentSchedule": 138,
+          "ActualFlow": 157.164,
+          "ImportLimit": -346,
+          "BeginDate": "2026-09-15T00:00:00.000-04:00",
+          "Location": {
+            "@LocId": "4014",
+            "$": ".I.SHOREHAM138 99"
+          }
+        },
+        {
+          "Sale": 80,
+          "Purchase": -25,
+          "TotalExports": 3330,
+          "TotalImports": -6063,
+          "ExportLimit": 200,
+          "CurrentSchedule": 55,
+          "ActualFlow": 87.155,
+          "ImportLimit": -200,
+          "BeginDate": "2026-09-15T00:00:00.000-04:00",
+          "Location": {
+            "@LocId": "4017",
+            "$": ".I.NRTHPORT138 5"
+          }
+        },
+        {
+          "Sale": 0,
+          "Purchase": -1120,
+          "TotalExports": 3330,
+          "TotalImports": -6063,
+          "ExportLimit": 0,
+          "CurrentSchedule": -1120,
+          "ActualFlow": -1088.824,
+          "ImportLimit": -1250,
+          "BeginDate": "2026-09-15T00:00:00.000-04:00",
+          "Location": {
+            "@LocId": "4018",
+            "$": ".I.HQMRL_RD345 1"
+          }
+        }
+      ]
+    }
+  },
+  "/genfuelmix/day/20260915": {
+    "GenFuelMixes": {
+      "GenFuelMix": [
+        {
+          "MarginalFlag": "N",
+          "GenMw": 0,
+          "FuelCategoryRollup": "Batteries",
+          "FuelCategory": "Batteries",
+          "BeginDate": "2026-09-15T00:08:44.000-04:00"
+        },
+        {
+          "MarginalFlag": "N",
+          "GenMw": 220,
+          "FuelCategoryRollup": "Hydro",
+          "FuelCategory": "Hydro",
+          "BeginDate": "2026-09-15T00:08:44.000-04:00"
+        },
+        {
+          "MarginalFlag": "Y",
+          "GenMw": 5351,
+          "FuelCategoryRollup": "Natural Gas",
+          "FuelCategory": "Natural Gas",
+          "BeginDate": "2026-09-15T00:08:44.000-04:00"
+        },
+        {
+          "MarginalFlag": "N",
+          "GenMw": 3323,
+          "FuelCategoryRollup": "Nuclear",
+          "FuelCategory": "Nuclear",
+          "BeginDate": "2026-09-15T00:08:44.000-04:00"
+        },
+        {
+          "MarginalFlag": "N",
+          "GenMw": 24,
+          "FuelCategoryRollup": "Renewables",
+          "FuelCategory": "Landfill Gas",
+          "BeginDate": "2026-09-15T00:08:44.000-04:00"
+        },
+        {
+          "MarginalFlag": "N",
+          "GenMw": 274,
+          "FuelCategoryRollup": "Renewables",
+          "FuelCategory": "Refuse",
+          "BeginDate": "2026-09-15T00:08:44.000-04:00"
+        },
+        {
+          "MarginalFlag": "N",
+          "GenMw": 3,
+          "FuelCategoryRollup": "Renewables",
+          "FuelCategory": "Solar",
+          "BeginDate": "2026-09-15T00:08:44.000-04:00"
+        },
+        {
+          "MarginalFlag": "N",
+          "GenMw": 1461,
+          "FuelCategoryRollup": "Renewables",
+          "FuelCategory": "Wind",
+          "BeginDate": "2026-09-15T00:08:44.000-04:00"
+        },
+        {
+          "MarginalFlag": "N",
+          "GenMw": 283,
+          "FuelCategoryRollup": "Renewables",
+          "FuelCategory": "Wood",
+          "BeginDate": "2026-09-15T00:08:44.000-04:00"
+        },
+        {
+          "MarginalFlag": "N",
+          "GenMw": 18,
+          "FuelCategoryRollup": "Batteries",
+          "FuelCategory": "Batteries",
+          "BeginDate": "2026-09-15T00:15:42.000-04:00"
+        },
+        {
+          "MarginalFlag": "N",
+          "GenMw": 220,
+          "FuelCategoryRollup": "Hydro",
+          "FuelCategory": "Hydro",
+          "BeginDate": "2026-09-15T00:15:42.000-04:00"
+        },
+        {
+          "MarginalFlag": "Y",
+          "GenMw": 4977,
+          "FuelCategoryRollup": "Natural Gas",
+          "FuelCategory": "Natural Gas",
+          "BeginDate": "2026-09-15T00:15:42.000-04:00"
+        },
+        {
+          "MarginalFlag": "N",
+          "GenMw": 3318,
+          "FuelCategoryRollup": "Nuclear",
+          "FuelCategory": "Nuclear",
+          "BeginDate": "2026-09-15T00:15:42.000-04:00"
+        },
+        {
+          "MarginalFlag": "N",
+          "GenMw": 24,
+          "FuelCategoryRollup": "Renewables",
+          "FuelCategory": "Landfill Gas",
+          "BeginDate": "2026-09-15T00:15:42.000-04:00"
+        },
+        {
+          "MarginalFlag": "N",
+          "GenMw": 274,
+          "FuelCategoryRollup": "Renewables",
+          "FuelCategory": "Refuse",
+          "BeginDate": "2026-09-15T00:15:42.000-04:00"
+        },
+        {
+          "MarginalFlag": "N",
+          "GenMw": 3,
+          "FuelCategoryRollup": "Renewables",
+          "FuelCategory": "Solar",
+          "BeginDate": "2026-09-15T00:15:42.000-04:00"
+        },
+        {
+          "MarginalFlag": "N",
+          "GenMw": 1469,
+          "FuelCategoryRollup": "Renewables",
+          "FuelCategory": "Wind",
+          "BeginDate": "2026-09-15T00:15:42.000-04:00"
+        },
+        {
+          "MarginalFlag": "N",
+          "GenMw": 283,
+          "FuelCategoryRollup": "Renewables",
+          "FuelCategory": "Wood",
+          "BeginDate": "2026-09-15T00:15:42.000-04:00"
+        },
+        {
+          "MarginalFlag": "N",
+          "GenMw": 218,
+          "FuelCategoryRollup": "Hydro",
+          "FuelCategory": "Hydro",
+          "BeginDate": "2026-09-15T00:22:54.000-04:00"
+        },
+        {
+          "MarginalFlag": "Y",
+          "GenMw": 4946,
+          "FuelCategoryRollup": "Natural Gas",
+          "FuelCategory": "Natural Gas",
+          "BeginDate": "2026-09-15T00:22:54.000-04:00"
+        }
+      ]
+    }
+  },
+  "/fiveminutesystemload/day/20260915": {
+    "FiveMinSystemLoads": {
+      "FiveMinSystemLoad": [
+        {
+          "SystemLoadBtmPv": 10942.259,
+          "NativeLoadBtmPv": 10685.459,
+          "NativeLoad": 10685.459,
+          "LoadMw": 10942.259,
+          "BeginDate": "2026-09-15T00:00:00.000-04:00",
+          "ArdDemand": 256.8
+        },
+        {
+          "SystemLoadBtmPv": 10910.762,
+          "NativeLoadBtmPv": 10648.462,
+          "NativeLoad": 10648.462,
+          "LoadMw": 10910.762,
+          "BeginDate": "2026-09-15T00:05:00.000-04:00",
+          "ArdDemand": 262.3
+        }
+      ]
+    }
+  },
+  "/fiveminutelmp/prelim/day/20260915/location/4000": {
+    "FiveMinLmps": {
+      "FiveMinLmp": [
+        {
+          "LmpTotal": 26.41,
+          "CongestionComponent": 0,
+          "EnergyComponent": 26.19,
+          "LossComponent": 0.22,
+          "BeginDate": "2026-09-15T00:00:00.000-04:00",
+          "Location": {
+            "@LocId": "4000",
+            "@LocType": "HUB",
+            "$": ".H.INTERNAL_HUB"
+          }
+        }
+      ]
+    }
+  },
+  "/fiveminutelmp/final/day/20260915/location/4000": {
+    "FiveMinLmps": {
+      "FiveMinLmp": [
+        {
+          "LmpTotal": 26.41,
+          "CongestionComponent": 0,
+          "EnergyComponent": 26.19,
+          "LossComponent": 0.22,
+          "BeginDate": "2026-09-15T00:00:00.000-04:00",
+          "Location": {
+            "@LocId": "4000",
+            "@LocType": "HUB",
+            "$": ".H.INTERNAL_HUB"
+          }
+        }
+      ]
+    }
+  },
+  "/hourlyloadforecast/day/20260915": {
+    "HourlyLoadForecasts": {
+      "HourlyLoadForecast": [
+        {
+          "NetLoadMw": 10580,
+          "CreationDate": "2026-09-15T16:16:42.000-04:00",
+          "LoadMw": 10580,
+          "BeginDate": "2026-09-15T00:00:00.000-04:00"
+        },
+        {
+          "NetLoadMw": 10120,
+          "CreationDate": "2026-09-15T16:16:42.000-04:00",
+          "LoadMw": 10120,
+          "BeginDate": "2026-09-15T01:00:00.000-04:00"
+        }
+      ]
+    }
+  },
+  "/powersystemconditions/current": {
+    "PowerSystemConditions": {
+      "PowerSystemCondition": [
+        {
+          "ReportedArea": "New England",
+          "SystemCondition": "Normal",
+          "ActionDescription": "The current electricity capacity status in New England is <b>NORMAL</b>. Conditions are considered normal when electricity supply is sufficient to meet expected demand plus required operating reserves."
+        }
+      ]
+    }
+  }
+}

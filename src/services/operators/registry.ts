@@ -25,7 +25,12 @@ export interface RegistryDeps {
 export type OperatorRegistry = ReadonlyMap<OperatorId, OperatorModule>;
 
 export function createOperatorRegistry(
-  { disabledMarkets, pjmApiKey }: Pick<ServerConfig, 'disabledMarkets' | 'pjmApiKey'>,
+  {
+    disabledMarkets,
+    pjmApiKey,
+    isoneUsername,
+    isonePassword,
+  }: Pick<ServerConfig, 'disabledMarkets' | 'pjmApiKey' | 'isoneUsername' | 'isonePassword'>,
   deps: RegistryDeps,
 ): OperatorRegistry {
   const builders: Record<OperatorId, () => OperatorModule | undefined> = {
@@ -33,7 +38,14 @@ export function createOperatorRegistry(
     ERCOT: () => createErcot(deps),
     MISO: () => createMiso(deps),
     NYISO: () => createNyiso(deps),
-    'ISO-NE': () => createIsone(deps),
+    'ISO-NE': () =>
+      createIsone({
+        ...deps,
+        ...(isoneUsername &&
+          isonePassword && {
+            account: { username: isoneUsername, password: isonePassword },
+          }),
+      }),
     SPP: () => createSpp(deps),
     PJM: () => (pjmApiKey === undefined ? undefined : createPjm({ ...deps, apiKey: pjmApiKey })),
   };

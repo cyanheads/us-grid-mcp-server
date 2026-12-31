@@ -1,5 +1,5 @@
 /**
- * @fileoverview ISO New England: daily files of hourly prices.
+ * @fileoverview ISO New England's hourly price files and optional ISO Express feeds.
  * @module services/operators/isone
  */
 
@@ -33,6 +33,9 @@ import { eachLine, findColumns, numberAt, splitCells } from '@/services/net/csv.
 import { type SourceRequest, unexpectedReply } from '@/services/net/fetch.js';
 import type { Pacers } from '@/services/net/pacers.js';
 import { readUnits, UnitCache } from '@/services/net/unit-cache.js';
+import { createFiveMinutePrices } from './isone-prices.js';
+import { createRegionalFeeds } from './isone-regional.js';
+import { type Account, createWebService, EASTERN as ZONE } from './isone-web.js';
 import type { OperatorBudgets } from './operator-deps.js';
 import {
   createPriceDays,
@@ -44,11 +47,11 @@ import {
 } from './price-days.js';
 
 export interface IsoneDeps {
+  readonly account?: Account;
   readonly budgets: OperatorBudgets;
   readonly pacers: Pick<Pacers, 'isone'>;
 }
 
-const ZONE = 'America/New_York';
 const FILES = 'https://www.iso-ne.com/histRpts/';
 
 const MINUTE_MS = 60_000;
@@ -149,26 +152,37 @@ const LOCATION_TYPES: ReadonlyMap<string, LocationType> = new Map([
   ['EXT. NODE', 'interface'],
 ]);
 
-function parseLocations(file: Uint8Array, report: string): LocationRecord[] {
-  let columns: { name: number; type: number } | undefined;
+function parseLocations(
+  file: Uint8Array,
+  report: string,
+  ids: WeakMap<LocationRecord, string>,
+): LocationRecord[] {
+  let columns: { name: number; type: number; number: number } | undefined;
   let isWhole = false;
   const records = new Map<string, LocationRecord>();
   eachLine(file, (line) => {
     const cells = splitCells(line);
     if (cells[0] === 'H') {
-      columns ??= findColumns(cells, report, { name: 'Location Name', type: 'Location Type' });
+      columns ??= findColumns(cells, report, {
+        name: 'Location Name',
+        type: 'Location Type',
+        number: 'Location ID',
+      });
     }
     if (cells[0] === 'T') isWhole = true;
     if (cells[0] !== 'D' || !columns) return;
     const id = cells[columns.name] ?? '';
     if (id === '' || records.has(id)) return;
-    records.set(id, {
+    const record: LocationRecord = {
       id,
       name: id,
       type: LOCATION_TYPES.get(cells[columns.type] ?? '') ?? 'node',
       market: 'ISO-NE',
       marketTypes: ['real_time', 'day_ahead'],
-    });
+    };
+    records.set(id, record);
+    const number = cells[columns.number];
+    if (number && /^\d+$/.test(number)) ids.set(record, number);
   });
   if (records.size === 0) throw unexpectedReply(report, 'the file lists no locations');
   if (!isWhole) throw unexpectedReply(report, 'the file breaks off before its last line');
@@ -192,8 +206,11 @@ const dayAheadFile = (date: string): SourceRequest => ({
   costMs: FILE_COST_MS,
 });
 
-export function createIsone({ budgets, pacers: { isone } }: IsoneDeps): OperatorModule {
+export function createIsone({ budgets, pacers: { isone }, account }: IsoneDeps): OperatorModule {
+  const service = account && createWebService(account, isone);
+  const fiveMinute = service && createFiveMinutePrices(service, budgets.priceDays);
   const locationLists = new UnitCache<readonly LocationRecord[] | undefined>(budgets.locations);
+  const ids = new WeakMap<LocationRecord, string>();
   const readFile = createPriceDays(new UnitCache(budgets.priceDays), 'ISO-NE');
 
   /** One day from its best file: final, else preliminary. Today has only a preliminary one. */
@@ -268,7 +285,7 @@ export function createIsone({ budgets, pacers: { isone } }: IsoneDeps): Operator
     );
   };
 
-  return {
+  const files: OperatorModule = {
     id: 'ISO-NE',
     timeZone: ZONE,
 
@@ -280,7 +297,7 @@ export function createIsone({ budgets, pacers: { isone } }: IsoneDeps): Operator
         market: 'ISO-NE',
         zone: ZONE,
         fileFor: dayAheadFile,
-        parse: parseLocations,
+        parse: (file, report) => parseLocations(file, report, ids),
       });
       if (!found) throw unexpectedReply('ISO-NE locations', 'two days have no day-ahead file');
       return found;
@@ -302,6 +319,41 @@ export function createIsone({ budgets, pacers: { isone } }: IsoneDeps): Operator
       // Until about 01:07 today has no file, and the newest hour is yesterday's last.
       const yesterday = dayBounds(addDays(today, -1), ZONE);
       return newest(await readRange(points, type, yesterday, call));
+    },
+  };
+  if (!service || !fiveMinute) return files;
+  return {
+    ...files,
+    ...createRegionalFeeds(service, budgets),
+    async prices(points, type, window, call) {
+      if (type === 'day_ahead') return files.prices(points, type, window, call);
+      const finer = await fiveMinute(points, window, call, async (scope) => {
+        const locations = await files.locations(scope);
+        return new Map(
+          locations.flatMap((point) => {
+            const number = ids.get(point);
+            return number ? [[point.id, number] as const] : [];
+          }),
+        );
+      });
+      if (finer) return finer;
+      const hourly = await files.prices(points, type, window, call);
+      if (!service.refused()) return hourly;
+      return new Map(
+        Array.from(hourly, ([point, series]) => [
+          point,
+          {
+            ...series,
+            segments: series.segments.map((segment) => ({
+              ...segment,
+              sources: segment.sources.map((source) => ({
+                ...source,
+                report: `${source.report} (ISO-NE refused the ISO Express account)`,
+              })),
+            })),
+          },
+        ]),
+      );
     },
   };
 }

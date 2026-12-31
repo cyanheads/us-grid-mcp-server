@@ -7,6 +7,7 @@
 
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { inputHandling } from '@/config/server-config.js';
 import { restoreClockAfterEach } from '../../../helpers/clock.js';
 import { brief, openPlaces } from '../../../helpers/places.js';
 import { shownTables, surfacesOf } from '../../../helpers/surfaces.js';
@@ -38,7 +39,14 @@ async function startWith(env: Record<string, string> = {}): Promise<{
   list(input: Input): Promise<Listing>;
   run(input: Input): ReturnType<typeof runToolContract>;
 }> {
-  const settings = { EIA_API_KEY: '', PJM_API_KEY: '', USGRID_DISABLED_MARKETS: '', ...env };
+  const settings = {
+    EIA_API_KEY: '',
+    PJM_API_KEY: '',
+    ISONE_USERNAME: '',
+    ISONE_PASSWORD: '',
+    USGRID_DISABLED_MARKETS: '',
+    ...env,
+  };
   for (const [name, value] of Object.entries(settings)) vi.stubEnv(name, value);
   vi.resetModules();
   const { listReferenceTool } = await import(
@@ -52,7 +60,9 @@ async function startWith(env: Record<string, string> = {}): Promise<{
     const http = fakeNetwork(() => {
       throw new TypeError('A reference list sent a request.');
     });
-    const result = await runToolContract(listReferenceTool, input as never);
+    const result = await runToolContract(listReferenceTool, input as never, {
+      input: inputHandling,
+    });
     expect(http.calls).toHaveLength(0);
     return result;
   };
@@ -188,10 +198,13 @@ describe('regions and trading points', () => {
   it('have ids and aliases that the other tools find', async () => {
     const { entries } = await server.list({ topic: 'regions' });
     const typed = entries.flatMap(({ aliases = [], id }) =>
-      [id, ...aliases].map((text) => ({ text, want: `region ${id.replace('EIA:', '')}` })),
+      [id, ...aliases].map((text) => ({
+        text,
+        want: `region ${id === 'EIA:SC' || id === 'EIA:OVEC' ? id.slice(4) : id}`,
+      })),
     );
-    // The rows of the bundled table, counted with ripgrep.
-    expect(entries).toHaveLength(72);
+    // 72 authorities, the Lower 48 and EIA's 13 regions.
+    expect(entries).toHaveLength(86);
     const answers = await openPlaces().resolveAll(
       typed.map(({ text }) => text),
       'region',
@@ -274,7 +287,7 @@ describe('who serves a region', () => {
   it('is the operator for its own feeds, and EIA for the rest', async () => {
     const { entries } = await server.list({ topic: 'regions' });
     const feeds = entries.filter(({ generation_source }) => generation_source !== 'EIA');
-    // ISO-NE and PJM have no feed of demand or fuel here.
+    // This deployment has no ISO Express account.
     expect(
       feeds.map(({ demand_source, generation_source, id }) => [
         id,
@@ -370,6 +383,38 @@ describe('who serves a region', () => {
       expect(text).not.toContain('eia-secret');
     }
   });
+});
+
+describe('ISO Express coverage', () => {
+  it.each([
+    ['user', 'pass', '', true],
+    ['user', '', '', false],
+    ['', 'pass', '', false],
+    ['user', 'pass', 'ISO-NE', false],
+  ] as const)(
+    'reports sources for %s / %s with %s disabled',
+    async (username, password, disabled, enabled) => {
+      const local = await startWith({
+        ISONE_USERNAME: username,
+        ISONE_PASSWORD: password,
+        USGRID_DISABLED_MARKETS: disabled,
+      });
+      const source = enabled ? 'ISO-NE' : 'EIA';
+      expect(await local.entry({ topic: 'regions' }, 'ISNE')).toMatchObject({
+        demand_source: source,
+        generation_source: source,
+      });
+      const history = await local.list({ topic: 'history', market: 'ISO-NE' });
+      expect(history.entries.some((row) => row.data === 'generation')).toBe(enabled);
+      expect(
+        history.entries.some((row) => row.data === 'real_time_price' && row.native_minutes === 5),
+      ).toBe(enabled);
+      expect(history.text.includes('ISO Express')).toBe(enabled);
+      const fuels = await local.list({ topic: 'fuels', market: 'ISO-NE' });
+      expect(fuels.text.includes('Landfill Gas')).toBe(enabled);
+      expect((await local.list({ topic: 'fuels' })).text.includes('ISO-NE: Wood')).toBe(enabled);
+    },
+  );
 });
 
 describe('fuels', () => {

@@ -22,6 +22,20 @@
       "version": "0.2.0",
       "environmentVariables": [
         {
+          "name": "ISONE_USERNAME",
+          "description": "ISO Express username. Set with ISONE_PASSWORD to use ISO-NE web services.",
+          "format": "string",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "ISONE_PASSWORD",
+          "description": "ISO Express password. Leave both unset for public hourly files and EIA.",
+          "format": "string",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
           "name": "EIA_API_KEY",
           "description": "Free key from https://www.eia.gov/opendata/register.php. Adds the most recent hours, about the last two days, of demand and generation for areas without a public operator feed. Everything older works without it.",
           "format": "string",
@@ -75,6 +89,20 @@
       "runtimeHint": "npx",
       "version": "0.2.0",
       "environmentVariables": [
+        {
+          "name": "ISONE_USERNAME",
+          "description": "ISO Express username. Set with ISONE_PASSWORD to use ISO-NE web services.",
+          "format": "string",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "ISONE_PASSWORD",
+          "description": "ISO Express password. Leave both unset for public hourly files and EIA.",
+          "format": "string",
+          "isRequired": false,
+          "isSecret": true
+        },
         {
           "name": "EIA_API_KEY",
           "description": "Free key from https://www.eia.gov/opendata/register.php. Adds the most recent hours, about the last two days, of demand and generation for areas without a public operator feed. Everything older works without it.",

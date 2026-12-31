@@ -14,11 +14,13 @@ import {
 } from '@/mcp-server/tools/shared/guidance.js';
 import { MARKET_TYPES } from '@/mcp-server/tools/shared/prices.js';
 import { locationType, marketInput, SOURCE_IDS } from '@/mcp-server/tools/shared/schemas.js';
+import { AGGREGATES } from '@/services/eia/aggregates.js';
 import { GENERATION_ONLY_AUTHORITIES } from '@/services/eia/authorities.js';
 import { FUELS, nativeFuelLabels } from '@/services/grid/fuels.js';
 import { SPP_LOAD_DAYS } from '@/services/grid/planner.js';
 import type { Fuel, OperatorId, SourceId } from '@/services/grid/types.js';
 import { FIRST_PRICE_DATE as ERCOT_FIRST_PRICE_DATE } from '@/services/operators/ercot.js';
+import { ISO_EXPRESS_HISTORY_DAYS } from '@/services/operators/isone-web.js';
 import { OPERATOR_IDS } from '@/services/operators/operator-ids.js';
 import { pointText, regionText } from '@/services/places/bundled-places.js';
 import { REGIONS } from '@/services/places/data/regions.data.js';
@@ -133,6 +135,9 @@ const PRICED_BY: ReadonlyMap<string, OperatorId> = new Map(
   TRADING_POINTS.map(({ authority, market }) => [authority, market]),
 );
 
+const hasIsoExpress = (config: ServerConfig): boolean =>
+  !config.disabledMarkets.has('ISO-NE') && !!config.isoneUsername && !!config.isonePassword;
+
 function priceText(market: OperatorId | undefined, config: PriceConfig): string {
   if (!market) return 'It has no locational price.';
   if (config.disabledMarkets.has(market)) {
@@ -148,7 +153,7 @@ const hasPrices = (market: OperatorId, { disabledMarkets, pjmApiKey }: PriceConf
 
 function toRegionEntry(region: RegionRow, config: ServerConfig): Entry {
   const { aliases, id, market, name, note, timeZone, utilities = [] } = region;
-  const operator = OWN_FEEDS.get(id);
+  const operator = id === 'ISNE' && hasIsoExpress(config) ? 'ISO-NE' : OWN_FEEDS.get(id);
   const feed = operator && !config.disabledMarkets.has(operator) ? operator : 'EIA';
   const hasDemand = !GENERATION_ONLY_AUTHORITIES.has(id);
   const priceMarket = PRICED_BY.get(id) ?? market;
@@ -225,8 +230,10 @@ const FUEL_NOTES: Record<Fuel, readonly [name: string, description: string]> = {
   unknown: ['Unknown', 'Generation whose fuel the source does not state.'],
 };
 
-function listFuels(market: OperatorId | undefined): Entry[] {
-  const sources = market ? [market] : SOURCE_IDS;
+function listFuels(market: OperatorId | undefined, config: ServerConfig): Entry[] {
+  const sources = (market ? [market] : SOURCE_IDS).filter(
+    (source) => source !== 'ISO-NE' || hasIsoExpress(config),
+  );
   return FUELS.flatMap((fuel) => {
     const labels = sources.flatMap((source) => {
       const native = nativeFuelLabels(source, fuel);
@@ -244,7 +251,7 @@ interface HistoryRow {
   data: (typeof HISTORY_DATA)[number];
   delay: string;
   description: string;
-  minutes: number;
+  minutes?: number;
   perCall: string;
   /** Set where one source has two rows for one kind of data. */
   scope?: string;
@@ -267,7 +274,7 @@ const HISTORY: readonly HistoryRow[] = [
   {
     source: 'CAISO',
     data: 'day_ahead_price',
-    description: `Kept for ${CAISO_HISTORY_MONTHS} months. A western load point has day-ahead prices only if its utility is in the day-ahead market.`,
+    description: `Kept for ${CAISO_HISTORY_MONTHS} months. Coverage changed on May 1, 2026. A western load point or node can have day-ahead prices for earlier dates even when it has none today.`,
     starts: `${CAISO_HISTORY_MONTHS} months ago`,
     delay: NEXT_DAY_AHEAD,
     minutes: 60,
@@ -569,6 +576,38 @@ const HISTORY: readonly HistoryRow[] = [
   },
 ];
 
+const ISO_EXPRESS_HISTORY: readonly HistoryRow[] = [
+  {
+    source: 'ISO-NE',
+    data: 'real_time_price',
+    scope: 'ISO Express',
+    description:
+      'Five-minute prices when every requested location and interval is available. Otherwise the hourly files apply.',
+    starts: `Up to ${ISO_EXPRESS_HISTORY_DAYS} days ago`,
+    delay: 'Minutes',
+    minutes: 5,
+    perCall: 'Daily reports per location. A long or incomplete request uses hourly files',
+  },
+  {
+    source: 'ISO-NE',
+    data: 'demand',
+    description:
+      'ISO Express system load and tie flows for ISNE, with hourly forecasts. EIA serves sub-regions and older hours.',
+    starts: `Up to ${ISO_EXPRESS_HISTORY_DAYS} days ago`,
+    delay: 'Minutes',
+    minutes: 5,
+    perCall: 'Daily reports, subject to the call deadline',
+  },
+  {
+    source: 'ISO-NE',
+    data: 'generation',
+    description: 'ISO Express fuel mix for ISNE at irregular intervals. EIA serves older hours.',
+    starts: `Up to ${ISO_EXPRESS_HISTORY_DAYS} days ago`,
+    delay: 'Minutes',
+    perCall: 'Daily reports, subject to the call deadline',
+  },
+];
+
 const HISTORY_NAMES = {
   real_time_price: 'real-time prices',
   day_ahead_price: 'day-ahead prices',
@@ -590,7 +629,7 @@ const toHistoryEntry = (row: HistoryRow): Entry => ({
   data: row.data,
   ...(row.starts && { starts: row.starts }),
   delay: row.delay,
-  native_minutes: row.minutes,
+  ...(row.minutes !== undefined && { native_minutes: row.minutes }),
   per_call: row.perCall,
 });
 
@@ -745,15 +784,17 @@ const GLOSSARY: readonly Pick<Entry, 'description' | 'id' | 'name'>[] = [
 function listEntries(topic: Topic, market: OperatorId | undefined, config: ServerConfig): Entry[] {
   switch (topic) {
     case 'regions':
-      return REGIONS.filter(
-        ({ id, market: own }) => !market || own === market || PRICED_BY.get(id) === market,
-      ).map((region) => toRegionEntry(region, config));
+      return [...REGIONS, ...AGGREGATES]
+        .filter(({ id, market: own }) => !market || own === market || PRICED_BY.get(id) === market)
+        .map((region) => toRegionEntry(region, config));
     case 'trading_points':
       return listTradingPoints(config).filter((entry) => !market || entry.market === market);
     case 'fuels':
-      return listFuels(market);
+      return listFuels(market, config);
     case 'history':
-      return HISTORY.filter(({ source }) => !market || source === market).map(toHistoryEntry);
+      return (hasIsoExpress(config) ? [...HISTORY, ...ISO_EXPRESS_HISTORY] : HISTORY)
+        .filter(({ source }) => !market || source === market)
+        .map(toHistoryEntry);
     case 'terms':
       return (market ? [market] : SOURCE_IDS).map(toTermsEntry);
     case 'glossary':
@@ -795,7 +836,7 @@ export const listReferenceTool = tool('usgrid_list_reference', {
     topic: z
       .enum(TOPICS)
       .describe(
-        'regions: balancing authorities, their sub-regions, and who serves their data. trading_points: hubs, zones, and western load points with their ids. fuels: the fuel names used here and what each source calls them. history: how far back, how fresh, and how much one call reads. terms: credit and reuse. glossary: price and grid terms.',
+        'regions: balancing authorities, sub-regions, EIA regions, US48 and their data sources. trading_points: hubs, zones, and western load points with their ids. fuels: the fuel names used here and what each source calls them. history: how far back, how fresh, and how much one call reads. terms: credit and reuse. glossary: price and grid terms.',
       ),
     market: marketInput,
   }),

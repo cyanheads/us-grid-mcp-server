@@ -17,6 +17,7 @@ export type FuelLabelMeaning = Fuel | 'imports' | 'counted_elsewhere';
  */
 const LABELS: Record<FuelLabelMeaning, Partial<Record<SourceId, readonly string[]>>> = {
   natural_gas: {
+    'ISO-NE': ['Natural Gas'],
     EIA: ['Natural Gas'],
     CAISO: ['Natural Gas'],
     ERCOT: ['Natural Gas'],
@@ -25,6 +26,7 @@ const LABELS: Record<FuelLabelMeaning, Partial<Record<SourceId, readonly string[
     SPP: ['Natural Gas', 'Gas'],
   },
   coal: {
+    'ISO-NE': ['Coal'],
     EIA: ['Coal'],
     CAISO: ['Coal'],
     ERCOT: ['Coal and Lignite'],
@@ -32,6 +34,7 @@ const LABELS: Record<FuelLabelMeaning, Partial<Record<SourceId, readonly string[
     SPP: ['Coal'],
   },
   nuclear: {
+    'ISO-NE': ['Nuclear'],
     EIA: ['Nuclear'],
     CAISO: ['Nuclear'],
     ERCOT: ['Nuclear'],
@@ -40,6 +43,7 @@ const LABELS: Record<FuelLabelMeaning, Partial<Record<SourceId, readonly string[
     SPP: ['Nuclear'],
   },
   wind: {
+    'ISO-NE': ['Wind'],
     EIA: [
       'Wind without Integrated Battery Storage',
       'Wind with Integrated Battery Storage',
@@ -52,6 +56,7 @@ const LABELS: Record<FuelLabelMeaning, Partial<Record<SourceId, readonly string[
     SPP: ['Wind'],
   },
   solar: {
+    'ISO-NE': ['Solar'],
     EIA: [
       'Solar without Integrated Battery Storage',
       'Solar with Integrated Battery Storage',
@@ -63,6 +68,7 @@ const LABELS: Record<FuelLabelMeaning, Partial<Record<SourceId, readonly string[
     SPP: ['Solar'],
   },
   hydro: {
+    'ISO-NE': ['Hydro'],
     EIA: ['Hydropower Excluding Pumped Storage', 'Hydropower and Pumped Storage'],
     CAISO: ['Small hydro', 'Large Hydro'],
     ERCOT: ['Hydro'],
@@ -71,6 +77,7 @@ const LABELS: Record<FuelLabelMeaning, Partial<Record<SourceId, readonly string[
   },
   pumped_storage: { EIA: ['Pumped Storage'] },
   battery: {
+    'ISO-NE': ['Batteries'],
     EIA: ['Battery Storage'],
     CAISO: ['Batteries'],
     ERCOT: ['Power Storage'],
@@ -78,11 +85,12 @@ const LABELS: Record<FuelLabelMeaning, Partial<Record<SourceId, readonly string[
     SPP: ['Energy Storage'],
   },
   other_storage: { EIA: ['Other Energy Storage', 'Unknown Energy Storage'] },
-  oil: { EIA: ['All Petroleum Products'], SPP: ['Diesel Fuel Oil'] },
+  oil: { EIA: ['All Petroleum Products'], 'ISO-NE': ['Oil'], SPP: ['Diesel Fuel Oil'] },
   dual_fuel: { NYISO: ['Dual Fuel'] },
   geothermal: { EIA: ['Geothermal'], CAISO: ['Geothermal'] },
-  biomass: { CAISO: ['Biomass', 'Biogas'] },
+  biomass: { CAISO: ['Biomass', 'Biogas'], 'ISO-NE': ['Wood', 'Landfill Gas'] },
   other: {
+    'ISO-NE': ['Other', 'Refuse'],
     EIA: ['Other Fuel Sources'],
     CAISO: ['Other'],
     ERCOT: ['Other'],

@@ -10,6 +10,8 @@
     },
     "env_vars": [
       "EIA_API_KEY",
+      "ISONE_USERNAME",
+      "ISONE_PASSWORD",
       "PJM_API_KEY",
       "USGRID_DISABLED_MARKETS",
       "USGRID_DATAFRAME_DROP_ENABLED",

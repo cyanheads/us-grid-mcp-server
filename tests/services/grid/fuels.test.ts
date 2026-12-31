@@ -138,7 +138,7 @@ describe('fuelForLabel', () => {
     expect(fuelForLabel('EIA', 'Hydrogen')).toBeUndefined();
     expect(fuelForLabel('EIA', '')).toBeUndefined();
     expect(fuelForLabel('CAISO', 'Coal and Lignite')).toBeUndefined();
-    // PJM and ISO-NE have no fuel feed here, so their generation comes from EIA.
+    // PJM has no fuel feed here, so its generation comes from EIA.
     expect(fuelForLabel('PJM', 'Coal')).toBeUndefined();
   });
 });
@@ -151,7 +151,8 @@ describe('nativeFuelLabels', () => {
 
   it('is empty for a fuel the source does not report', () => {
     expect(nativeFuelLabels('NYISO', 'coal')).toEqual([]);
-    expect(nativeFuelLabels('ISO-NE', 'natural_gas')).toEqual([]);
+    expect(nativeFuelLabels('ISO-NE', 'natural_gas')).toEqual(['Natural Gas']);
+    expect(nativeFuelLabels('ISO-NE', 'pumped_storage')).toEqual([]);
   });
 });
 

@@ -41,6 +41,20 @@
       "sensitive": true,
       "default": ""
     },
+    "ISONE_USERNAME": {
+      "type": "string",
+      "title": "ISO Express username",
+      "description": "ISO Express username. Set with ISONE_PASSWORD to use ISO-NE web services.",
+      "sensitive": true,
+      "default": ""
+    },
+    "ISONE_PASSWORD": {
+      "type": "string",
+      "title": "ISO Express password",
+      "description": "ISO Express password. Leave both unset for public hourly files and EIA.",
+      "sensitive": true,
+      "default": ""
+    },
     "PJM_API_KEY": {
       "type": "string",
       "title": "PJM API key",
@@ -77,6 +91,8 @@
       "env": {
         "MCP_TRANSPORT_TYPE": "stdio",
         "EIA_API_KEY": "${user_config.EIA_API_KEY}",
+        "ISONE_USERNAME": "${user_config.ISONE_USERNAME}",
+        "ISONE_PASSWORD": "${user_config.ISONE_PASSWORD}",
         "PJM_API_KEY": "${user_config.PJM_API_KEY}",
         "USGRID_DISABLED_MARKETS": "${user_config.USGRID_DISABLED_MARKETS}",
         "USGRID_DATAFRAME_DROP_ENABLED": "${user_config.USGRID_DATAFRAME_DROP_ENABLED}",

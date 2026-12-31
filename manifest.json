@@ -24,6 +24,8 @@
         "NODE_ENV": "production",
         "CANVAS_PROVIDER_TYPE": "none",
         "EIA_API_KEY": "${user_config.EIA_API_KEY}",
+        "ISONE_USERNAME": "${user_config.ISONE_USERNAME}",
+        "ISONE_PASSWORD": "${user_config.ISONE_PASSWORD}",
         "PJM_API_KEY": "${user_config.PJM_API_KEY}",
         "USGRID_DISABLED_MARKETS": "${user_config.USGRID_DISABLED_MARKETS}",
         "MCP_LOG_LEVEL": "${user_config.MCP_LOG_LEVEL}"
@@ -41,6 +43,22 @@
       "title": "EIA API key",
       "description": "Free key from https://www.eia.gov/opendata/register.php. Adds the most recent hours, about the last two days, of demand and generation for areas without a public operator feed. Everything older works without it.",
       "type": "string",
+      "required": false,
+      "sensitive": true,
+      "default": ""
+    },
+    "ISONE_USERNAME": {
+      "type": "string",
+      "title": "ISO Express username",
+      "description": "ISO Express username. Set with ISONE_PASSWORD to use ISO-NE web services.",
+      "required": false,
+      "sensitive": true,
+      "default": ""
+    },
+    "ISONE_PASSWORD": {
+      "type": "string",
+      "title": "ISO Express password",
+      "description": "ISO Express password. Leave both unset for public hourly files and EIA.",
       "required": false,
       "sensitive": true,
       "default": ""
