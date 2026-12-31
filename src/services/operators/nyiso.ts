@@ -61,7 +61,7 @@ import type { Pacers } from '@/services/net/pacers.js';
 import { type CachePolicy, readCached, readUnits, UnitCache } from '@/services/net/unit-cache.js';
 import { openZip } from '@/services/net/zip.js';
 import { bundledPoints } from '@/services/places/bundled-places.js';
-import { explainLoadHoles } from './load-rows.js';
+import { explainLoadHoles, type LoadForecast, withGapForecasts } from './load-rows.js';
 import { noFeed, type OperatorBudgets } from './operator-deps.js';
 import { postedBeforeMs, readNewestPrices } from './price-days.js';
 import { sourceRef, usWallTime } from './reply.js';
@@ -867,6 +867,7 @@ function loadBlocks(
   date: string,
   zone: string | undefined,
   nowMs: number,
+  missing: Map<number, LoadForecast>,
 ): { ahead: Block<LoadRow>; measured: Block<LoadRow> } {
   const today = localDate(nowMs, ZONE);
   const day = dayBounds(date, ZONE);
@@ -881,7 +882,7 @@ function loadBlocks(
     ? [{ ...latest.source, basis: 'forecast', supplies: 'forecast' }]
     : [];
   const dayAheadAt = forecastOf(dayAhead?.table, zone);
-  const latestAt = forecastOf(latest?.table, zone);
+  const latestAt = latest === dayAhead ? dayAheadAt : forecastOf(latest?.table, zone);
   const withForecasts = (row: LoadRow): LoadRow => {
     const dayAheadForecastMw = dayAheadAt(row.startMs);
     const latestForecastMw = latestAt(row.startMs);
@@ -905,9 +906,15 @@ function loadBlocks(
     if (file && found.length > 0) sources.push({ ...file.source, supplies: 'demand' });
   }
   const last = rows.at(-1);
-  // Without demand, a day under way has forecasts from the current hour on.
+  // The leading hours without demand retain their gap, even when a forecast is available.
   const openMs = last ? endOf(last) : Math.max(day.startMs, hourOf(nowMs));
   const splitMs = isClosed(date) ? day.endMs : openMs;
+  // Past hours use one isolf file for both forecast fields.
+  for (let ms = day.startMs; ms < Math.min(day.endMs, splitMs); ms += HOUR_MS) {
+    const mw = dayAheadAt(ms);
+    if (mw !== undefined)
+      missing.set(ms, { dayAheadForecastMw: mw, latestForecastMw: mw, sources: forecastSources });
+  }
   const toCome = { startMs: splitMs, endMs: day.endMs };
   return {
     measured: {
@@ -965,12 +972,13 @@ async function readLoad(
 
   const lengthSec = FIVE_MIN_SEC;
   const blocks: Block<LoadRow>[] = [{ startMs: window.startMs, endMs: read.startMs, lengthSec }];
+  const missing = new Map<number, LoadForecast>();
   let settledMs = closedMs();
   for (const [index, group] of groups.entries()) {
     const result = results[index];
     for (const date of group) {
       if (result?.ok) {
-        const { ahead: toCome, measured } = loadBlocks(result.value, date, zone, nowMs);
+        const { ahead: toCome, measured } = loadBlocks(result.value, date, zone, nowMs, missing);
         if (measured.rows?.length) settledMs = Math.max(settledMs, measured.endMs);
         blocks.push({ ...measured, ...cut(measured, read) }, { ...toCome, ...cut(toCome, read) });
       } else if (result) {
@@ -980,7 +988,7 @@ async function readLoad(
   }
   blocks.push({ ...rest, lengthSec });
 
-  return toBlockSeries(
+  const series = toBlockSeries(
     blocks,
     window,
     { basis: 'telemetry', explain: explainLoadHoles(nowMs) },
@@ -991,6 +999,7 @@ async function readLoad(
         localDate(ms, ZONE) <= today ? realTimeExpectedAtMs(ms) : forecastExpectedAtMs(ms),
     },
   );
+  return withGapForecasts(series, (ms) => missing.get(ms), nowMs);
 }
 
 const hasForecast = ({ dayAheadForecastMw, latestForecastMw }: LoadRow): boolean =>
@@ -1137,7 +1146,7 @@ export function createNyiso(deps: NyisoDeps): OperatorModule {
       if (!isLatest) return await read(span);
       return await newestOf(async (asked) => {
         const { gaps, segments } = await read(asked);
-        // The hourly rows after the newest demand are forecasts.
+        // Hourly rows hold forecasts alone, including those inside a demand gap.
         const isMeasured = (segment: Segment<LoadRow>) => segment.nativeLengthSec === FIVE_MIN_SEC;
         return { gaps, segments: segments.filter(isMeasured) };
       }, span);

@@ -62,7 +62,7 @@ import {
 import { openMonthWorkbook } from '@/services/net/xlsx-month.js';
 import { openZip } from '@/services/net/zip.js';
 import { ERCOT_ZONE, ercotWall, readPricePage } from './ercot-page.js';
-import { holesInLoad, isMeasured, loadSource } from './load-rows.js';
+import { holesInLoad, isMeasured, loadSource, withGapForecasts } from './load-rows.js';
 import { noFeed, type OperatorBudgets } from './operator-deps.js';
 import { postedBeforeMs } from './price-days.js';
 import { notATime, readJson, sourceRef, tryRead } from './reply.js';
@@ -1196,7 +1196,21 @@ export function createErcot({ budgets, pacers }: ErcotDeps): OperatorModule {
 
     const failed = [hourly, daily].find((result) => result?.ok === false);
     const why = failed?.ok === false ? failed.failed : undefined;
-    if (!isLatest) return withLoadGaps(segments, span, known, nowMs, why);
+    if (!isLatest) {
+      const series = withLoadGaps(segments, span, known, nowMs, why);
+      if (!near || !day) return series;
+      const sources: SourceRef[] = [{ ...near.source, basis: 'forecast', supplies: 'forecast' }];
+      return withGapForecasts(
+        series,
+        (ms) => {
+          const { demandMw: _, ...forecast } = near.hours.get(ms) ?? {};
+          if (forecast.dayAheadForecastMw === undefined && forecast.latestForecastMw === undefined)
+            return;
+          return { ...forecast, sources };
+        },
+        nowMs,
+      );
+    }
     const measured = segments.flatMap((segment) =>
       toSegments(
         segment.rows.filter(isMeasured),

@@ -168,7 +168,17 @@ describe('demand', () => {
     const series = await readLoad(market, window, NEW_YORK_CITY);
     // The first row of the 19th's file is the end of the 18th.
     expect(gapsOf(series)).toEqual(['missing_upstream 2026-11-01T04:00Z..2026-11-19T04:55Z']);
-    expect(startsOf(rowsOf(series))).toEqual(steps('2026-11-19T04:55Z', '2026-12-01T05:00Z', 5));
+    expect(startsOf(rowsOf(series).filter((row) => row.demandMw !== undefined))).toEqual(
+      steps('2026-11-19T04:55Z', '2026-12-01T05:00Z', 5),
+    );
+    expect(rowsOf(series).filter((row) => row.demandMw === undefined)).toEqual(
+      startsIn('2026-11-01T04:00Z', '2026-11-19T04:00Z', 60).map((startMs) => ({
+        startMs,
+        lengthSec: 3600,
+        latestForecastMw: stamp5(startMs),
+        dayAheadForecastMw: stamp5(startMs),
+      })),
+    );
     const asked = askedFiles(market);
     expect(asked.toSorted()).toEqual(
       [
@@ -193,6 +203,7 @@ describe('demand', () => {
     expect(gapsOf(series)).toEqual(['upstream_unavailable 2026-12-17T04:55Z..2026-12-18T04:55Z']);
     expect(startsOf(rowsOf(series))).toEqual([
       ...steps('2026-12-15T05:00Z', '2026-12-17T04:55Z', 5),
+      ...steps('2026-12-17T05:00Z', '2026-12-18T04:00Z', 60),
       ...steps('2026-12-18T04:55Z', '2026-12-19T05:00Z', 5),
     ]);
   });
@@ -341,11 +352,18 @@ describe('forecasts', () => {
       '20261220isolf.csv': sent(forecastDay('2026-12-20')),
     });
     const past = await readLoad(market, wholeDay('2026-12-18'));
-    expect(rowsOf(past)).toEqual([]);
+    expect(rowsOf(past)).toEqual(
+      startsIn(...dayOf('2026-12-18'), 60).map((startMs) => ({
+        startMs,
+        lengthSec: 3600,
+        dayAheadForecastMw: stamp5(startMs),
+        latestForecastMw: stamp5(startMs),
+      })),
+    );
     expect(gapsOf(past)).toEqual(['missing_upstream 2026-12-18T05:00Z..2026-12-19T05:00Z']);
-    // Today has no demand file yet: the morning is a gap, and forecasts begin with this hour.
+    // Today has no demand file yet. The morning is still a gap.
     const today = await readLoad(market, wholeDay('2026-12-20'));
-    expect(startsOf(rowsOf(today))).toEqual(steps(NOON, '2026-12-21T05:00Z', 60));
+    expect(startsOf(rowsOf(today))).toEqual(steps('2026-12-20T05:00Z', '2026-12-21T05:00Z', 60));
     expect(gapsOf(today)).toEqual(['not_published_yet 2026-12-20T05:00Z..2026-12-20T17:00Z']);
   });
 });

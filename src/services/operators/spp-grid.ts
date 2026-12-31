@@ -33,6 +33,7 @@ import {
 } from '@/services/net/csv.js';
 import { fetchFrom, lastModifiedMs, type SourceRequest } from '@/services/net/fetch.js';
 import { readUnits, UnitCache, type UnitResult } from '@/services/net/unit-cache.js';
+import { withGapForecasts } from './load-rows.js';
 import { sourceRef } from './reply.js';
 import {
   type Area,
@@ -515,12 +516,29 @@ export async function readLoad(
     ),
     after,
   ];
-  return toSeries(
+  const series = toSeries(
     'telemetry',
     endParts(parts, readings.stop),
     window,
     // An hour in progress can do without demand only while its file answers.
     (row) => row.demandMw !== undefined || (liveFailure ? row.startMs : endOf(row)) > nowMs,
+  );
+  return withGapForecasts(
+    series,
+    (ms) => {
+      const early = dayAheadHours.get(ms);
+      const latestForecastMw = newestHours?.get(ms)?.[0];
+      if (!early && latestForecastMw === undefined) return;
+      return {
+        ...(early && { dayAheadForecastMw: early.mw }),
+        ...(latestForecastMw !== undefined && { latestForecastMw }),
+        sources: [
+          ...(early ? [early.source] : []),
+          ...(latestForecastMw !== undefined && newestForecast ? [newestForecast] : []),
+        ],
+      };
+    },
+    nowMs,
   );
 }
 

@@ -7,6 +7,7 @@
 import { internalError } from '@cyanheads/mcp-ts-core/errors';
 import type { OperatorRegistry } from '@/services/operators/registry.js';
 import { addDays, dayBounds, localDate, localDates } from './clock.js';
+import { hourlyLoad } from './intervals.js';
 import { cut, endOf, hourOf, isStop, mergeSources } from './series.js';
 import type {
   CallScope,
@@ -22,6 +23,7 @@ import type {
   Segment,
   Series,
   SourceId,
+  SourceRef,
   Span,
   Window,
 } from './types.js';
@@ -63,6 +65,7 @@ export const SPP_LOAD_DAYS = 100;
  */
 const MAX_DAYS: ReadonlyMap<OperatorId, { readonly [Kind in DataKind]?: number }> = new Map([
   ['CAISO', { generation: 31, load: 31 }],
+  ['ISO-NE', { generation: 31, load: 14 }],
   ['SPP', { load: SPP_LOAD_DAYS }],
 ]);
 
@@ -181,10 +184,19 @@ function follow<Row extends Interval>(
 
 /* ── Holes that EIA fills ───────────────────────────────────────────── */
 
+/** These gaps stay visible even when EIA supplies every missing hour. */
+const isFeedFailure = ({ reason }: Gap): boolean =>
+  reason === 'upstream_unavailable' || reason === 'key_rejected';
+
 /** The whole clock hours that the operator failed on or lacks. A shorter hole stays a gap. */
-function hoursToFill(gaps: readonly Gap[]): Span[] {
+function hoursToFill(gaps: readonly Gap[], includeForecasts = false): Span[] {
   return gaps
-    .filter(({ reason }) => reason === 'upstream_unavailable' || reason === 'missing_upstream')
+    .filter(
+      (gap) =>
+        isFeedFailure(gap) ||
+        gap.reason === 'missing_upstream' ||
+        (includeForecasts && gap.reason === 'not_published_yet'),
+    )
     .map(({ endMs, startMs }) => ({
       startMs: Math.ceil(startMs / HOUR_MS) * HOUR_MS,
       endMs: hourOf(endMs),
@@ -212,17 +224,67 @@ function answered({ gaps, segments }: Series<Interval>): Span[] {
 function afterFill(gap: Gap, filled: readonly Span[]): Gap[] {
   const left: Gap[] = [];
   let { startMs } = gap;
-  for (const span of filled) {
-    if (!overlaps(gap, span)) continue;
+  for (const answer of filled) {
+    if (!overlaps(gap, answer)) continue;
+    const span = cut(gap, answer);
     left.push({ ...gap, startMs, endMs: span.startMs });
-    if (gap.reason === 'upstream_unavailable') left.push({ ...gap, ...span, filledBy: 'EIA' });
+    if (isFeedFailure(gap)) left.push({ ...gap, ...span, filledBy: 'EIA' });
     startMs = span.endMs;
   }
   left.push({ ...gap, startMs });
   return left.filter((part) => !isEmpty(part));
 }
 
-/** Puts EIA's hours in place of the operator's holes, and of any row there that has only a forecast. */
+/** Keep each published forecast field when EIA supplies the demand for that UTC hour. */
+function withOperatorForecasts<Row extends Interval>(
+  own: Series<LoadRow>,
+  filled: Series<Row>,
+): Series<Row> {
+  const hours = new Map(
+    own.segments.flatMap(({ rows, sources }) => {
+      const forecasts = hourlyLoad(rows.filter((row) => row.demandMw === undefined));
+      return forecasts.map((row) => [row.startMs, { row, sources }] as const);
+    }),
+  );
+  if (!hours.size) return filled;
+  return {
+    ...filled,
+    segments: filled.segments.map((segment) => {
+      if (segment.sources[0]?.source !== 'EIA') return segment;
+      const used = new Set<SourceRef>();
+      let eiaDayAhead = false;
+      const rows = segment.rows.map((row) => {
+        if (!('demandMw' in row)) return row;
+        const forecast = hours.get(row.startMs);
+        if (forecast?.row.dayAheadForecastMw === undefined && 'dayAheadForecastMw' in row)
+          eiaDayAhead = true;
+        if (!forecast) return row;
+        const { dayAheadForecastMw, latestForecastMw } = forecast.row;
+        for (const source of forecast.sources) {
+          if (source.basis === 'forecast' || !source.supplies) used.add(source);
+        }
+        return {
+          ...row,
+          ...(dayAheadForecastMw !== undefined && { dayAheadForecastMw }),
+          ...(latestForecastMw !== undefined && { latestForecastMw }),
+        };
+      });
+      if (!used.size) return segment;
+      const demand = segment.sources.map((source) => ({
+        ...source,
+        supplies: eiaDayAhead ? 'demand and day-ahead forecast' : 'demand',
+      }));
+      const forecasts = Array.from(used, (source) => ({
+        ...source,
+        basis: 'forecast' as const,
+        supplies: source.supplies ?? (source.source === 'MISO' ? 'latest forecast' : 'forecast'),
+      }));
+      return { ...segment, rows, sources: mergeSources(demand, forecasts) };
+    }),
+  };
+}
+
+/** Puts EIA's hours in place of the operator's holes. */
 function fill<Row extends Interval>(
   own: Series<Row>,
   fillers: readonly Series<Row>[],
@@ -361,6 +423,50 @@ function gatherEia<Row extends Interval>(
 
 /* ── The planner ────────────────────────────────────────────────────── */
 
+/** The ISO-NE feed gives the latest forecast. Keep EIA's day-ahead value by UTC hour. */
+function withDayAhead<Row extends Interval>(
+  series: Series<Row>,
+  eia: Series<LoadRow>,
+): Series<Row> {
+  const hours = new Map(
+    eia.segments.flatMap(({ rows, sources }) =>
+      rows.flatMap(({ startMs, dayAheadForecastMw }) =>
+        dayAheadForecastMw === undefined
+          ? []
+          : [[startMs, { dayAheadForecastMw, sources }] as const],
+      ),
+    ),
+  );
+  return {
+    ...series,
+    segments: series.segments.map((segment) => {
+      if (segment.sources[0]?.source === 'EIA') return segment;
+      const used = new Set<SourceRef>();
+      const rows = segment.rows.map((row) => {
+        const hour = hours.get(hourOf(row.startMs));
+        if (!hour) return row;
+        for (const source of hour.sources) used.add(source);
+        return { ...row, dayAheadForecastMw: hour.dayAheadForecastMw };
+      });
+      const added = Array.from(used, (source) => ({
+        ...source,
+        basis: 'forecast' as const,
+        supplies: 'day-ahead forecast',
+      }));
+      return { ...segment, rows, sources: mergeSources(segment.sources, added) };
+    }),
+  };
+}
+
+/** An entirely unavailable feed can fall back even for a fraction of an hour or a latest read. */
+function fallback<Row extends Interval>(series: Series<Row>, eia: Series<Row>): Series<Row> {
+  const failed = series.gaps.filter(isFeedFailure);
+  if (!failed.length) return eia;
+  const covered = answered(eia);
+  const gaps = failed.flatMap((gap) => afterFill(gap, covered));
+  return { ...eia, gaps: [...gaps, ...eia.gaps].sort((a, b) => a.startMs - b.startMs) };
+}
+
 function planKind<Row extends Interval>(
   kind: DataKind,
   operators: OperatorRegistry,
@@ -393,10 +499,35 @@ function planKind<Row extends Interval>(
     span: Span,
     call: CallScope,
   ): Promise<Series<Row>> => {
-    const series = await own(operator, region, { kind: 'range', ...span }, call);
+    const isone = operator.id === 'ISO-NE';
+    const [series, hourly] = await Promise.all([
+      own(operator, region, { kind: 'range', ...span }, call),
+      isone && kind === 'load' ? eiaPart(region, span, call) : undefined,
+    ]);
+    if (isone && !series.segments.length && !series.gaps.some(isStop)) {
+      return fallback(series, hourly ?? (await eiaPart(region, span, call)));
+    }
     const { rowsPerSeries } = call;
-    const holes = hoursToFill(series.gaps).map((hours) => ({ region, rowsPerSeries, span: hours }));
-    return holes.length > 0 ? fill(series, await gather(holes, call)) : series;
+    const holes = hoursToFill(series.gaps, hourly !== undefined).map((hours) => ({
+      region,
+      rowsPerSeries,
+      span: hours,
+    }));
+    if (hourly) {
+      // A failed day can still have ISO-NE forecasts. Keep the same edge-hour fallback as
+      // an empty reply, without replacing any native readings or forecasts for hours to come.
+      const onlyPastForecasts =
+        !series.gaps.some(isStop) &&
+        series.segments.every(({ rows }) =>
+          rows.every((row) => !('demandMw' in row) && endOf(row) <= Date.now()),
+        );
+      const fillers = onlyPastForecasts ? [hourly] : holes.map((hole) => partOf(hourly, hole.span));
+      const joined = fillers.length ? withOperatorForecasts(series, fill(series, fillers)) : series;
+      return withDayAhead(joined, hourly);
+    }
+    if (!holes.length) return series;
+    const filled = fill(series, await gather(holes, call));
+    return kind === 'load' ? withOperatorForecasts(series, filled) : filled;
   };
 
   const readRange = async (
@@ -453,9 +584,18 @@ function planKind<Row extends Interval>(
     const fromEia = others.length > 0 ? readEia(others, window, call) : undefined;
     const series = await Promise.all(
       feeds.map(async ({ operator, region }) => {
-        const found = operator
+        let found = operator
           ? await own(operator, region, window, call)
           : fromEia && seriesOf(await fromEia, region);
+        if (found && operator?.id === 'ISO-NE') {
+          const latest = found.segments.at(-1)?.rows.at(-1);
+          if (!latest) {
+            const eia = seriesOf(await readEia([region], window, call), region);
+            found = fallback(found, eia);
+          } else if (kind === 'load') {
+            found = withDayAhead(found, await eiaPart(region, spanOf(latest), call));
+          }
+        }
         return found && ([region.key, found] as const);
       }),
     );

@@ -1511,6 +1511,26 @@ describe('ERCOT’s demand', () => {
     ]);
   });
 
+  it('retains the hourly forecast where the five-minute dashboard skips a past hour', async () => {
+    const start = '2026-12-23T08:00Z';
+    const end = '2026-12-23T09:00Z';
+    const samples = JSON.parse(files['supply-demand']);
+    samples.data = samples.data.filter(
+      ({ epoch }: { epoch: number }) => epoch < utc(start) || epoch >= utc(end),
+    );
+    const site = ercot({ ...files, 'supply-demand': JSON.stringify(samples) });
+    const series = await openMarket(createErcot, NOW, site).call(askLoad(range(start, end)));
+    expect(gapsOf(series)).toEqual([`missing_upstream ${start}..${end}`]);
+    expect(rowsOf(series)).toEqual([
+      {
+        startMs: utc(start),
+        lengthSec: 3600,
+        dayAheadForecastMw: 60_026,
+        latestForecastMw: 50_026,
+      },
+    ]);
+  });
+
   it('needs one dashboard for yesterday alone', async () => {
     const market = openMarket(createErcot, NOW, ercot(files));
     const series = await market.call(askLoad(range('2026-12-22T06:00Z', '2026-12-23T06:00Z')));

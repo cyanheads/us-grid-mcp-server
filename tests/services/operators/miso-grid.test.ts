@@ -60,6 +60,19 @@ const forecast = (start: string, end: string): LoadRow[] =>
   }));
 
 describe('demand', () => {
+  it('retains the forecast inside a gap between samples without replacing a partial hour', async () => {
+    const labels = [utc('2026-12-24T06:00Z'), utc('2026-12-24T07:05Z')];
+    const market = openMiso(NOON, { RealTimeTotalLoad: sentJson(totalLoad(labels)) });
+    const series = await readLoad(market, range('2026-12-24T05:55Z', '2026-12-24T07:05Z'));
+    expect(gapsOf(series)).toEqual(['missing_upstream 2026-12-24T06:00Z..2026-12-24T07:00Z']);
+    expect(rowsOf(series)).toEqual([
+      ...measured('2026-12-24T05:55Z', '2026-12-24T06:00Z'),
+      ...forecast('2026-12-24T06:00Z', '2026-12-24T07:00Z'),
+      ...measured('2026-12-24T07:00Z', '2026-12-24T07:05Z'),
+    ]);
+    expect(basesOf(series)).toEqual([['all: telemetry'], ['all: forecast'], ['all: telemetry']]);
+  });
+
   it("agrees with MISO's own hourly figures when its labels are read as ends", async () => {
     // The reply was saved on 2026-12-23 at 23:52. The figures are `MISO ActualLoad (MWh)` of the same
     // day in MISO's report `20261224_rf_al.xls`, for the hours that have all twelve samples.

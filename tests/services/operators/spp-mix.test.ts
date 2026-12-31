@@ -328,6 +328,17 @@ describe('demand from yesterday to the hours ahead', () => {
     };
   };
 
+  it('keeps the day-ahead report for hours without a historical mix', async () => {
+    const market = openSpp(NOW, { [TRAILING]: () => new Response(null, { status: 403 }) });
+    const start = '2026-12-10T08:00Z';
+    const load = await readLoad(market, range(start, '2026-12-10T09:00Z'));
+    expect(gapsOf(load)).toEqual(['upstream_unavailable 2026-12-10T08:00Z..2026-12-10T09:00Z']);
+    expect(rowsOf(load)).toEqual([
+      { startMs: utc(start), lengthSec: 3600, ...forecasts(utc(start), '2026-12-09T16:00Z') },
+    ]);
+    expect(basesOf(load)).toEqual([['day-ahead forecast: forecast']]);
+  });
+
   it('fills the hours between the two files, and changes over on whole hours', async () => {
     const market = openSpp(NOW);
     const load = await readLoad(market, range('2026-12-23T03:00Z', '2026-12-24T08:00Z'));

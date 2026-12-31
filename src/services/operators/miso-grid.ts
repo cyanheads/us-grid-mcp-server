@@ -18,7 +18,7 @@ import type {
 } from '@/services/grid/types.js';
 import { lastModifiedMs, unexpectedReply } from '@/services/net/fetch.js';
 import { readCached, readUnits, UnitCache } from '@/services/net/unit-cache.js';
-import { explainLoadHoles } from './load-rows.js';
+import { explainLoadHoles, withGapForecasts } from './load-rows.js';
 import {
   API,
   DAY_MS,
@@ -236,7 +236,7 @@ export function createGrid({ budgets, pacers: { misoApi } }: MisoDeps) {
       },
       { startMs: day.endMs, endMs: window.endMs, lengthSec: HOUR_SEC },
     ];
-    return toBlockSeries(
+    const series = toBlockSeries(
       blocks,
       window,
       { basis: 'telemetry', explain: explainLoadHoles(nowMs) },
@@ -247,6 +247,17 @@ export function createGrid({ budgets, pacers: { misoApi } }: MisoDeps) {
         expectedAtMs: (ms) =>
           Math.max(ms + FIVE_MIN_MS, dayBounds(localDate(ms, ZONE), ZONE).startMs),
       },
+    );
+    if (!reply) return series;
+    const sources: SourceRef[] = [{ ...reply.source, basis: 'forecast' }];
+    return withGapForecasts(
+      series,
+      (ms) => {
+        const latestForecastMw = reply.forecast.get(ms);
+        if (latestForecastMw === undefined) return;
+        return { latestForecastMw, sources };
+      },
+      nowMs,
     );
   };
 

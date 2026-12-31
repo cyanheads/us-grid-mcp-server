@@ -21,6 +21,7 @@ import {
   startsOf,
   steps,
 } from '../../helpers/market.js';
+import { misoSite, sentJson, totalLoad } from '../../helpers/miso.js';
 import {
   type Answer,
   archiveOf,
@@ -613,7 +614,7 @@ describe('who is asked', () => {
     expect(grid.asked().filter((asked) => asked.startsWith(HOSTS.nyiso))).toHaveLength(3);
   });
 
-  it("drops the operator's lone forecast where EIA has the hour's demand", async () => {
+  it("keeps the operator's lone forecast where EIA has the hour's demand", async () => {
     const { '20261210pal.csv': _missing, ...others } = NYISO_DAY;
     const series = only(await east({}, others).load(['NYIS:ZONJ'], DAY));
     // The next day's file has the last five minutes, so the last hour isn't EIA's to fill.
@@ -625,7 +626,60 @@ describe('who is asked', () => {
       startsIn('2026-12-10T05:00Z', '2026-12-11T04:00Z', 60).map((ms) => [ms, eiaDemand(ms)]),
     );
     expect(rows.slice(23).every(({ startMs }) => startMs >= utc('2026-12-11T04:00Z'))).toBe(true);
+    expect(rows[0]).toMatchObject({
+      dayAheadForecastMw: utc('2026-12-10T05:00Z') / 3_600_000,
+      latestForecastMw: utc('2026-12-10T05:00Z') / 3_600_000,
+    });
+    expect(series.segments[0]?.sources).toMatchObject([
+      { source: 'EIA' },
+      { source: 'NYISO', basis: 'forecast', supplies: 'forecast' },
+    ]);
+    expect(rows.slice(23)).toMatchObject([{ startMs: utc('2026-12-11T04:55Z'), lengthSec: 300 }]);
     expectWhole(series, spanOf(DAY));
+  });
+
+  it('prefers each published field through a failed day and keeps EIA alone elsewhere', async () => {
+    const grid = east(
+      {},
+      {
+        '20261210pal.csv': status(503),
+        '20261210isolf.csv': sent(forecastFile([utc('2026-12-10T05:00Z')], () => 4352)),
+      },
+    );
+    const window = range('2026-12-10T05:00Z', '2026-12-10T07:00Z');
+    const series = only(await grid.load(['NYIS'], window));
+    expect(rowsOf(series)).toEqual([
+      {
+        ...eiaRows('2026-12-10T05:00Z', '2026-12-10T06:00Z')[0],
+        dayAheadForecastMw: 4352,
+        latestForecastMw: 4352,
+      },
+      ...eiaRows('2026-12-10T06:00Z', '2026-12-10T07:00Z'),
+    ]);
+    expect(reasonsOf(series)).toEqual([
+      'NYISO: upstream_unavailable 2026-12-10T05:00Z..2026-12-10T07:00Z, filled by EIA',
+    ]);
+    expectWhole(series, spanOf(window));
+  });
+
+  it('keeps MISO latest alongside EIA day-ahead for an internal gap', async () => {
+    const start = '2026-12-24T06:00Z';
+    const end = '2026-12-24T07:00Z';
+    const grid = openGrid('2026-12-24T17:02Z', {
+      'public-api.misoenergy.org': misoSite({
+        RealTimeTotalLoad: sentJson(totalLoad([utc(start), utc('2026-12-24T07:05Z')])),
+      }),
+      [HOSTS.eiaFiles]: eiaHost({
+        BALANCE_2026_Jul_Dec: balanceFile([{ key: 'MISO', start, end }]),
+      }),
+    });
+    const series = only(await grid.load(['MISO'], range(start, end)));
+    expect(rowsOf(series)).toEqual([{ ...eiaRows(start, end)[0], latestForecastMw: 60_820 }]);
+    expect(series.segments[0]?.sources).toMatchObject([
+      { source: 'EIA', supplies: 'demand and day-ahead forecast' },
+      { source: 'MISO', basis: 'forecast' },
+    ]);
+    expect(series.gaps).toEqual([]);
   });
 });
 

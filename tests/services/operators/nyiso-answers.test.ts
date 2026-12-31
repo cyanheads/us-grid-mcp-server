@@ -202,7 +202,14 @@ describe('demand and its forecast', () => {
       '20261219isolf.csv': sent(forecast),
     });
     const series = await readLoad(market, SATURDAY);
-    expect(rowsOf(series)).toEqual([]);
+    expect(rowsOf(series)).toEqual(
+      startsIn(...dayOf('2026-12-19'), 60).map((startMs) => ({
+        startMs,
+        lengthSec: 3600,
+        dayAheadForecastMw: 12_345,
+        latestForecastMw: 12_345,
+      })),
+    );
     expect(gapsOf(series)).toEqual(FAILED);
   });
 
@@ -243,7 +250,7 @@ describe('demand and its forecast', () => {
     });
     const series = await readLoad(market, wholeDay('2026-12-20'));
     expect(gapsOf(series)).toEqual(['upstream_unavailable 2026-12-20T05:00Z..2026-12-20T17:00Z']);
-    expect(startsOf(rowsOf(series))).toEqual(steps(NOON, '2026-12-21T05:00Z', 60));
+    expect(startsOf(rowsOf(series))).toEqual(steps('2026-12-20T05:00Z', '2026-12-21T05:00Z', 60));
   });
 });
 
