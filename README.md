@@ -7,7 +7,7 @@
 
 <div align="center">
 
-[![Version](https://img.shields.io/badge/Version-0.2.0-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/us-grid-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.5.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/us-grid-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/us-grid-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.1.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.4.4-blueviolet.svg?style=flat-square)](https://bun.sh/)
+[![Version](https://img.shields.io/badge/Version-0.2.0-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/us-grid-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.6.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/us-grid-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/us-grid-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.1.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.5.0-blueviolet.svg?style=flat-square)](https://bun.sh/)
 
 </div>
 
@@ -41,7 +41,7 @@ PJM prices need your own PJM key. Some operators restrict commercial use or redi
 | `usgrid_get_prices` | Real-time and day-ahead locational marginal prices (LMPs) at places, hubs, zones, or nodes, now or over a window |
 | `usgrid_find_price_spikes` | When and where prices were highest or lowest, with demand and generation beside each event |
 | `usgrid_get_load` | Demand, demand forecasts, forecast error, net interchange, and optional flows to each neighbor |
-| `usgrid_get_generation` | Generation by fuel, with each fuel's share and optional wind and solar forecasts |
+| `usgrid_get_generation` | Generation by fuel, shares, estimated CO₂ and optional wind and solar forecasts |
 | `usgrid_find_locations` | What a name could mean: hubs, zones, nodes, and the regions that serve a place |
 | `usgrid_list_reference` | Regions, trading points, fuel names, data history, source terms, and a glossary |
 | `usgrid_dataframe_describe` | Columns, units, and expiry of tables saved with `stage: true` |
@@ -53,7 +53,7 @@ PJM prices need your own PJM key. Some operators restrict commercial use or redi
 ### `usgrid_get_conditions` <sub>tool</sub>
 
 - `regions`: grid operators, states, cities, counties, or U.S. Energy Information Administration (EIA) codes. A place inside a region gets the whole region's conditions
-- Returns `demand`, `peak`, `generation`, `prices`, and `status` blocks, each with its own `outcome` and time. Only ERCOT and NYISO publish a status
+- Returns `demand`, `peak`, `generation`, `prices`, and `status` blocks with separate outcomes and timestamps where available. ERCOT, NYISO and the registered ISO-NE service report status
 
 ---
 
@@ -63,6 +63,7 @@ PJM prices need your own PJM key. Some operators restrict commercial use or redi
 - Without `start` and `end`, returns the latest interval. Over a window, `interval` makes rows `hourly` (default) or `native`
 - Prices are in USD/MWh, with `energy`, `congestion`, `loss`, and `ghg` parts where published. `summary` covers the whole window: mean, `min`, `max`, and time below zero
 - `include_days` adds each local day's mean, low, and high, and with both markets how far real time came in above or below day-ahead
+- CAISO changed day-ahead coverage on May 1, 2026. For a historical price, send the dates even if a node or western load point has no day-ahead price today
 
 ---
 
@@ -70,17 +71,18 @@ PJM prices need your own PJM key. Some operators restrict commercial use or redi
 
 - `where`: markets or places. A place scans its whole market, except a western utility's area, such as Seattle, which is scanned alone. `only_named: true` scans only the places you name
 - Scans `real_time` (default) or `day_ahead` prices, over the last 7 days unless you send dates. `direction` is `high` (default) or `low`
-- Without a `threshold`, events come from the most extreme 1% of intervals, and at least 12; a window that mixes hourly and shorter prices, as MISO's does up to today, is ranked by clock hour. `limit` is 5 events a market by default, up to 50
+- Without a `threshold`, events come from the most extreme 1% of intervals, at least 12 when available, plus ties. A window that mixes hourly and shorter prices, as MISO's does up to today, is ranked by clock hour. `limit` is 5 events a market by default, up to 50
 - Each event has its peak, every scanned location's price at that moment, and demand and generation around it, which don't show what caused the price
 
 ---
 
 ### `usgrid_get_load` <sub>tool</sub>
 
-- `regions`: as in `usgrid_get_conditions`, plus sub-regions such as Chicago or New York City. Without dates, returns today through the last forecast hour
-- Rows carry `demand_mw`, day-ahead and latest forecasts, `error_mw`, and `net_interchange_mw` (EIA only). `summary` has the peak, the forecast peak, and the mean error
+- `regions` accepts places and sub-regions such as Chicago or New York City. For demand and generation, use `US48` for the Lower 48 or a prefixed EIA region such as `EIA:FLA`. See `usgrid_list_reference` with `topic: "regions"` for the full list. Without dates, load runs through the last forecast hour
+- Rows carry `demand_mw`, day-ahead and latest forecasts, `error_mw`, and `net_interchange_mw` where available. EIA can supply missing demand alongside the operator's forecast. `summary` gives the peak, the forecast peak and the mean error
 - Forecasts reach 5 to 7 days ahead in ERCOT, NYISO, and SPP. `source: "eia"` reads every region from EIA, to compare them on one basis
 - `include_neighbors` adds a balancing authority's hourly imports from and exports to each neighbor, from 2015-07 to a day or two ago
+- Check `missing_authorities` before comparing regional totals. A partial sum can leave out an authority that usually reports. Flows to neighbors are available only for individual balancing authorities
 
 ---
 
@@ -90,6 +92,7 @@ PJM prices need your own PJM key. Some operators restrict commercial use or redi
 - Rows give MW by fuel, with storage negative while charging. `summary` has each fuel's average and share, and average net imports where the operator lists them (CAISO and MISO)
 - Where EIA's fuels don't add up to EIA's own total, `eia_total_mw` gives that total beside them
 - `fuels` keeps only the fuels you name. `include_forecast` adds wind and solar forecasts for CAISO, ERCOT, and SPP
+- `co2_tonnes` and `co2_lb_per_mwh` estimate emissions at local plants using annual EIA factors. Rows, summaries and staged tables use all fuels even with a `fuels` filter. Imported power is excluded. A missing estimate means the data cannot establish it
 
 ---
 
@@ -97,6 +100,7 @@ PJM prices need your own PJM key. Some operators restrict commercial use or redi
 
 - `query`: a name, part of a name, or an ID. `market` and `types` filter; `limit` defaults to 25, up to 500
 - Each match has an `id` that works as input, its market and grid region, and `available`, the tools that have data for it
+- For CAISO, `market_types` checks the last full real-time hour and the latest expected day-ahead prices. The search can take longer while the server downloads both reports. See `notice` for the dates and any report the server couldn't verify. An empty list doesn't rule out prices on other dates
 
 ---
 
@@ -139,6 +143,8 @@ Grid-specific:
 Agent-friendly output:
 
 - Provenance: `sources` names each report behind the numbers, its URL, when it was read, and whether it is preliminary or final. `basis` separates measurements, market results, and forecasts
+- If EIA's refresh fails, a notice identifies any file reused within 24 hours of retrieval. The newest hours may be missing
+- For January 16 through December 23, 2026, check the notice on New England interchange, generation and related CO₂ estimates. The EIA files and ISO-NE reports disagree on several days
 - Partial failure: each place or region has its own `outcome`, and `guidance` says what to do next
 - Missing time: `gaps` lists every stretch without data and the `reason`. An EIA 0 that its other figures don't bear out counts as missing. When EIA stands in for a missing hour of an operator's demand or generation, `sources` says so
 - Ambiguity: a name with several real matches returns `candidates`; call again with the `id` of one
@@ -152,20 +158,21 @@ Agent-friendly output:
 | ERCOT | 2010-12 | 15 minutes | 2015-07 | 2018-07 | Minutes ago |
 | MISO | 2005-04 | 5 minutes today, hourly before | 2015-07 | 2018-07 | Minutes ago |
 | NYISO | 1999-11 | 5 minutes | 2015-07 | 2016-01 | Minutes ago |
-| ISO New England | 2015-11 day-ahead, 2017-06 real-time | 1 hour | 2015-07 | 2018-07 | 2 days ago |
+| ISO New England | 2015-11 day-ahead, 2017-06 real-time | 1 hour, 5 minutes with ISO Express where complete | 2015-07 | 2018-07 | 2 days ago without credentials, minutes with ISO Express |
 | SPP | 2014-03 | 5 minutes | 2015-07 | 2011-01 | Minutes ago |
 | PJM | 2 years ago, with `PJM_API_KEY` | 5 minutes today, hourly before | 2015-07 | 2018-07 | 2 days ago |
 | Western utilities in CAISO's real-time market | Up to 39 months ago | 5 minutes | 2015-07 | 2018-07 | 2 days ago |
 | Rest of the lower 48 | No market price | None | 2015-07 | 2018-07 | 2 days ago |
 
-- CAISO, ERCOT, MISO, NYISO, and SPP supply their own recent demand and generation. EIA supplies older dates and every other area, by the hour
+- CAISO, ERCOT, MISO, NYISO, SPP and, with ISO Express, ISO New England supply their own recent demand and generation. EIA supplies older dates and every other area, by the hour
 - A free `EIA_API_KEY` cuts "2 days ago" to about 2 hours for demand and 1 day for generation
 - Without that key, ERCOT and MISO can also have a gap of a day or so, because their own feeds go back only to yesterday (only today for MISO demand)
-- Day-ahead prices include tomorrow once the operator posts them. Real-time prices appear within minutes, or up to 30 for CAISO; ISO New England's cover the last completed hour
+- Day-ahead prices include tomorrow once the operator posts them. Real-time prices appear within minutes, or up to 30 for CAISO. ISO New England's public hourly files cover the last completed hour
 - Demand for sub-regions such as Chicago starts in 2018-07 and runs 2 to 11 days behind. New York's zones are minutes behind
 - ERCOT nodes other than hubs and load zones go back only 7 days in real time and 31 days day-ahead
 - Some hours of SPP generation from earlier in the day can be missing until SPP updates its yearly file
 - PJM price support is written to PJM's documentation and unverified against the live service
+- An [ISO Express account](https://www.iso-ne.com/participate/applications-status-changes/access-software-systems#data-feeds) enables ISO-NE demand, tie flows, fuel mix, forecasts, grid status and five-minute prices. The registered feeds were tested with public chart records and simulated responses. Access with a live account remains unverified
 
 `usgrid_list_reference` with topic `history` lists each source's start date, delay, and how much one call can read.
 
@@ -176,7 +183,7 @@ Agent-friendly output:
 | Places or regions | The first 10 distinct ones a call; the rest come back in `deferred` |
 | Rows | 24 a series by default, up to 1,000; `next_offset` pages through the rest |
 | One call | 45 seconds or 120,000 rows; `next_start` says where to resume. To finish an incomplete spike scan, send the same call again |
-| CAISO prices | Requests are spaced 5 seconds apart for all callers, so put several locations in one call |
+| CAISO prices | Requests are spaced 5 seconds apart for all callers, including coverage checks in location searches. A rate limit pauses both. Put several locations in one call |
 | SPP real-time prices | About 3 days a call, or 1 of the last 5 days |
 | NYISO prices | Zones and interfaces, no individual nodes |
 | Saved tables | Up to 24 hours; the store keeps the newest 200, with up to 2,000,000 rows in all |
@@ -230,10 +237,11 @@ Then ask, for example:
 - "How far apart were day-ahead and real-time prices in New York City yesterday?"
 - "What share of California's generation was solar in June?"
 
-Two optional keys add data. Pass one with `-e EIA_API_KEY=your-key` after the server name, or in an `env` block:
+Optional keys and an ISO Express account add data. Pass a setting with `-e EIA_API_KEY=your-key` after the server name, or in an `env` block.
 
 - `EIA_API_KEY` ([free](https://www.eia.gov/opendata/register.php)): fresher demand and generation for PJM, New England, and other areas without a public operator feed
 - `PJM_API_KEY` (your own Data Miner 2 key): PJM prices. PJM bars non-members from republishing its data, so leave it unset on a server other people use
+- `ISONE_USERNAME` and `ISONE_PASSWORD` together enable the registered New England feeds. Without the pair, the server uses the public hourly prices and EIA
 
 For Docker or a source build, see [Running the server](#running-the-server).
 
@@ -243,6 +251,8 @@ For Docker or a source build, see [Running the server](#running-the-server).
 |:---|:---|:---|
 | `EIA_API_KEY` | EIA API key, for fresher demand and generation. | — |
 | `PJM_API_KEY` | PJM Data Miner 2 key, for PJM prices. | — |
+| `ISONE_USERNAME` | ISO Express username. Requires `ISONE_PASSWORD` for the registered feeds. | — |
+| `ISONE_PASSWORD` | ISO Express password. Requires `ISONE_USERNAME`. | — |
 | `USGRID_DISABLED_MARKETS` | Comma-separated operators to switch off: `CAISO`, `ERCOT`, `MISO`, `NYISO`, `ISO-NE`, `SPP`, `PJM`. Their demand and generation then come from EIA. | — |
 | `USGRID_DATAFRAME_DROP_ENABLED` | `true` registers `usgrid_dataframe_drop`. | `false` |
 | `CANVAS_PROVIDER_TYPE` | Table engine behind `stage`: `duckdb`, or `none` to turn off saved tables and the `usgrid_dataframe_*` tools. | `duckdb` |
@@ -267,7 +277,7 @@ When on, the server sends a summary to `https://telemetry.cyanheads.com/v1/repor
 
 ### Local development
 
-Requires [Bun v1.4.4](https://bun.sh/) or higher (or Node.js v24+).
+Requires [Bun v1.5.0](https://bun.sh/) or higher (or Node.js v24+).
 
 - **Clone and install:**
 
@@ -309,7 +319,7 @@ The image defaults to HTTP transport on port 3010, stateless session mode, and l
 | `src/mcp-server/tools` | Tool definitions (`definitions/*.tool.ts`), shared schemas and texts, and the registration list. |
 | `src/services/operators` | One module per grid operator. |
 | `src/services/eia` | EIA's half-year files and API. |
-| `src/services/grid` | Clocks, intervals, fuels, source selection, and price spikes. |
+| `src/services/grid` | Clocks, intervals, fuels, emissions factors, source selection, and price spikes. |
 | `src/services/places` | Place resolution and the bundled place tables. |
 | `src/services/net` | Fetching, request pacing, caching, and file readers. |
 | `src/services/canvas-bridge` | Tables saved with `stage`, and the limits on SQL. |

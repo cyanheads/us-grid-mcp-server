@@ -14,7 +14,7 @@ Every tool but `usgrid_dataframe_drop` is read-only. `openWorldHint` is `true` f
 | `usgrid_get_prices` | Get wholesale prices at named places or exact locations, now or over a window. | `locations`, `market_type`, `start`, `end`, `interval`, `include_days`, `limit`, `offset`, `stage` | read-only, open world |
 | `usgrid_find_price_spikes` | Find when and where prices were extreme in a market, with grid conditions beside each event. | `where`, `only_named`, `start`, `end`, `market_type`, `direction`, `threshold`, `include_context`, `limit`, `offset` | read-only, open world |
 | `usgrid_get_load` | Get demand, demand forecasts, and net interchange over a window, optionally with flows to each neighbor. | `regions`, `start`, `end`, `interval`, `include_neighbors`, `source`, `limit`, `offset`, `stage` | read-only, open world |
-| `usgrid_get_generation` | Get generation by fuel over a window, optionally with wind and solar forecasts. | `regions`, `start`, `end`, `interval`, `fuels`, `include_forecast`, `source`, `limit`, `offset`, `stage` | read-only, open world |
+| `usgrid_get_generation` | Get generation by fuel and estimated CO₂ over a window, optionally with wind and solar forecasts. | `regions`, `start`, `end`, `interval`, `fuels`, `include_forecast`, `source`, `limit`, `offset`, `stage` | read-only, open world |
 | `usgrid_find_locations` | See what a name matches, or find nodes, before asking for prices. | `query`, `market`, `types`, `limit`, `offset` | read-only, open world |
 | `usgrid_list_reference` | List regions, trading points, fuels, history, source terms, and glossary entries. | `topic`, `market` | read-only, idempotent, closed world |
 | `usgrid_dataframe_describe` | Describe tables staged by `stage: true`. | `name` | read-only, idempotent, closed world |
@@ -36,7 +36,7 @@ None.
 Wholesale electricity in the US is priced every 5 to 60 minutes at thousands of locations by seven regional grid operators, each with its own site, format, clock convention, and vocabulary. This server answers questions about price, demand, and generation in one schema, takes plain place names, and says which operator and report each number came from.
 
 - **Prices** for six markets, read from the operators without a key: CAISO, ERCOT, MISO, NYISO, ISO-NE, and SPP. PJM prices exist only when `PJM_API_KEY` is set.
-- **Demand, day-ahead demand forecasts, interchange, and generation by fuel** for every Lower 48 balancing authority in Form EIA-930 (60 in the July–December 2026 file) and hourly demand for 89 sub-regions, without a key, from EIA's half-year files, which also have each authority's hourly flows with each neighbor. The operators' own feeds supply five markets at 5-minute detail.
+- **Demand, day-ahead demand forecasts, interchange, and generation by fuel** for every Lower 48 balancing authority in Form EIA-930 (60 in the July–December 2026 file) and hourly demand for 89 sub-regions, without a key, from EIA's half-year files, which also have each authority's hourly flows with each neighbor. The operators' own feeds supply five markets at 5-minute detail. ISO Express adds a registered feed for New England. Use `US48` or one of the 13 prefixed EIA region codes to read totals directly.
 - `EIA_API_KEY` adds the hours EIA's files don't reach yet, roughly the last two days.
 
 For energy analysts, traders, siting teams, battery and demand-response operators, researchers, and journalists.
@@ -51,7 +51,7 @@ Out of scope: retail rates, power plant records, capacity and ancillary-service 
 - Output size is the caller's `limit`. No page is cut by bytes.
 - `structuredContent` and `content[]` carry the same data.
 - Prices are never ranked across markets, and no result states a cause for a price.
-- Runs on Node ≥24 and Bun ≥1.4.4 with one added runtime dependency.
+- Runs on Node ≥24 and Bun ≥1.5.0 with one added runtime dependency.
 - Every result names its source, report, URL, and publication time where the source gives one.
 
 ## User Goals
@@ -100,6 +100,8 @@ export interface LoadRow extends Interval {
   estimated?: boolean;
   /** EIA only, on an estimated row: the value the authority reported, when it reported one. */
   reportedDemandMw?: number;
+  missingAuthorities?: string[];
+  includesIsne?: true;
 }
 
 export type Fuel =
@@ -113,7 +115,10 @@ export interface GenerationRow extends Interval {
   eiaTotalMw?: number;
   /** CAISO and MISO list imports beside generation. Never part of `mw`. */
   importsMw?: number;
+  missingAuthorities?: string[];
+  includesIsne?: true;
   estimatedFuels?: Fuel[];
+  emissions?: { pounds: number; positiveMwh: number };
 }
 
 export interface RenewableForecastRow extends Interval {
@@ -140,6 +145,7 @@ export interface SourceRef {
   basis?: 'forecast';
   publishedAtMs?: number; // stated by the source, else Last-Modified, else absent
   retrievedAtMs: number;
+  refreshFailed?: true;
 }
 
 export type GapReason =
@@ -191,9 +197,10 @@ export interface LocationRecord {
   type: LocationType;
   market: OperatorId;
   marketTypes: readonly MarketType[];
+  unconfirmed?: true;
 }
 
-/** An EIA authority code, and one of its sub-region codes. `key` is `PJM` or `PJM:CE`. */
+/** An authority, a sub-region or an EIA aggregate. For EIA:FLA the respondent in authority is FLA. */
 export interface RegionRef { key: string; authority: string; subRegion?: string }
 
 /** A region, and the time that is asked of it. */
@@ -222,12 +229,15 @@ export interface CallScope {
   readonly rowsPerSeries: number;
 }
 
+export type PriceCoverage = Partial<Record<MarketType, { startMs: number; ids: ReadonlySet<string> }>>;
+
 export interface OperatorModule {
   readonly id: OperatorId;
   /** The clock a bare date means in this market. */
   readonly timeZone: string;
   prices(points: readonly string[], type: MarketType, window: Window, call: CallScope): Promise<ReadonlyMap<string, Series<PriceRow>>>;
   locations(call: CallScope): Promise<readonly LocationRecord[]>;
+  priceCoverage?(call: CallScope): Promise<PriceCoverage>;
   /**
    * What this module's own feeds serve for a region, from the first whole local day to the last
    * forecast hour, so the planner can choose without a request. Undefined when no feed covers it:
@@ -244,7 +254,7 @@ export interface OperatorModule {
 export interface OperatorStatus {
   condition: string;
   emergencyLevel?: number;
-  asOfMs: number;
+  asOfMs?: number;
   source: SourceRef;
 }
 
@@ -392,7 +402,7 @@ Means are therefore weighted by interval length. In markets with even intervals 
 | Market | Latest interval | Today | Recent days | Older | Limits and gaps |
 |:--|:--|:--|:--|:--|:--|
 | CAISO real-time (5 min) | OASIS `PRC_INTVL_LMP`, trailing 30 min | same | same | same | 39 months. One request per 5 s. At most 7 days and 21 location-days per request |
-| CAISO day-ahead (hourly) | OASIS `PRC_LMP`, `DAM` | same | same, next day once posted | same | 39 months. 31 days and 10 locations per request. A western load point has one only if its utility is in CAISO's day-ahead market |
+| CAISO day-ahead (hourly) | OASIS `PRC_LMP`, `DAM` | same | same, next day once posted | same | 39 months. 31 days and 10 locations per request. Node and western load point coverage changed on May 1, 2026. Check the requested dates independently of the latest listing |
 | ERCOT real-time (15 min) | `system-wide-prices` dashboard | same: it holds every interval so far | daily page per day | yearly workbook (report 13061), 2010-12-01 on | A window with 8 or more past days in one month reads that year's days from the workbook, then pages for days it lacks. Pages reach at least 2025-07-15 and not 2023-01-01 |
 | ERCOT day-ahead (hourly) | `system-wide-prices` dashboard | same; tomorrow from its daily page once posted | daily page per day | yearly workbook (report 13060), 2010-12-01 on | A page can say the market hasn't run, even for a past day; the workbook then supplies it |
 | ERCOT nodes outside hubs and zones | newest file of report 12301 | same report, 15 min per file | same, 7 days kept; day-ahead 12331, 31 days | none: `before_history` | At most 8 real-time files (2 hours) per call, then a `time_budget` gap |
@@ -401,6 +411,7 @@ Means are therefore weighted by interval length. In markets with even intervals 
 | NYISO real-time (5 min) | `realtime_zone_lbmp.csv` | daily file | daily file; the month zip for 4 or more days or after a 404 | month zip | Drop forward rows (below) |
 | NYISO day-ahead (hourly) | daily file | same, next day about 09:35 ET | same as real-time | month zip | Both markets start on 1999-11-18 |
 | ISO-NE real-time (hourly) | today's preliminary file | same | `final`, else `prelim` | `final` | Starts on 2017-06-30. Preliminary runs through the last completed hour |
+| ISO-NE real-time (5 minutes) | ISO Express | same | final, then preliminary | rolling year | Use only when the requested locations and times are covered together. Otherwise keep hourly prices for the whole request |
 | ISO-NE day-ahead (hourly) | daily file | same, next day about 13:10 ET | same | same | Starts on 2015-11-30, with days missing until 2016 |
 | SPP real-time (5 min) | `latestInterval` file | North and South hubs: hub trend, trailing 24 h, no components. Other points: interval files | interval files | daily file, five days later; older years from the year's zip | Starts on 2014-03-01. A daily file takes about 13 s to read, so three fit in a call. A day of interval files takes about 25 s |
 | SPP day-ahead (hourly) | daily file | same, next day about 13:30 CT | same | same; older years from the year's zip | Starts on 2014-03-01. 4.3 MB and 6.4 s per day, six days at a time |
@@ -434,7 +445,8 @@ Means are therefore weighted by interval length. In markets with even intervals 
 | SPP generation (`SWPP`, `SWPW`) | `GenMix2Hour_…`, `GenMix365_…` and `GenMix_YYYY` by byte range | 5 min; `SWPP` from 2011, `SWPW` from 2026-04-02 | EIA |
 | MISO demand | `RealTimeTotalLoad` | 5 min and hourly today, with today's forecast | EIA |
 | MISO generation | `FuelMix/Today`, `/Yesterday` | 5 min | EIA |
-| ISO-NE, PJM, all other authorities, sub-regions outside NYISO | none | | EIA |
+| ISO-NE, registered | ISO Express system load, latest forecast, external flows and fuel mix | 5-minute load and flow samples, irregular fuel observations, hourly forecast | EIA for day-ahead load forecasts, older hours and gaps |
+| ISO-NE without credentials, PJM, all other authorities, sub-regions outside NYISO | none | | EIA |
 
 The third column is what `coverage()` returns.
 
@@ -447,6 +459,7 @@ Which forecast fills which field:
 | NYISO | the `isolf` file dated D, posted about 07:10 Eastern on D−1. It equals the day-ahead forecast in EIA's files exactly on 2026-12-20 and 12-21 | the same file up to today; beyond it, the newest file holding D |
 | SPP | the `OP-MTLF` file stamped 10:00 Central on D−1 | the newest file |
 | MISO | none | `MediumTermLoadForecast` |
+| ISO-NE with ISO Express | EIA | `hourlyloadforecast` |
 | EIA | `Demand Forecast (MW)` | none |
 
 SPP's own forecast is used for SPP because the one in EIA's data is no benchmark: it tends to run well above demand, while SPP's file from the morning before stays close to it. Those files are 20 KB each and come at about ten a second, so up to 100 days of them are read. Where EIA's forecast is used after all, a notice says so.
@@ -455,7 +468,7 @@ SPP's own forecast is used for SPP because the one in EIA's data is no benchmark
 
 **A forecast of 0 in EIA's data is none.** Its file for the second half of 2026 has 46 such hours for New York, beside a demand of 15,000 MW, and a few for `IID`, `PSCO`, `TIDC`, and others. They are read as blank cells. Negative ones (`SPA`, `WALC`) are what the authority filed and stay. When some of an area's hours with demand lack a forecast and others have one, a notice gives the count. Another says which way the signs of `error_mw` and `net_interchange_mw` point.
 
-Net interchange comes only from EIA's rows. When a whole authority's result has none, a notice says `source: "eia"` returns it. EIA has none for a sub-region, so a NYISO zone gets no such notice.
+EIA provides hourly net interchange for whole authorities. The registered ISO-NE feed also supplies it when all external ties report for a timestamp. EIA has none for a sub-region, so a NYISO zone gets no such notice.
 
 `GenMix365` runs hours behind: read at 23:28 Central on 12-23, it had last changed at 17:01 and ended at 16:35. After its last row, SPP demand is the hourly `Averaged Actual` in the newest `OP-MTLF` file, and generation is a `not_published_yet` gap up to the start of `GenMix2Hour`.
 
@@ -510,6 +523,8 @@ A value that fails is treated as blank: `missing_upstream` for an hour the files
 
 **Fuels that don't add up to EIA's total.** Where they are apart by more than 100 MW and 10% of the total, the row keeps its fuels and also carries `eia_total_mw`, and a notice counts the hours. The API has the total in `region-data` (`NG`), a second table. It is asked for once every page of fuels has been, and after the fuels are in it gets 2 seconds for one page, or 10 when an hour is all zero and only the total can say whether that is real. If it doesn't come, the all-zero hours are an `upstream_unavailable` gap and the others are returned without the check.
 
+**New England in 2026.** EIA and ISO-NE disagree on net interchange and generation on several days between January 16 and December 23. On December 20, EIA's mean net interchange was −2,642 MW against −3,711 MW from all seven ISO-NE ties. The difference varies and does not establish a cause. `eia-notices.ts` retains the reported figures and warns on affected EIA interchange, Quebec flows and generation, including derived estimates and spike context. Recheck the comparison if EIA revises the files.
+
 **The API's newest demand can be a stand-in.** EIA documents hourly authority data as "exactly as reported without imputation", but until an authority has reported an hour, its demand can be 0, the forecast, or the hour before once more. At 12:40 UTC on 2026-12-24 that was so in the newest hour for 38 of 67 areas (PJM's was the forecast, 93,334 MW, after 82,125), and for one utility in its newest seven. A 0 is judged by the rule above. `eia-api.ts` leaves the other two out: going back from a region's newest hour, up to 12 hours after an hour's end, until one has a value of its own. The hour is then `not_published_yet` and keeps its forecast. Equality alone says little about a settled hour: in the July–December 2026 file, 2,228 of 2,575 hours whose demand equals the forecast were reported so. A small area whose demand really is the same two hours in a row shows one hour later.
 
 The files' last demand day is the latest `Data Date` on which any authority has demand. It is compared with each region's local date, never as one UTC instant, because the files end at each authority's own midnight.
@@ -530,15 +545,17 @@ A key doesn't bring today's fuel mix. For generation, `needs_eia_key` guidance s
 
 **Flows between neighbors** come from the `INTERCHANGE` files alone, which need no key. `interchange-files.ts` returns the asked authority's own rows, by neighbor, as `eia_as_reported`. The other side's figure isn't mirrored: in the July–December 2026 file, 76,679 of 589,182 pair-hours with both sides are more than 100 MW apart. A code in the files that isn't a region is a grid in Canada or Mexico, named from `foreign-neighbors.data.ts`.
 
+**Regional totals.** Use `US48` for the Lower 48 and DC, and `EIA:` with the region code for one of EIA’s 13 regions. A bare date uses the aggregate's reporting clock. Read BALANCE membership by file and add adjusted values at the same UTC start after checking for stand-ins. Join both halves where the clock change between local file boundaries would split a UTC hour across them. At the end of the file, stop measured totals where publication no longer covers the whole region. Within the reporting span, name missing authorities beside a short sum. Never calculate the forecast error from a forecast missing a demand contributor. For newer data, use the aggregate respondent code without the prefix. An API total alone cannot identify missing members or establish each member's emissions.
+
 ### Choosing the source for a region
 
 `src/services/grid/planner.ts` decides once per region and data type, before any request:
 
 1. EIA serves the whole window when `source` is `"eia"`, when the operator is switched off, or when `coverage()` returns nothing for the region.
 2. Otherwise one instant, the switch, splits the window: EIA serves the hours before it and the operator serves the rest. The switch is the start of `coverage()`.
-3. If the operator's part would need too many daily files, the switch moves up to the start of the day before yesterday, local time. The limit is 31 days for CAISO, whose demand and generation have a file a day, and 100 for SPP's demand, whose day-ahead forecast does. The other feeds have month or year files. EIA's files, rewritten each day, reach that point. When a rewrite is late and they end earlier, the operator serves back to where they end, up to the same number of days.
+3. If the operator's part would need too many daily files, the switch moves up to the start of the day before yesterday, local time. The limit is 31 days for CAISO, whose demand and generation have a file a day, and 100 for SPP's demand, whose day-ahead forecast does. ISO Express uses 14 days for demand and 31 for generation. EIA's files, rewritten each day, reach that point. When a rewrite is late and they end earlier, the operator serves back to where they end, up to the same number of days.
 4. A switch at or before the window's start means the operator serves all of it; at or after the end, EIA does.
-5. EIA then fills, at hourly resolution, each clock hour that lies wholly inside an `upstream_unavailable` or `missing_upstream` gap in the operator's part. A shorter hole stays a gap. A filled `missing_upstream` gap is dropped from the list; a filled `upstream_unavailable` one stays, marked `filled_by: "EIA"`, because the operator's own rows may come back.
+5. EIA fills whole hours missing from operator data. A shorter hole within measured data stays a gap. Preserve the operator’s forecast for each field it supplied, even in hours with no demand samples. A forecast alone cannot settle a past demand gap. Drop filled `missing_upstream` gaps and keep `upstream_unavailable` and `key_rejected` gaps marked `filled_by: "EIA"` so the caller knows why the source changed. If the ISO Express feed is unavailable throughout, EIA can serve even the latest interval or part of an hour.
 6. EIA reads made at the same moment in one call are joined. The same dates are other instants in each time zone, so regions in three zones would otherwise download an older half-year file three times.
 
 When CAISO's demand file for one day fails, EIA fills 23 of its hours. The last hour stays a gap, because its final five minutes came with the next day's file.
@@ -572,6 +589,7 @@ More than one segment means more than one kind of number. The output lists every
 - EIA's file leaves California's battery column empty, and its `Other` column runs strongly negative around midday (−7,946 MW for the hour ending noon on 2026-12-21), which is the shape of batteries charging; it swings to +5,985 MW in the hour ending 18:00. When `CISO` comes from EIA, a notice says `other` appears to include batteries.
 - EIA's columns changed on 2024-07-01. Files through January–June 2024 have 44 columns with one set of headers (checked: the second half of 2018 and the first halves of 2020, 2022, 2023, and 2024). Files from July–December 2024 on have 65, adding storage, geothermal, and the split solar and wind columns. Before the change, storage and geothermal have no column of their own and pumped storage is inside `hydro`. A window that crosses it gets a notice.
 - SPP's yearly files have no `BAA` or `Energy Storage` columns, put a space before each name, and call one column `Gas Self`. Rows not yet filled are blank.
+- ISO Express reports `Wood` and `Landfill Gas` as separate fuels. Both contribute to `biomass`. `Refuse` goes to `other`, `Batteries` to `battery`.
 - `usgrid_list_reference` topic `fuels` returns this table. Every generation result also lists the native labels behind each fuel.
 
 ## Place resolution
@@ -619,6 +637,8 @@ A text that is wholly a state's name or two-letter code (`DC` included, and `US-
 | `Houston, Texas, USA`, `City of Houston, TX 77002` | `Houston, Texas`; a country, a ZIP code after a state, and `City of` or `Township` are dropped when the whole text matches nothing |
 | `NYISO Zone J`, `Zone J, NYISO`, `Zone J (NYISO)` | the same as with a colon, when the rest means something in that market. `ERCOT Boston` is `market_mismatch` and names ISO-NE |
 | `PJM RTO`, `the ERCOT grid`, `Texas power grid` | all of that market or place |
+| `ERCOT, USA`, `NYISO Capital (Zone F)` | read the market before a trailing country and recognize the full NYISO zone name before dropping parenthetical text |
+| `SPP hub`, `PJM interface` | the bundled SPP hubs, and a location search that includes the exact NYISO name even when PJM has partial matches |
 | `Zone J (NYC)`, `Chicago ComEd` | one place, when both names mean it |
 | `State of Texas`, `Texas state`, `Commonwealth of Virginia` | the state |
 | `b a r k` | nothing: words of one letter are in nearly every node's name, so at least one word needs two |
@@ -631,7 +651,7 @@ A text that is wholly a state's name or two-letter code (`DC` included, and `US-
 
 ### Named areas
 
-`named-areas.data.ts` comes first in the lookup. It holds about 90 areas that people name and no source reports by that name: parts of the country (`the Northwest`, `Carolinas`), and parts of a state (`West Texas`, `Bay Area`, `Upstate New York`). Each row lists its candidates for a region and for a price, with a `note` on what they leave out or take in. The price list is empty where only an operator's own list has the place: `Mid-C` is found among CAISO's nodes.
+`named-areas.data.ts` holds about 90 names for areas that may cover several authorities or price points, including parts of the country (`the Northwest`, `Carolinas`), and parts of a state (`West Texas`, `Bay Area`, `Upstate New York`). Each row lists its candidates for a region and for a price, with a `note` on what they leave out or take in. The price list is empty where only an operator's own list has the place: `Mid-C` is found among CAISO's nodes.
 
 - **One candidate answers**, with a note on what the text was taken for: `"Bay Area" was taken for California ISO, Pacific Gas and Electric.` Several are `ambiguous`.
 - **Members.** Parts of the country come from the regions in EIA's reference tables, without authorities that only generate, the largest first by average demand. Where people mean more than EIA's region of that name, the row takes several and says so: `Southeast` is EIA's Southeast, Tennessee, Carolinas, and Florida. In a part of a state, the one that serves most of it comes first.
@@ -668,7 +688,8 @@ The first step that matches wins, and `matched_on` reports it. `matched_name` gi
 - **Towns** outside `cities.data.ts` go by county, because a county has a list of utilities and a town has none. A town comes before a county of the same name: `Sherman, TX` is in Grayson County and on ERCOT, 400 miles from Sherman County, which SPP serves. A township that shares its name with a place in another county keeps the word (`Clinton Township, MI`).
 - **Two towns of one name in a state** stay two. One with a government comes before one without: `Burbank, CA` is the city in Los Angeles County, and not the neighborhood in San Jose. Two of the same kind are one answer where their authority is the same (`Coaldale, PA (Bedford or Schuylkill County)`), and otherwise candidates that name their county: `Wilmington, Greene County, IL` is on MISO and `Wilmington, Will County, IL` on PJM.
 - **A town with its county** (`Wilmington, Will County, IL`) is read before anything is split off. A town that isn't known in that county gives the county, and `matched_name` says so.
-- **Counties** give a region, never a load zone. For prices, the county's authority follows the rule above, so a county in New England returns `ambiguous` with ISO-NE's hub and zones.
+- **Counties and towns** with ISNE as the only covered authority use the state's one zone in CT, ME, NH, RI and VT. Load uses its sub-region, generation and conditions the whole authority. In Massachusetts, unlisted places offer the hub and three state zones. Keep Maine's partial coverage notes and exclude places entirely on New Brunswick's grid. State-only queries retain the authority-level result.
+- **Directions** alone never select an authority by a utility's first word. `SE`, `SW` and `NW` have the same regional candidates as their full names. `NE` still means Nebraska.
 - **Nodes** are searched only for `want: 'price'`, over lists the operator modules cache for 24 hours: CAISO `ATL_APNODE` (2,206 aggregate nodes) and `ATL_PNODE` (about 22,000 single nodes, many of them outside California), ERCOT report 10008, MISO's latest day-ahead file, SPP's `latestInterval`, ISO-NE's latest day-ahead file, and NYISO's 11 zones and 4 external points. A prefix, or an ID whose shape belongs to one operator (`LZ_`, `HB_`, `-APND`, `.Z.`, `.H.`), reads that list only. If a list can't be loaded, the others still answer and `note` names the one that wasn't checked.
 - **An exact ID that no list holds** goes to the operator when a prefix, `market`, or the ID's shape names one, and comes back as `no_data` if the operator has nothing.
 - **Real alternatives are never picked for the caller.** `Los Angeles` returns Southern California Edison's area (`DLAP_SCE-APND`) and the city utility (`ELAP_LADWP-APND`).
@@ -691,7 +712,7 @@ The first step that matches wins, and `matched_on` reports it. `matched_name` gi
 | `market_mismatch` (`usgrid_find_locations`, or a prefix) | `This name exists in <market>, not <market>. Drop the market or change it.` |
 | `not_a_name` | `ZIP codes and coordinates can't be looked up. Send a city or county with its state, such as "Seattle, WA" or "King County, WA".` |
 | `too_short` | `Give at least two letters or digits.` |
-| `whole_country` (`US`, `USA`, `Lower 48`) | `There is no figure for the whole country. Ask for regions, such as "PJM", "MISO", and "Texas". usgrid_list_reference with topic "regions" lists them all.` |
+| `whole_country` | No national price or grid condition. For totals, send `US48` to `usgrid_get_load` or `usgrid_get_generation`. |
 
 **Misspellings.** A name that nothing matches, or that no place in its state has, is compared with the cities of `cities.data.ts` and the states, or with the towns of its state when it has one. The closest ones with one typo between, or two in a name of nine letters or more, come back as `ambiguous` candidates: `Pheonix` offers `Phoenix, AZ`. A swap of two neighbors is one typo. Names under five letters get no guess, and a guess is never an answer by itself, even when it is the only one.
 
@@ -837,13 +858,15 @@ In memory only; nothing is written to disk, and nothing is fetched until someone
 | Price days | market, type, local day | hubs, zones, and any point asked for, as typed arrays (about 28 bytes a row). A day that lacks a point is read again and merged. Also where each day is in SPP's yearly zips | completed final day 7 d; preliminary or today's 5 min | 64 MB |
 | Operator load and generation | market, kind, local day | rows for every authority and zone in the file | completed day 24 h; today 60 s | 16 MB |
 | EIA current half-year | file | every authority and sub-region | 1 h, then `HEAD` | 24 MB |
-| EIA older half-years | file, authority | one 364 KB block, or all sub-regions (1.6 MB) | 24 h | 24 MB |
+| EIA older half-years | file, authority | requested authorities, every member for an aggregate, or all sub-regions | 24 h | 256 MB |
 | EIA flows | file | only the authorities asked for | the current half-year 1 h, then `HEAD`; older 24 h | 8 MB, apart, so flows never push out the current demand |
 | Location lists | market | IDs, names, types | 24 h | 16 MB |
 
 Preliminary days are read again after 5 minutes only when requested, and replaced once a final file exists.
 
-EIA rewrites every half-year file daily (all carried 15:41–15:43 UTC on 12-23). `If-None-Match` returns the whole file, so revalidation uses `HEAD` and compares `Last-Modified`. The current file keeps all authorities because most calls want it. Older files keep only what was asked for, so 16 half-years of one authority hold 6 MB rather than 340 MB. `eia-service.ts` collects every authority a call needs from a file before reading it, so ten regions cost one download, not ten. An authority added to a file already held reads that file again whole, those already kept included, because EIA may have written it anew since, and callers who arrive meanwhile share one more download.
+EIA rewrites every half-year file daily (all carried 15:41–15:43 UTC on 12-23). `If-None-Match` returns the whole file, so revalidation uses `HEAD` and compares `Last-Modified`. The current file keeps all authorities because most calls want it. Older files keep only the requested authorities for individual reads. Aggregates need whole files because membership is recorded by hour. The 22 completed half-years through June 2026 take 180 MB of columns, so the historical cache can serve a second page without repeating those downloads. `eia-service.ts` collects every authority a call needs from a file before reading it, so ten regions cost one download, not ten. An authority added to a file already held reads that file again whole, those already kept included, because EIA may have written it anew since, and callers who arrive meanwhile share one more download.
+
+A failed refresh may still answer from a copy retrieved less than 24 hours ago if that copy covers the requested authorities. Keep both timestamps, give the publication time when known and warn that the newest hours may be missing. Each waiter checks coverage separately. The fallback never renews the entry, so the next eligible call retries. Cancellation and an exhausted call budget still propagate.
 
 ## Outcomes and errors
 
@@ -871,11 +894,12 @@ Guidance text, with values filled in:
 | Case | Text |
 |:--|:--|
 | `partial`, reading stopped early | `Reading stopped at <next_start>. For the rest, call again for this item with start set to that time and the same end.` A price-spike scan says `Send the same call again to finish the scan; finished days are kept.` |
+| `partial`, a queued read could not start | `<source> could not be asked within this call. Send the same call again in <retry_after_seconds> seconds.` |
 | `partial`, a source failed midway | `<source> did not answer for <start> to <end>. Ask for that window again in a few minutes.` |
 | `no_data`, `not_published_yet` | `<source> has not published this window yet; it is expected around <available_from>. Call again then, or ask for an earlier window.` Without a known time, the middle clause is dropped |
 | `no_data`, generation still to come with `include_forecast` | `This window is still to come, so nothing in it has been generated yet. forecast_rows has the wind and solar forecast for it.` |
 | `no_data`, `before_history` | `<source> starts at <date>. Ask for a later window; usgrid_list_reference with topic "history" lists how far back each source goes.` |
-| `no_data`, `missing_upstream`, prices | `<source> has nothing for <id> in this window. Try another window, or check the id with usgrid_find_locations.` |
+| `no_data`, `missing_upstream`, prices | A confirmed point names the market type missing in this window and suggests another window or the other market type. Only an unconfirmed ID gets a suggestion to check it with `usgrid_find_locations`. |
 | `no_data`, `missing_upstream`, demand and generation | `<source> has nothing for <id> in this window. Try another window; usgrid_list_reference with topic "history" lists how far back each source goes.` For EIA, whose 0 can stand where nothing was filed, `has no usable figures` replaces `has nothing` |
 | `partial`, hours EIA lacks | `EIA has no usable figures for <id> from <start> to <end>. Asking again will not add them.` |
 | Flows past their last hour | `EIA's flows between <id> and its neighbors run through <time>. Ask for a window that ends by then.` Other flow texts name `flows between <id> and its neighbors` the same way |
@@ -888,7 +912,7 @@ Guidance text, with values filled in:
 | `price_not_covered`, switched off | `<market> prices are switched off on this server.`, then the same |
 | `no_market` | `<region> has no locational market price. For its demand and fuel mix, call usgrid_get_load or usgrid_get_generation with regions ["<id>"].` |
 | `ambiguous` | Why there are several, then `Call again with the id of one candidate in place of this text.` |
-| `no_data`, day-ahead at a western load point | `This point has real-time prices only. Call again with market_type "real_time".` When the call asked for both markets: `This point has real-time prices only, and they are in its real_time result.` |
+| `no_data`, day-ahead at a western load point | Distinguish unavailable prices in the requested window from an unconfirmed ID. Today's listing does not establish historical coverage. |
 | `upstream_unavailable` | `<source> did not answer. Call again for this item in a few minutes.` |
 
 ### Thrown errors
@@ -1018,7 +1042,7 @@ Notices: means are weighted by time, not by load; ERCOT prices include reliabili
 
 ### `usgrid_find_price_spikes`
 
-> Find when and where wholesale prices were most extreme, without naming an hour or a location. Scans the main hubs and load zones of each market over a window and returns events with their peak price, every scanned location's price at that moment, and demand and generation for that hour and the hour before. Without a threshold the events are the most extreme 1% of the window's own intervals, so a calm window has them too. Set only_named to true to scan only the places in where. Set direction to "low" for the lowest prices; for time spent below zero at one location, usgrid_get_prices has it in its summary.
+> Find when and where wholesale prices were most extreme, without naming an hour or a location. Scans the main hubs and load zones of each market over a window and returns events with their peak price, every scanned location's price at that moment, and demand and generation for that hour and the hour before. Without a threshold the scan keeps the most extreme 1% of intervals, at least 12 when available, plus ties. Even a calm window can have events. Set only_named to true to scan only the places in where. Set direction to "low" for the lowest prices; for time spent below zero at one location, usgrid_get_prices has it in its summary.
 
 | Param | Type | Notes |
 |:--|:--|:--|
@@ -1077,7 +1101,7 @@ Outcomes: `ok`, `none_found` (nothing passed `threshold`; `most_extreme` is stil
 | `source` | `auto` \| `eia`, default `auto` | Net interchange comes only from EIA. Flows are EIA's whatever this says |
 | shared | | Default window: today, through the last forecast hour. `stage` doesn't store flows |
 
-Output per region: `requested`, `outcome`, `region` (`id`, `name`, `authority`, `sub_region?`, `sub_region_name?`, `timezone`, `matched_on`, `matched_name`, `utilities[]?`, `note?`), `window`, `summary`, `rows[]`, `rows_total`, `sources[]`, `gaps[]`, `next_start?`, and outcome fields. Rows: `demand_mw?`, `day_ahead_forecast_mw?`, `latest_forecast_mw?`, `error_mw?`, `net_interchange_mw?`, `estimated?`, `reported_demand_mw?`.
+Output per region: `requested`, `outcome`, `region` (`id`, `name`, `authority`, `sub_region?`, `sub_region_name?`, `timezone`, `matched_on`, `matched_name`, `utilities[]?`, `note?`), `window`, `summary`, `rows[]`, `rows_total`, `sources[]`, `gaps[]`, `next_start?`, and outcome fields. Rows: `demand_mw?`, `day_ahead_forecast_mw?`, `latest_forecast_mw?`, `error_mw?`, `net_interchange_mw?`, `estimated?`, `reported_demand_mw?`, `missing_authorities?`.
 
 `error_mw` is demand minus the day-ahead forecast, or minus the latest forecast where no day-ahead one exists. `summary` has `peak` (`mw`, `interval_start`, `interval_start_local`, and that interval's `day_ahead_forecast_mw?`, `error_mw?`, `net_interchange_mw?`), `forecast_peak` (`mw`, `interval_start`, `interval_start_local`, `forecast_kind`), `mean_demand_mw`, `mean_error_mw`, `mean_absolute_error_mw`, `error_rows`, `error_forecast_kind`, `estimated_rows`, `minutes_covered`, `minutes_expected`.
 
@@ -1099,14 +1123,15 @@ The flows are read after the demand, so a failure there leaves the demand whole 
 
 ### `usgrid_get_generation`
 
-> Get electricity generation by fuel for grid regions over a window, with each fuel's average and share. Storage is negative while charging. Set include_forecast for wind and solar forecasts where the operator publishes them. Use source "eia" to compare regions on one basis.
+> Get electricity generation by fuel for grid regions over a window, with each fuel's average and share, estimated CO2 emissions and pounds per MWh. Storage is negative while charging. Set include_forecast for wind and solar forecasts where the operator publishes them. Use source "eia" to compare regions on one basis.
 
 Inputs as `usgrid_get_load`, plus `fuels` (a list from the vocabulary above) and `include_forecast` (default `false`). The default window is the latest interval, at the source's own length. With `include_forecast`, a window that has `start` and no `end` runs through tomorrow, local time; SPP's forecast goes further, for a caller who sends `end`.
 
-Output per region as `usgrid_get_load`, with rows of `mw` (one optional number per fuel), `imports_mw?`, `total_mw`, `eia_total_mw?`, `estimated_fuels?`; `forecast_rows[]` (`wind_mw?`, `solar_mw?`, `forecast`) with `forecast_rows_total`, `forecast_outcome` (`ok`, `partial`, `no_data`, `forecast_not_published`, `upstream_unavailable`), `forecast_sources[]`, and `forecast_gaps[]`; `fuel_labels[]` (`fuel`, `native_labels[]`); and `summary.fuels[]` (`fuel`, `average_mw`, `share?`) plus `average_total_mw` and `average_imports_mw?`, which is there only when every interval lists imports.
+Output per region as `usgrid_get_load`, with rows of `mw` (one optional number per fuel), `imports_mw?`, `total_mw`, `eia_total_mw?`, `estimated_fuels?`, `missing_authorities?`, `co2_tonnes?` and `co2_lb_per_mwh?`. The response also includes `forecast_rows[]` (`wind_mw?`, `solar_mw?`, `forecast`) with `forecast_rows_total`, `forecast_outcome` (`ok`, `partial`, `no_data`, `forecast_not_published`, `upstream_unavailable`), `forecast_sources[]`, and `forecast_gaps[]`; `fuel_labels[]` (`fuel`, `native_labels[]`); and `summary.fuels[]` (`fuel`, `average_mw`, `share?`) plus `average_total_mw` and `average_imports_mw?`, which is there only when every interval lists imports.
 
 - `total_mw` is the sum of all fuels, storage included, imports excluded, and is computed before the `fuels` filter.
 - `eia_total_mw` is EIA's own total for the hour, present only where the fuels are far from it (see EIA). `total_mw`, the averages, and the shares still come from the fuels, and a notice says so: `In <n> of <m> hours from EIA for <id>, the fuels add up to something other than EIA's own total, by more than 100 MW and 10% of it. eia_total_mw has EIA's total there; total_mw and every average and share come from the fuels.`
+- `co2_tonnes` and `co2_lb_per_mwh` describe local production. `scripts/build-emission-factors.ts` computes annual mean lb/kWh by authority and UTC interval-start year from the `CO2 Factor: COL`, `NG` and `OIL` columns of EIA's Published Hourly Data. Use the latest year for later dates. For each native interval, multiply positive MWh of coal, gas (including dual fuel) and oil by the corresponding factors and 1,000. Multiply pounds by 0.00045359237 to get tonnes. Other fuels, storage and imports add no emissions in this estimate. Divide total pounds by all positive generation MWh for intensity. Accumulate both quantities before hourly grouping, filtering and paging. Unknown fuel, unavailable factors and incomplete data can leave estimates absent. A zero denominator leaves intensity undefined.
 - `average_mw` is over all of `minutes_covered`. Time in which the source lists none of a fuel counts as zero, so the averages add up to `average_total_mw`: EIA leaves a fuel blank in the hours it doesn't run. When two sources share a window and one of them never lists a fuel the other has, a notice says that its average and share run low.
 - `share` is a fuel's average over the sum of positive averages. A fuel with a negative average has none.
 - For a window that is still to come, sent with `include_forecast`, `outcome` is `no_data` and the guidance points to `forecast_rows`.
@@ -1115,7 +1140,7 @@ Output per region as `usgrid_get_load`, with rows of `mw` (one optional number p
 
 ### `usgrid_get_conditions`
 
-> Report current grid conditions for one or more regions: latest demand against forecast, today's expected peak, generation by fuel, latest real-time and day-ahead hub prices, and the operator's status where published. Each block has its own time and source, because one can be older than another.
+> Report current grid conditions for one or more regions: latest demand against forecast, today's expected peak, generation by fuel, latest real-time and day-ahead hub prices, and the operator's status where published. Check the source and time of each block. One can be older than another, and a status may have no posting time.
 
 Input: `regions`, 1–50, first 10 distinct.
 
@@ -1127,13 +1152,13 @@ Output per region: `requested`, `outcome`, `region`, and the blocks. A failed bl
 | `peak` | `outcome`, `forecast_peak_mw`, `forecast_kind`, `interval_start`, `interval_start_local`, `observed_peak_mw?`, `observed_at?`, `observed_at_local?`, `source` | today, market-local |
 | `generation` | `outcome`, `mw`, `shares`, `total_mw`, `eia_total_mw?`, `imports_mw?`, `as_of`, `source` | `eia_total_mw` and its notice as in `usgrid_get_generation` |
 | `prices[]` | `outcome`, `location_id`, `name`, `real_time?`, `day_ahead?`, each price with its interval and source | the authority's hubs; NYISO has none, so zones A, G, and J; a western authority's load point |
-| `status` | `outcome`, `condition`, `emergency_level?`, `as_of`, `source` | ERCOT `daily-prc`, NYISO `RealTimeEvents`; `not_published` elsewhere |
+| `status` | `outcome`, `condition`, `emergency_level?`, `as_of?`, `source` | ERCOT `daily-prc`, NYISO `RealTimeEvents`, ISO Express `powersystemconditions`. Omit the posting time when absent |
 
 Each block's `source` is the publisher's name, and one `sources[]` per region lists the reports, each with the `blocks` that use it.
 
 Block outcomes: `ok`, `partial`, `no_data`, `not_published`, `needs_eia_key`, `price_not_covered`, `no_market`, `upstream_unavailable`. Old data is never shown as current: a region served only by EIA's files returns `needs_eia_key` with `available_through`. The region's `outcome` is `ok` when every block is `ok`, `not_published`, or `no_market`, `partial` when only some are or time ran out, and otherwise the shared reason. An area outside the markets lacks nothing by having no price, so `no_market` doesn't count against it.
 
-`not_published` is for what no source ever has, such as a status outside ERCOT and NYISO or the demand of a generation-only authority. A source that has the data as a rule and lacks it now is `no_data`, so the region is `partial`. The tool takes no window, so its blocks have texts of their own:
+`not_published` is for what no source ever has, such as operator status outside ERCOT, NYISO and the registered ISO-NE feed or the demand of a generation-only authority. A source that has the data as a rule and lacks it now is `no_data`, so the region is `partial`. The tool takes no window, so its blocks have texts of their own:
 
 | Block | Text |
 |:--|:--|
@@ -1155,6 +1180,8 @@ The notice about EIA's California demand appears here too, when EIA stands in fo
 | `limit`, `offset` | default 25, cap 500 | |
 
 Unlike the resolver, this returns matches from every step, in step order and then by ID, and those in the state given come before those of the bare name. A hub or zone with the word in its name comes before towns and utilities, and nodes come last. A listed name also matches with its state (`Finger Lakes, NY`) or a company word (`Dairyland Power Company`). Output: `outcome` (`ok`, `not_found`), `matches[]` (`id`, `name`, `type?`, `market?`, `market_types[]`, `matched_on`, `matched_name`, `region?` (left out for a CAISO or SPP node, whose lists cover several authorities and do not say which), `utilities[]?`, `data_year?`, `available[]`), `total`, `next_offset?`, `why?`, `guidance?`. `available` names the tools that take the match's `id` and have data for it. A node has the two price tools alone, because the region tools don't know its ID; its `region.id` works there. If a location list can't be loaded, the others still answer and a notice names the missing one.
+
+For CAISO points on the returned page, `market_types` reflects the last full real-time hour and the latest expected day-ahead report (tomorrow from 13:00 Pacific, today before then). Both samples share the OASIS pacer with price reads. The notice names the sample periods. An incomplete report leaves that market's usual listing in place, flagged as unconfirmed. Price and spike reads use the requested dates even when neither sample lists the point. The bundled reference list describes sampled coverage and makes no live requests.
 
 ### `usgrid_list_reference`
 
@@ -1179,13 +1206,13 @@ One call stages one table with an explicit schema. It holds every row read, not 
 |:--|:--|
 | all | `interval_start` TIMESTAMP (UTC), `interval_start_local` VARCHAR, `local_date` DATE, `local_hour` INTEGER, `minutes` DOUBLE, `source`, `basis`, `revision` VARCHAR |
 | prices | `market`, `location_id`, `location_name`, `market_type` VARCHAR; `price`, `energy`, `congestion`, `loss`, `ghg` DOUBLE |
-| load | `region_id`, `region_name` VARCHAR; `demand_mw`, `day_ahead_forecast_mw`, `latest_forecast_mw`, `error_mw`, `net_interchange_mw` DOUBLE; `estimated` BOOLEAN |
-| generation | `region_id`, `region_name` VARCHAR; one `<fuel>_mw` DOUBLE per fuel; `imports_mw`, `total_mw`, `eia_total_mw` DOUBLE |
+| load | `region_id`, `region_name` VARCHAR; `demand_mw`, `day_ahead_forecast_mw`, `latest_forecast_mw`, `error_mw`, `net_interchange_mw` DOUBLE; `estimated` BOOLEAN, `missing_authorities` VARCHAR (comma-separated) |
+| generation | `region_id`, `region_name` VARCHAR, one `<fuel>_mw` DOUBLE per fuel, `imports_mw`, `total_mw`, `eia_total_mw`, `co2_tonnes`, `co2_lb_per_mwh` DOUBLE, `missing_authorities` VARCHAR (comma-separated) |
 
 Joins work on `interval_start` at matching `interval`. `local_hour` is the hour's start, 0–23. A call with `market_type: "both"` puts both types in one table, so the hourly spread is a self-join on `location_id` and `interval_start`. `region_id` is the `region.id` of the result, such as `PJM:CE`. That key also keeps the two passes of a repeated hour apart, which `local_hour` doesn't: grouped by `local_date`, 2026-11-01 has 25 hours in New York.
 
 - `usgrid_dataframe_describe`: `name` optional. Returns `dataframes[]` with name, source tool, query parameters, creation and expiry, row count, `partial`, and columns with type and unit.
-- `usgrid_dataframe_query`: `sql` (up to 10,000 characters), `limit` (default 100, cap 10,000), `offset`. `caller-sql.ts` takes four steps. (1) `json_serialize_sql` parses the text; what isn't one SELECT goes to the framework's gate as sent, which refuses it by name (`multi_statement`, `non_select_statement`). (2) The parse tree is checked against the limits below. (3) `DESCRIBE <sql>` gives the columns, and any binder error in the caller's own words. (4) The page runs as `SELECT … FROM query('<sql>') LIMIT <limit + 1> OFFSET <offset>`: the SQL goes in as a text, so its semicolons, comments, and brackets end inside it, and the gate reads such a text as a statement of its own. `rowLimit` is `limit`, never more, because the framework refuses a `rowLimit` over 10,000; its result says `truncated` when the extra row exists, and that sets `next_offset`. An error in step 4 quotes no line, since that statement isn't the caller's. Two columns of one name become `price` and `price_1`. The description says to add `ORDER BY` when paging. System catalogs are denied. `interval_start` has no zone, and DuckDB compares such a column with `now()` in the machine's own zone, which was off by eight hours on a Pacific laptop. The entry point sets `TZ` to UTC, which Node passes on to DuckDB and Bun doesn't, and the description of `sql` gives the form that is right everywhere (`AT TIME ZONE 'UTC'`). The gate calls everything it can't parse `non_select_statement`; `sql-errors.ts` returns `sql_parse_error` for a first word that starts no statement and for empty SQL, and `invalid_sql` for a parameter such as `$1`. DuckDB's caret line is dropped, because it lines up with nothing once a client shows escaped spaces.
+- `usgrid_dataframe_query`: `sql` (up to 10,000 characters), `limit` (default 100, cap 10,000), `offset`. `caller-sql.ts` takes four steps. (1) `json_serialize_sql` parses the text; what isn't one SELECT goes to the framework's gate as sent, which refuses it by name (`multi_statement`, `non_select_statement`). (2) The parse tree is checked against the limits below. (3) `DESCRIBE <sql>` gives the columns, and any binder error in the caller's own words. (4) The page runs as `SELECT … FROM query('<sql>') LIMIT <limit + 1> OFFSET <offset>`: the SQL goes in as a text, so its semicolons, comments, and brackets end inside it, and the gate reads such a text as a statement of its own. `rowLimit` is `limit`, never more, because the framework refuses a `rowLimit` over 10,000; its result says `truncated` when the extra row exists, and that sets `next_offset`. An error in step 4 quotes no line, since that statement isn't the caller's. Two columns of one name become `price` and `price_1`. The description says to add `ORDER BY` when paging. System catalogs are denied. The canvas runs in UTC, so `interval_start` can be compared directly with `now()` regardless of the host’s zone. The gate calls everything it can't parse `non_select_statement`; `sql-errors.ts` returns `sql_parse_error` for a first word that starts no statement and for empty SQL, and `invalid_sql` for a parameter such as `$1`. DuckDB's caret line is dropped, because it lines up with nothing once a client shows escaped spaces.
 
   | What one statement may take | Limit | Reason when past it |
   |:--|:--|:--|
@@ -1386,6 +1413,7 @@ Send no custom headers except PJM's key. Read CSV columns by header name: severa
 - Day-ahead: `https://www.iso-ne.com/histRpts/da-lmp/WW_DALMP_ISO_YYYYMMDD.csv`. Real-time: `https://www.iso-ne.com/histRpts/rt-lmp/lmp_rt_{prelim|final}_YYYYMMDD.csv`. Each holds every location, 1.3–2.5 MB.
 - Lines start `C` (comment, including when the report was generated), `H` (header, then a line of types), or `D` (data). Columns: `Date`, `Hour Ending`, `Location ID`, `Location Name`, `Location Type`, `Locational Marginal Price`, `Energy Component`, `Congestion Component`, `Marginal Loss Component`. The preliminary file has no location ID or type.
 - Scanned points: `.H.INTERNAL_HUB`, `.Z.MAINE`, `.Z.NEWHAMPSHIRE`, `.Z.VERMONT`, `.Z.CONNECTICUT`, `.Z.RHODEISLAND`, `.Z.SEMASS`, `.Z.WCMASS`, `.Z.NEMASSBOST`.
+- With both ISO Express credentials, request JSON from [ISO-NE Web Services](https://www.iso-ne.com/participate/support/web-services-data). `fiveminutesystemload` supplies `LoadMw`. Sum `ActualFlow` across simultaneous external tie readings, skipping incomplete sets. Report the hourly mean only with full coverage. Group `genfuelmix` by timestamp and weight the values by the time until the next observation. ISO Express marks the repeated hour by UTC offset. The [business workbook](https://www.iso-ne.com/static-assets/documents/2017/06/webservices_documentation.xlsx) gives a rolling year for load, tie flows, fuel mix and five-minute prices. Public chart captures and an anonymous 401 verify the examples and authentication challenge. Authenticated responses remain unverified.
 
 ### SPP
 
@@ -1454,6 +1482,7 @@ PJM is built from PJM's Data Miner 2 documentation and marked `unverified agains
 |:--|:--|:--|
 | `EIA_API_KEY` | no | Free key from `https://www.eia.gov/opendata/register.php`. Adds the most recent hours, about the last two days, of demand and generation for areas without a public operator feed. Everything older works without it. |
 | `PJM_API_KEY` | no | Your own PJM Data Miner 2 key. Turns on PJM prices. PJM limits non-members to internal use and bars republishing, so leave it unset on a server other people use. |
+| `ISONE_USERNAME`, `ISONE_PASSWORD` | no | ISO Express credentials. Only the pair enables registered ISO-NE feeds. |
 | `USGRID_DISABLED_MARKETS` | no | Comma-separated operators to switch off: `CAISO`, `ERCOT`, `MISO`, `NYISO`, `ISO-NE`, `SPP`, `PJM`. Their demand and generation then come from EIA. |
 | `USGRID_DATAFRAME_DROP_ENABLED` | no | `true` registers `usgrid_dataframe_drop`. Default `false`. |
 | `CANVAS_PROVIDER_TYPE` | no | Table engine behind `stage`: `duckdb` (the default), or `none` to turn off staged tables and the `usgrid_dataframe_*` tools. |
@@ -1525,7 +1554,7 @@ Context is read for the events on the page only.
 - **Generation rows are one per interval, not one per fuel.** `limit` then counts time in every tool, and staged tables join on one key.
 - **`interval` defaults to `hourly` for prices.** A first page of 24 native rows is two hours; hourly it is a day. The summary still uses native intervals, so no spike or negative price is averaged away.
 - **Spike events are listed per market.** One merged list would rank prices across markets.
-- **Spikes without a threshold use the top 1% of intervals.** The set doesn't depend on `limit`, so pages are stable, and `threshold_used` shows where the line fell.
+- **Spikes without a threshold use the most extreme 1% of intervals, at least 12 when available, plus ties.** The set doesn't depend on `limit`, so pages are stable, and `threshold_used` shows where the line fell.
 - **A window that mixes price lengths is ranked by clock hour.** 5-minute prices reach further than hourly means, so today's would take the places of past days'. A `threshold` is the caller's own line, so it is held against each price as it is.
 - **Real alternatives are returned, not chosen.** A wrong zone gives a believable wrong price.
 - **Own zip and workbook readers.** The files come from four known hosts in one simple form. `node:zlib` is faster than the library alternative on both runtimes and adds no package. Revisit if a source encrypts its files or changes their compression.
@@ -1565,4 +1594,4 @@ Context is read for the events on the page only.
 - How often SPP rewrites `GenMix365`, and whether its 10:00 Central forecast file exists for every day. A missing one leaves that day's `day_ahead_forecast_mw` out.
 - Which western load points have day-ahead prices. The data check settles it.
 
-**Possible later:** ISO-NE 5-minute prices through its registered web service, binding transmission constraints, and curtailment and outage files.
+**Possible later** — Binding transmission constraints, curtailment and outage files.

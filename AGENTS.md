@@ -2,9 +2,9 @@
 
 **Server:** us-grid-mcp-server
 **Version:** 0.2.0
-**Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `^0.13.27`
-**Engines:** Bun ≥1.4.4, Node ≥24.0.0
-**MCP SDK:** `@modelcontextprotocol/server` ^2.5.0
+**Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `^0.13.29`
+**Engines:** Bun ≥1.5.0, Node ≥24.0.0
+**MCP SDK:** `@modelcontextprotocol/server` ^2.6.0
 **Zod:** ^4.6.7
 
 > **Read the framework docs first:** `node_modules/@cyanheads/mcp-ts-core/CLAUDE.md` contains the full API reference — builders, Context, error codes, exports, patterns. This file covers server-specific conventions only.
@@ -17,6 +17,8 @@ US wholesale electricity prices, demand, forecasts, and generation by fuel, from
 
 - **One module per operator** (`src/services/operators/`), each behind the `OperatorModule` interface in `src/services/grid/types.ts`. `registry.ts` leaves out operators named in `USGRID_DISABLED_MARKETS`, and PJM without a key. Nothing outside `operators/` and `eia/` sees an upstream field name.
 - **EIA's files before its API.** The half-year files need no key. `EIA_API_KEY` only adds the hours after they end.
+- **ISO Express** adds New England feeds only when both credentials are set and ISO-NE is enabled. The registered service has been tested against public chart captures and a 401 response. Authenticated access is unverified.
+- **Emissions** use annual factors in `src/services/grid/emission-factors.data.ts`. Regenerate with `bun run scripts/build-emission-factors.ts <directory>` over EIA's hourly authority workbooks. Keep raw workbooks outside the checkout.
 - **PJM is unverified** against the live service, and says so in its file header, in `usgrid_list_reference`, and in each result's `report`.
 - **Place tables are bundled** (`src/services/places/data/`). `bun run scripts/build-place-data.ts --check` compares them with their sources; it needs the network and is run by hand, not by `devcheck`.
 - **Pacers and caches are constants**, not settings (`src/services/net/pacers.ts`, `unit-cache.ts`). So are the call budget and the row ceiling (`src/services/grid/call-scope.ts`).
@@ -86,13 +88,13 @@ The data tools share their inputs, output pieces, and texts through `src/mcp-ser
 
 ### Server config
 
-`src/config/server-config.ts` parses `EIA_API_KEY`, `PJM_API_KEY`, `USGRID_DISABLED_MARKETS`, and `USGRID_DATAFRAME_DROP_ENABLED` with `parseEnvConfig`. All are optional, and a blank value reads as unset. Call `getServerConfig()` in `setup()`, so a bad value stops startup.
+`src/config/server-config.ts` parses `EIA_API_KEY`, `ISONE_USERNAME`, `ISONE_PASSWORD`, `PJM_API_KEY`, `USGRID_DISABLED_MARKETS`, and `USGRID_DATAFRAME_DROP_ENABLED` with `parseEnvConfig`. All are optional, and a blank value reads as unset. Call `getServerConfig()` in `setup()`, so a bad value stops startup.
 
 For env booleans use `z.stringbool()`, never `z.coerce.boolean()` — `Boolean("false")` is `true`.
 
 ### Entry point
 
-`src/index.ts` sets `CANVAS_PROVIDER_TYPE` to `duckdb` when unset and `TZ` to UTC, then calls `createApp()` with `sessionMode: 'stateless'`, `instructions`, `skills: 'skills'`, and `usageReporting`. `setup()` builds the grid service and canvas bridge; `teardown()` disposes the pacers.
+`src/index.ts` sets `CANVAS_PROVIDER_TYPE` to `duckdb` when unset, then calls `createApp()` with `sessionMode: 'stateless'`, `instructions`, `skills: 'skills'`, and `usageReporting`. The framework sets the canvas clock to UTC. `setup()` builds the grid service and canvas bridge; `teardown()` disposes the pacers.
 
 ---
 
@@ -134,7 +136,7 @@ src/
   services/
     canvas-bridge/          # Staged tables and the limits on caller SQL
     eia/                    # EIA half-year files and API v2
-    grid/                   # Shared types, clocks, intervals, daily prices, fuels, source planner, spikes
+    grid/                   # Shared types, clocks, intervals, daily prices, fuels, emissions, source planner, spikes
     net/                    # Fetch, pacers, cache, zip, CSV, and workbook readers
     operators/              # One module per grid operator, and the registry
     places/                 # Name resolution, node index, bundled tables in data/
@@ -232,7 +234,7 @@ When you complete a skill's checklist, check the boxes and add a completion time
 | `bun run audit:fix` | `bun audit fix` — upgrade vulnerable packages to the lowest safe version within existing ranges (`--dry-run` previews, `--latest` rewrites ranges). First response when `devcheck` flags a transitive advisory; then `bun update <name>`, then `bun dedupe` |
 | `bun run audit:refresh` | Delete `bun.lock` and reinstall. Last resort after `audit:fix`, `bun update <name>`, and `bun dedupe` — re-resolves every ranged dep (the framework pin included) and rewrites the lockfile as `lockfileVersion: 2` |
 | `bun run lint:mcp` | Run the MCP definition linter standalone (rule catalog: `api-linter` skill) |
-| `bun run lint:packaging` | Packaging surface checks — `package.json` `author`, `server.json`/`manifest.json` env-var parity, `.mcpbignore` coverage, plugin manifests, the published `skills/` tree (run by devcheck) |
+| `bun run lint:packaging` | Packaging surface checks — `package.json` `author`, `server.json`/`manifest.json` env-var parity, `.mcpbignore` coverage, plugin manifests, the published `skills/` tree, one `@opentelemetry/api` version for the framework and the OTel SDK (run by devcheck) |
 | `bun run list-skills` | Print the skill registry |
 | `bun run tree` | Generate directory structure doc |
 | `bun run format` | Auto-fix formatting (safe fixes only) |

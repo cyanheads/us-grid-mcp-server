@@ -1,6 +1,6 @@
 # us-grid-mcp-server - Directory Structure
 
-Generated on: 2026-12-24 21:56:48
+Generated on: 2026-12-31 05:04:17
 
 ```text
 us-grid-mcp-server/
@@ -120,6 +120,7 @@ us-grid-mcp-server/
 │       └── SKILL.md
 ├── scripts/
 │   ├── build-changelog.ts
+│   ├── build-emission-factors.ts
 │   ├── build-place-data.ts
 │   ├── build.ts
 │   ├── check-dependency-specifiers.ts
@@ -134,7 +135,6 @@ us-grid-mcp-server/
 │   ├── lint-mcp.ts
 │   ├── lint-packaging.ts
 │   ├── list-skills.ts
-│   ├── prune-musl-packages.ts
 │   ├── release-github.ts
 │   └── tree.ts
 ├── skills/
@@ -157,6 +157,7 @@ us-grid-mcp-server/
 │   │       │   ├── get-prices.tool.ts
 │   │       │   └── list-reference.tool.ts
 │   │       ├── shared/
+│   │       │   ├── eia-notices.ts
 │   │       │   ├── errors.ts
 │   │       │   ├── event-context.ts
 │   │       │   ├── guidance.ts
@@ -176,6 +177,8 @@ us-grid-mcp-server/
 │   │   │   ├── sql-tree.ts
 │   │   │   └── text-size.ts
 │   │   ├── eia/
+│   │   │   ├── aggregate-hours.ts
+│   │   │   ├── aggregates.ts
 │   │   │   ├── authorities.ts
 │   │   │   ├── columns.ts
 │   │   │   ├── eia-api.ts
@@ -188,6 +191,8 @@ us-grid-mcp-server/
 │   │   │   ├── call-scope.ts
 │   │   │   ├── clock.ts
 │   │   │   ├── daily-prices.ts
+│   │   │   ├── emission-factors.data.ts
+│   │   │   ├── emissions.ts
 │   │   │   ├── fuels.ts
 │   │   │   ├── grid-service.ts
 │   │   │   ├── intervals.ts
@@ -203,9 +208,13 @@ us-grid-mcp-server/
 │   │   │   ├── xlsx-month.ts
 │   │   │   └── zip.ts
 │   │   ├── operators/
+│   │   │   ├── caiso-coverage.ts
 │   │   │   ├── caiso.ts
 │   │   │   ├── ercot-page.ts
 │   │   │   ├── ercot.ts
+│   │   │   ├── isone-prices.ts
+│   │   │   ├── isone-regional.ts
+│   │   │   ├── isone-web.ts
 │   │   │   ├── isone.ts
 │   │   │   ├── load-rows.ts
 │   │   │   ├── miso-api.ts
@@ -291,6 +300,7 @@ us-grid-mcp-server/
 │   │   ├── isone-final-20260308.csv
 │   │   ├── isone-final-20261101.csv
 │   │   ├── isone-prelim-20261224.csv
+│   │   ├── isone-web-20260915.json
 │   │   ├── miso-dayahead-20261224.csv
 │   │   ├── miso-fuel-20261223.txt
 │   │   ├── miso-load-20261223.txt
@@ -350,9 +360,11 @@ us-grid-mcp-server/
 │   ├── mcp-server/
 │   │   └── tools/
 │   │       ├── definitions/
+│   │       │   ├── aggregates.test.ts
 │   │       │   ├── dataframe-describe.tool.test.ts
 │   │       │   ├── dataframe-drop.tool.test.ts
 │   │       │   ├── dataframe-query.tool.test.ts
+│   │       │   ├── eia-notices.test.ts
 │   │       │   ├── find-locations.tool.test.ts
 │   │       │   ├── find-price-spikes-scan.test.ts
 │   │       │   ├── find-price-spikes.tool.test.ts
@@ -378,6 +390,8 @@ us-grid-mcp-server/
 │   │       │   └── series-results.test.ts
 │   │       ├── fuzz.test.ts
 │   │       └── index.test.ts
+│   ├── scripts/
+│   │   └── build-emission-factors.test.ts
 │   ├── services/
 │   │   ├── canvas-bridge/
 │   │   │   ├── queries.test.ts
@@ -394,6 +408,7 @@ us-grid-mcp-server/
 │   │   │   ├── call-scope.test.ts
 │   │   │   ├── clock.test.ts
 │   │   │   ├── daily-prices.test.ts
+│   │   │   ├── emissions.test.ts
 │   │   │   ├── fuels.test.ts
 │   │   │   ├── grid-service.test.ts
 │   │   │   ├── intervals.test.ts
@@ -412,6 +427,7 @@ us-grid-mcp-server/
 │   │   │   ├── ercot.test.ts
 │   │   │   ├── isone-answers.test.ts
 │   │   │   ├── isone-limits.test.ts
+│   │   │   ├── isone-web.test.ts
 │   │   │   ├── isone.test.ts
 │   │   │   ├── miso-answers.test.ts
 │   │   │   ├── miso-grid.test.ts
