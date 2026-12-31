@@ -19,6 +19,7 @@ import {
   checkedData,
   ERCOT_HOST,
   flatOasis,
+  noOasisData,
   nyisoSite,
   oasisHost,
 } from '../../../helpers/tool-sites.js';
@@ -292,6 +293,50 @@ describe('more places than one call reads', () => {
 });
 
 describe('the prices of a scan', () => {
+  it('batches ten western points in one day-ahead read while ranking each separately', async () => {
+    const where = [
+      'SCL',
+      'AVA',
+      'AVRN',
+      'BANC',
+      'AZPS',
+      'LADWP',
+      'NEVP',
+      'NWMT',
+      'TEPC',
+      'TIDC',
+    ].map((code) => `ELAP_${code}-APND`);
+    const grid = openGrid(NOW, {
+      [HOSTS.caisoOasis]: oasisHost((ask) =>
+        flatOasis({ ...ask, nodes: ask.nodes.filter((id) => id !== 'ELAP_AVA-APND') }, NOW),
+      ),
+    });
+    const { markets } = foundIn(
+      await grid.run(findPriceSpikesTool, {
+        where,
+        market_type: 'day_ahead',
+        start: '2026-04-15',
+        end: '2026-04-15',
+        include_context: false,
+      }),
+    );
+    expect(markets.map((m) => m.scanned?.locations.map((p) => p.id))).toEqual(
+      where.map((id) => [id]),
+    );
+    expect(markets.map((m) => m.outcome)).toEqual([
+      'ok',
+      'no_data',
+      'ok',
+      'ok',
+      'ok',
+      'ok',
+      'ok',
+      'ok',
+      'ok',
+      'ok',
+    ]);
+    expect(grid.asked()).toHaveLength(1);
+  });
   it('are day-ahead ones when asked for, to the last hour published', async () => {
     const market = only(
       foundIn(
@@ -316,8 +361,35 @@ describe('the prices of a scan', () => {
     expect(market.events?.[0]?.peak.interval_start).toBe('2026-12-24T04:00:00Z');
   });
 
-  it('are real-time ones alone at a western load point, which it says without a request', async () => {
-    const grid = openGrid(NOW, {});
+  it.each([true, false])(
+    'scans published Seattle hours next to the California hub (only_named %s)',
+    async (only_named) => {
+      const grid = openGrid(NOW, {
+        [HOSTS.caisoOasis]: oasisHost((ask) =>
+          flatOasis(ask, ask.nodes.includes('ELAP_SCL-APND') ? '2026-05-01T07:00Z' : NOW),
+        ),
+      });
+      const { markets } = foundIn(
+        await grid.run(findPriceSpikesTool, {
+          where: ['Seattle', 'SP15'],
+          market_type: 'day_ahead',
+          only_named,
+          start: '2026-04-30',
+          end: '2026-05-01',
+          include_context: false,
+        }),
+      );
+      expect(markets[0]).toMatchObject({
+        outcome: 'partial',
+        scanned: { locations: [{ id: 'ELAP_SCL-APND', minutes_covered: 1440 }] },
+        gaps: [{ reason: 'missing_upstream' }],
+      });
+      expect(markets[1]?.scanned?.locations).toHaveLength(only_named ? 1 : 7);
+    },
+  );
+
+  it('reports a western load point with no day-ahead data in the window', async () => {
+    const grid = openGrid(NOW, { [HOSTS.caisoOasis]: oasisHost(noOasisData) });
     const market = only(
       foundIn(
         await grid.run(findPriceSpikesTool, {
@@ -330,9 +402,10 @@ describe('the prices of a scan', () => {
     expect(market).toMatchObject({
       market: 'CAISO',
       outcome: 'no_data',
-      guidance: 'This point has real-time prices only. Call again with market_type "real_time".',
+      guidance:
+        'CAISO has no day-ahead prices for ELAP_SCL-APND in this window. Try another window or market_type "real_time".',
     });
-    expect(grid.asked()).toEqual([]);
+    expect(grid.asked()).toHaveLength(1);
   });
 
   it.each([

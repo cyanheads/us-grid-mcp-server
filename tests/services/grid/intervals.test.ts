@@ -200,6 +200,38 @@ describe('hourlyLoad', () => {
 });
 
 describe('hourlyGeneration', () => {
+  it('splits emissions at clock boundaries and adds positive generation before netting storage', () => {
+    const rows = [
+      generation(
+        '2026-12-23T09:45Z',
+        30,
+        { coal: 100, battery: 100 },
+        { emissions: { pounds: 100_000, positiveMwh: 100 } },
+      ),
+      generation(
+        '2026-12-23T10:15Z',
+        45,
+        { wind: 100, battery: -100 },
+        { emissions: { pounds: 0, positiveMwh: 75 } },
+      ),
+    ];
+    expect(hourlyGeneration(rows).map((row) => row.emissions)).toEqual([
+      { pounds: 50_000, positiveMwh: 50 },
+      { pounds: 50_000, positiveMwh: 125 },
+    ]);
+    const within = span('2026-12-23T10:00Z', '2026-12-23T10:45Z');
+    expect(summarizeGeneration(series(rows), within)?.emissions).toEqual({
+      pounds: 50_000,
+      positiveMwh: 100,
+    });
+    const unestimated = [rows[0]!, generation('2026-12-23T10:15Z', 45, { unknown: 10 })];
+    expect(hourlyGeneration(unestimated)[1]).not.toHaveProperty('emissions');
+    expect(summarizeGeneration(series(unestimated), within)).not.toHaveProperty('emissions');
+    expect(
+      summarizeGeneration(series(rows), span('2026-12-23T09:00Z', '2026-12-23T11:00Z')),
+    ).not.toHaveProperty('emissions');
+  });
+
   it('averages each fuel over the intervals that report it, and imports beside them', () => {
     const rows = [
       generation('2026-12-23T10:00Z', 45, { wind: 100, battery: -40 }, { importsMw: 10 }),

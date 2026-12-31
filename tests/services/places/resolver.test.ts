@@ -33,6 +33,16 @@ const SPP_HUBS = 'one of SPPNORTH_HUB, SPPSOUTH_HUB, SWPW_HUB';
 type Row = [text: string, price: string, region: string];
 
 const QUESTIONS: Row[] = [
+  ...[
+    'US',
+    'USA',
+    'United States',
+    'the United States of America',
+    'Lower 48',
+    'US48',
+    'the whole US',
+    'contiguous US',
+  ].map((text): Row => [text, 'not_found whole_country', 'region US48']),
   ['Houston', 'ERCOT:LZ_HOUSTON', 'region ERCO:COAS'],
   ['Houston hub', 'ERCOT:HB_HOUSTON', 'region ERCO'],
   ['SP15', 'CAISO:TH_SP15_GEN-APND', 'region CISO'],
@@ -111,8 +121,12 @@ const COUNTIES: Row[] = [
     'one of Cook County, GA, Cook County, IL, Cook County, MN',
   ],
   ['Orleans Parish, LA', hubsFrom('LOUISIANA.HUB'), 'region MISO'],
-  // A county in New England never picks a zone.
-  ['Suffolk County, MA', ISONE_POINTS, 'region ISNE'],
+  // Only Massachusetts has several zones in New England.
+  [
+    'Suffolk County, MA',
+    'one of .H.INTERNAL_HUB, .Z.SEMASS, .Z.WCMASS, .Z.NEMASSBOST',
+    'region ISNE',
+  ],
   // Five authorities in EIA-861's rows for it, Chelan PUD in the mountains included, which has no price.
   ['King County, WA', 'one of BPAT, PSEI, SCL, TPWR', 'one of BPAT, CHPD, PSEI, SCL, TPWR'],
   // The city first, and the county by its own word.
@@ -203,10 +217,6 @@ const CITIES: Row[] = [
 
 /** Texts that can't be answered, each with its own reason. */
 const NOT_FOUND: [text: string, why: string][] = [
-  ['US', 'whole_country'],
-  ['USA', 'whole_country'],
-  ['United States', 'whole_country'],
-  ['the United States of America', 'whole_country'],
   ['Alaska', 'outside_lower_48'],
   ['Anchorage, AK', 'outside_lower_48'],
   ['Honolulu, Hawaii', 'outside_lower_48'],
@@ -238,7 +248,6 @@ const NUMBERS: [text: string, why: string][] = [
   ['47.6, -122.3', 'not_a_name'],
   ['47.6062° N, 122.3321° W', 'not_a_name'],
   ['(47.6 −122.3)', 'not_a_name'],
-  ['Lower 48', 'whole_country'],
 ];
 
 const answer = async (text: string, want: Want) => {
@@ -281,11 +290,18 @@ describe('a text that can’t be answered', () => {
     ['Houston, CA', 'not CA. Use one of those'],
     ['Cook County, TX', 'Cook County is in GA, IL, and MN, not TX.'],
     ['98101', 'Send a city or county with its state'],
-    ['USA', 'There is no figure for the whole country.'],
   ])('"%s" says what to send instead', async (text, words) => {
     expect(await answer(text, 'region')).toMatchObject({
       kind: 'not_found',
       guidance: expect.stringContaining(words),
+    });
+  });
+
+  it('points national price requests to demand', async () => {
+    expect(await answer('USA', 'price')).toMatchObject({
+      kind: 'not_found',
+      why: 'whole_country',
+      guidance: expect.stringContaining('usgrid_get_load'),
     });
   });
 

@@ -33,7 +33,7 @@ const PARTS_OF_THE_COUNTRY: Row[] = [
   [
     'Southeast',
     'no_market SOCO',
-    'one of SOCO, TVA, FPL, DUK, CPLE, FPC, EIA:SC, SCEG, TEC, FMPP, JEA, CPLW, TAL, SEC, GVL, HST',
+    'one of EIA:SE, SOCO, TVA, FPL, DUK, CPLE, FPC, EIA:SC, SCEG, TEC, FMPP, JEA, CPLW, TAL, SEC, GVL, HST',
   ],
   [
     'Pacific Northwest',
@@ -43,13 +43,13 @@ const PARTS_OF_THE_COUNTRY: Row[] = [
   [
     'Midwest',
     'one of ILLINOIS.HUB, INDIANA.HUB, MICHIGAN.HUB, MINN.HUB',
-    'one of MISO, LGEE, AECI',
+    'one of EIA:MIDW, MISO, LGEE, AECI',
   ],
-  ['Carolinas', 'no_market DUK', 'one of DUK, CPLE, EIA:SC, SCEG, CPLW'],
+  ['Carolinas', 'no_market DUK', 'one of EIA:CAR, DUK, CPLE, EIA:SC, SCEG, CPLW'],
   [
     'Southwest',
     'one of ELAP_AZPS-APND, ELAP_SRP-APND, ELAP_TEPC-APND, ELAP_PNM-APND, ELAP_EPE-APND, ELAP_WALC-APND',
-    'one of AZPS, SRP, TEPC, PNM, EPE, WALC',
+    'one of EIA:SW, AZPS, SRP, TEPC, PNM, EPE, WALC',
   ],
   // One authority, whose prices need a key.
   ['Mid-Atlantic', 'price_not_covered PJM', 'region PJM'],
@@ -128,11 +128,29 @@ describe.each([
 });
 
 describe('an area typed another way', () => {
+  it('keeps state codes and one-letter inputs distinct from compass abbreviations', async () => {
+    expect(brief(await ask('NE'))).toBe('one of SWPP, SWPW, BHBA');
+    expect(brief(await ask('NY'))).toBe('region NYIS');
+    for (const text of ['N', 'S', 'E', 'W']) {
+      expect(brief(await ask(text))).toBe('not_found too_short');
+    }
+  });
+
   it.each<[plain: string, spellings: string[]]>([
     [
       'Southeast',
-      ['the Southeast', 'THE SOUTHEAST', 'South East', 'south-east', ' the  Southeast '],
+      [
+        'the Southeast',
+        'THE SOUTHEAST',
+        'South East',
+        'south-east',
+        ' the  Southeast ',
+        'SE',
+        'S.E.',
+      ],
     ],
+    ['Southwest', ['SW', 'the SW']],
+    ['Northwest', ['NW', 'N.W.']],
     ['Pacific Northwest', ['the Pacific Northwest', 'PNW', 'Pacific NW']],
     ['Mid-Atlantic', ['Mid–Atlantic', 'mid atlantic', 'the Middle Atlantic']],
     ['Bay Area', ['the Bay Area', 'SF Bay Area', 'San Francisco Bay Area', 'Bay Area, CA']],

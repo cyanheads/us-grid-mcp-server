@@ -20,6 +20,7 @@ import type {
 import { type FailedRead, fetchFrom, unexpectedReply } from '@/services/net/fetch.js';
 import type { Upstream } from '@/services/net/pacers.js';
 import { readUnits } from '@/services/net/unit-cache.js';
+import { byRespondent } from './aggregates.js';
 import { forecastMw } from './columns.js';
 import { eiaHeaders, HOUR_MS } from './half-years.js';
 import { checkFuels, type HourTotals, isAllZero, measuredTotals } from './unfiled.js';
@@ -167,7 +168,7 @@ function toRegionHours(cells: readonly z.infer<typeof regionSchema>[]): Map<stri
   const hours = new HourTable<RegionHour>(() => ({}));
   for (const { period, respondent, type, value } of cells) {
     if (value === undefined) continue;
-    const hour = hours.at(respondent, period);
+    const hour = hours.at(byRespondent.get(respondent)?.id ?? respondent, period);
     if (type === 'D') hour.demandMw = value;
     else if (type === 'DF') hour.forecastMw = value;
     else if (type === 'NG') hour.netGenerationMw = value;
@@ -461,7 +462,7 @@ function toMixes(
     const known = fuelNamed(cell['type-name']);
     if (!known) unrecognized.add(cell['type-name']);
     const fuel = known ?? 'unknown';
-    const row = hours.at(cell.respondent, cell.period);
+    const row = hours.at(byRespondent.get(cell.respondent)?.id ?? cell.respondent, cell.period);
     row.mw[fuel] = (row.mw[fuel] ?? 0) + mw;
   }
   warnOfFuels({ ctx }, reportOf(FUEL_ROUTE.path), unrecognized);

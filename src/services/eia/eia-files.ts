@@ -25,7 +25,8 @@ import {
 import { checkFuels, type HourTotals, measuredTotals } from './unfiled.js';
 
 /** `eiaTotal` has only the hours whose fuels add up to something else. */
-type HourColumn = Fuel | 'demand' | 'eiaTotal' | 'forecast' | 'interchange' | 'reportedDemand';
+type HourColumn =
+  Fuel | 'demand' | 'eiaTotal' | 'forecast' | 'interchange' | 'reportedDemand' | 'netGeneration';
 
 /** One authority or sub-region in one file. It spans its rows, with or without values. */
 export interface RegionHours extends Readonly<Span> {
@@ -35,10 +36,16 @@ export interface RegionHours extends Readonly<Span> {
   readonly demandDaysEndWall?: number;
   /** The end of the last hour with demand. */
   readonly demandEndMs?: number;
+  readonly demandStartMs?: number;
   /** One bit per value that isn't the one filed: demand first, then `FUELS` in order. */
   readonly estimated?: Uint16Array;
   /** The end of the last hour with generation from any fuel. */
   readonly generationEndMs?: number;
+  readonly generationStartMs?: number;
+  /** Membership in this half-year, from BALANCE. */
+  readonly region?: string;
+  /** Populated only if this authority changed regions within the file. */
+  readonly regionChanges?: ReadonlyMap<number, string>;
   /** Local time minus UTC, at the last row. */
   readonly utcOffsetMs: number;
 }
@@ -67,6 +74,10 @@ export function isFuelEstimated(region: RegionHours, fuel: Fuel, hour: number): 
 
 /** One region while its rows are being read. A 0 that was never filed leaves no trace in it. */
 class RegionBuilder {
+  #region: string | undefined;
+  #regionChanges: Map<number, string> | undefined;
+  #firstDemand = Number.POSITIVE_INFINITY;
+  #firstGeneration = Number.POSITIVE_INFINITY;
   readonly #authority: string;
   readonly #baseMs: number;
   readonly #columns = new Map<HourColumn, Float32Array>();
@@ -86,6 +97,14 @@ class RegionBuilder {
   }
 
   addRow(hour: number, cells: readonly string[], columns: FileColumns): void {
+    if (columns.region !== undefined) {
+      const code = cells[columns.region];
+      this.#region ??= code;
+      if (code !== undefined && code !== this.#region) {
+        this.#regionChanges ??= new Map();
+        this.#regionChanges.set(hour, code);
+      }
+    }
     this.#startHour = Math.min(this.#startHour, hour);
     if (hour >= this.#endHour) {
       this.#endHour = hour + 1;
@@ -99,6 +118,7 @@ class RegionBuilder {
     const { demandMw: demand, netInterchangeMw } =
       columns.subRegion === undefined ? measuredTotals(totals) : totals;
     if (demand !== undefined) {
+      this.#firstDemand = Math.min(this.#firstDemand, hour);
       this.#add('demand', hour, demand);
       if (hour >= this.#demandHours) {
         this.#demandHours = hour + 1;
@@ -139,6 +159,8 @@ class RegionBuilder {
     for (const [fuel, mw] of found) this.#add(fuel, hour, mw);
     for (const fuel of replaced) this.#mark(hour, FUEL_BITS.get(fuel) ?? 0);
     this.#add('eiaTotal', hour, checked.eiaTotalMw);
+    this.#add('netGeneration', hour, totals.netGenerationMw);
+    this.#firstGeneration = Math.min(this.#firstGeneration, hour);
     this.#generationHours = Math.max(this.#generationHours, hour + 1);
   }
 
@@ -147,6 +169,8 @@ class RegionBuilder {
     const endMs = at(this.#endHour);
     return {
       columns: this.#columns,
+      ...(this.#region && { region: this.#region }),
+      ...(this.#regionChanges && { regionChanges: this.#regionChanges }),
       startMs: at(this.#startHour),
       endMs,
       utcOffsetMs: parseUsTime(this.#localEnd, report) - endMs,
@@ -154,8 +178,14 @@ class RegionBuilder {
         // The label ends its hour, so midnight belongs to the date before it.
         demandDaysEndWall: Math.ceil(parseUsTime(this.#demandLocalEnd, report) / DAY_MS) * DAY_MS,
       }),
-      ...(this.#demandHours > 0 && { demandEndMs: at(this.#demandHours) }),
-      ...(this.#generationHours > 0 && { generationEndMs: at(this.#generationHours) }),
+      ...(this.#demandHours > 0 && {
+        demandStartMs: at(this.#firstDemand),
+        demandEndMs: at(this.#demandHours),
+      }),
+      ...(this.#generationHours > 0 && {
+        generationStartMs: at(this.#firstGeneration),
+        generationEndMs: at(this.#generationHours),
+      }),
       ...(this.#estimated && { estimated: this.#estimated }),
     };
   }
@@ -203,8 +233,8 @@ async function parseFile(
   return new Map(Array.from(builders, ([key, builder]) => [key, builder.build(report)]));
 }
 
-function regionBytes({ columns, estimated }: RegionHours): number {
-  let bytes = 500 + (estimated?.byteLength ?? 0);
+function regionBytes({ columns, estimated, regionChanges }: RegionHours): number {
+  let bytes = 500 + (estimated?.byteLength ?? 0) + (regionChanges?.size ?? 0) * 64;
   for (const values of columns.values()) bytes += values.byteLength;
   return bytes;
 }

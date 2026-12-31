@@ -4,6 +4,7 @@
  * @module services/places/bundled-places
  */
 
+import { AGGREGATES, byRespondent, LOWER_48 } from '@/services/eia/aggregates.js';
 import type { LocationRecord, OperatorId } from '@/services/grid/types.js';
 import { parseOperatorId } from '@/services/operators/operator-ids.js';
 import { AMBIGUOUS_NAMES } from './data/ambiguous-names.data.js';
@@ -144,9 +145,14 @@ export function readState(text: string): StateKey | undefined {
 const COUNTRY = /[\s,]+(?:u\.?\s?s\.?(?:\s?a\.?)?|(?:the )?united states(?: of america)?)\s*$/iu;
 
 /** Whether a text is the whole country and nothing more. */
-export const isCountry = (text: string): boolean =>
-  (text.trim() !== '' && ` ${text}`.replace(COUNTRY, '').trim() === '') ||
-  /^(?:contiguous|continental|lower 48)(?: (?:us|states))?$/.test(normalizeName(text));
+export function isCountry(text: string): boolean {
+  if (text.trim() !== '' && ` ${text}`.replace(COUNTRY, '').trim() === '') return true;
+  const normalized = normalizeName(text);
+  return (
+    ['whole us', 'the whole us', 'united states lower 48'].includes(normalized) ||
+    /^(?:contiguous|continental|lower 48)(?: (?:us|states))?$/.test(normalized)
+  );
+}
 
 /** `Western` for `the Western United States`: a text without the country at its end. */
 export const withoutCountry = (text: string): string => text.replace(COUNTRY, '');
@@ -242,6 +248,8 @@ export function idForm(text: string): string {
 }
 
 const regionsById: ReadonlyMap<string, RegionRow> = new Map(REGIONS.map((row) => [row.id, row]));
+
+const aggregateIdsByName = new Map(AGGREGATES.map(({ name, id }) => [compactName(name), id]));
 
 const subRegionsByKey: ReadonlyMap<string, SubRegionRow> = new Map(
   SUB_REGIONS.map((row) => [idForm(`${row.authority}:${row.id}`), row]),
@@ -390,10 +398,14 @@ function indexNames(
 }
 
 const pointNames = indexNames(
-  TRADING_POINTS.filter((point) => point.type !== 'interface').map((point) => [
-    [...point.aliases, point.name, point.id],
-    { kind: 'point', point },
-  ]),
+  TRADING_POINTS.filter((point) => point.type !== 'interface').map((point) => {
+    const names = [...point.aliases, point.name, point.id];
+    if (point.authority === 'NYIS' && point.subRegion) {
+      const zone = regionOf(point.authority, point.subRegion).subRegionName;
+      if (zone) names.push(zone);
+    }
+    return [names, { kind: 'point', point }];
+  }),
 );
 
 const regionNames = indexNames([
@@ -405,7 +417,8 @@ const regionNames = indexNames([
     ];
   }),
   ...SUB_REGIONS.map((row): [readonly string[], Place] => [
-    row.aliases,
+    // New York labels include the zone letter. Other labels can be whole states or directions.
+    row.authority === 'NYIS' ? [...row.aliases, row.name] : row.aliases,
     { kind: 'region', region: regionOf(row.authority, row.id) },
   ]),
 ]);
@@ -507,7 +520,9 @@ export const withoutThe = (text: string): string => text.replace(/^\s*the\s+/iu,
 export function findNamedArea(text: string, state?: string): NamedArea | undefined {
   if (state === undefined && splitState(text)?.hasComma) return;
   const [first = '', ...rest] = normalizeName(withoutThe(text)).split(' ');
-  const direction = rest.length > 0 ? DIRECTIONS.get(first) : undefined;
+  // NE alone is Nebraska. In NE Texas it still means Northeast.
+  const direction =
+    rest.length === 0 && STATE_BY_NAME.has(first) ? undefined : DIRECTIONS.get(first);
   const found =
     areasByName.get(compactName([first, ...rest].join(' '))) ??
     (direction && areasByName.get(compactName([direction, ...rest].join(' '))));
@@ -522,7 +537,34 @@ export function splitPrefix(text: string): { prefix: string; rest: string } | un
   return prefix === '' || rest === '' ? undefined : { prefix, rest };
 }
 
-/** What an exact ID means, with or without its prefix. */
+/** A national name or an explicit EIA region ID, never a bare two-letter state. */
+export function aggregateId(text: string): RegionMatch | undefined {
+  // Resolve a display label before reading its prefix or the state abbreviation inside it.
+  const local = withoutCountry(text);
+  const at = local.endsWith(')') ? local.lastIndexOf('(') : -1;
+  const id = at < 0 ? local : local.slice(at + 1, -1);
+  const split = splitPrefix(id);
+  const code = split && idForm(split.prefix) === 'EIA' ? idForm(split.rest) : idForm(id);
+  const row = code === 'US48' || isCountry(text) ? LOWER_48 : split && byRespondent.get(code);
+  if (!row) return;
+  if (at > 0 && compactName(local.slice(0, at)) !== compactName(row.name)) return;
+  return {
+    ...toMatch(row),
+    authority: row.id.replace('EIA:', ''),
+    ...(row.note && { note: row.note }),
+  };
+}
+
+/** Existing names stay first-class. Only an ambiguous answer gains a choice. */
+export function aggregateNamed(text: string): RegionMatch | undefined {
+  const state = readState(text);
+  const name =
+    state && state !== 'outside' ? stateName(state) : (findNamedArea(text)?.name ?? text);
+  const id = aggregateIdsByName.get(compactName(name));
+  return id === undefined ? undefined : aggregateId(id);
+}
+
+/** An authority, sub-region or point. Aggregates go through aggregateId for tool-specific coverage. */
 export function placeWithId(id: string): Place | undefined {
   const split = splitPrefix(id);
   if (!split) {

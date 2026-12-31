@@ -29,6 +29,10 @@ type GapsField = 'forecast_gaps' | 'gaps' | 'neighbor_gaps' | 'none';
 
 export interface SeriesQuestion {
   asked: Asked;
+  /** Both price results are already in this response. */
+  bothMarkets?: boolean;
+  /** The ID matched a bundled point or an operator's list. */
+  confirmed?: boolean;
   /** The result field that lists the gaps, for a text to point to. `gaps` unless given. */
   gapsIn?: GapsField;
   /** The location's `id`, or the region's `key`, such as `PJM:CE`. */
@@ -82,7 +86,8 @@ function historyStart({ asked, id, source }: SeriesQuestion): string | undefined
   if (source === 'EIA') {
     if (asked === 'flows') return EIA_HISTORY_START.flows;
     if (asked !== 'demand') return EIA_HISTORY_START.generation;
-    return id.includes(':') ? EIA_HISTORY_START.subRegionDemand : EIA_HISTORY_START.demand;
+    const subRegion = id.includes(':') && !id.startsWith('EIA:');
+    return subRegion ? EIA_HISTORY_START.subRegionDemand : EIA_HISTORY_START.demand;
   }
   if (!isPriceType(asked)) return;
   if (source === 'CAISO') return monthsBefore(today(), CAISO_HISTORY_MONTHS);
@@ -148,6 +153,13 @@ function wholeWindowText(
       return `${isBeforeStart ? `${source} starts at ${start}` : `${source} has nothing this far back`}. Ask for a later window; ${HISTORY_POINTER}`;
     }
     default:
+      if (isPriceType(asked) && question.confirmed) {
+        const other = asked === 'day_ahead' ? 'real_time' : 'day_ahead';
+        const next = question.bothMarkets
+          ? `See its ${other} result or try another window.`
+          : `Try another window or market_type "${other}".`;
+        return `${source} has no ${asked.replaceAll('_', '-')} prices for ${subject} in this window. ${next}`;
+      }
       // EIA's own 0 can stand where nothing was filed, so "nothing" would not be true of it.
       return `${source} has ${source === 'EIA' ? 'no usable figures' : 'nothing'} for ${subject} in this window. Try another window${isPriceType(asked) ? ', or check the id with usgrid_find_locations.' : `; ${HISTORY_POINTER}`}`;
   }
@@ -164,6 +176,9 @@ function partText(
   switch (reason) {
     case 'time_budget':
     case 'row_ceiling':
+      if (isStuck(series) && gaps[0]?.retryAfterSec !== undefined) {
+        return notAskedGuidance(source, gaps[0].retryAfterSec);
+      }
       if (isScan && reason === 'time_budget') {
         return 'Send the same call again to finish the scan; finished days are kept.';
       }
@@ -179,7 +194,7 @@ function partText(
     case 'needs_eia_key':
       return keyText(gaps, asked);
     case 'key_rejected':
-      return PJM_KEY_TEXT;
+      return source === 'ISO-NE' ? ISONE_ACCOUNT_TEXT : PJM_KEY_TEXT;
     case 'before_history':
       return `${source} starts at ${utcIso(Math.max(...gaps.map(({ endMs }) => endMs)))}, so nothing earlier is here; ${HISTORY_POINTER}`;
     case 'missing_upstream':
@@ -215,6 +230,15 @@ const NO_DATA_ORDER: readonly GapReason[] = [
  * series gets one sentence or two for each reason it has holes. Holes that EIA filled are left out.
  */
 export function seriesGuidance(question: SeriesQuestion): string | undefined {
+  const text = gapGuidance(question);
+  const refused = question.series.gaps.some(
+    (gap) => gap.source === 'ISO-NE' && gap.reason === 'key_rejected',
+  );
+  if (!refused || text?.includes(ISONE_ACCOUNT_TEXT)) return text;
+  return text ? `${ISONE_ACCOUNT_TEXT} ${text}` : ISONE_ACCOUNT_TEXT;
+}
+
+function gapGuidance(question: SeriesQuestion): string | undefined {
   const { asked, id, series, source } = question;
   const gaps = missingGaps(series);
   const byReason = Map.groupBy(gaps, ({ reason }) => reason);
@@ -234,7 +258,9 @@ export function seriesGuidance(question: SeriesQuestion): string | undefined {
     case 'needs_eia_key':
       return keyText(byReason.get('needs_eia_key') ?? [], asked);
     case 'price_not_covered':
-      return PJM_KEY_TEXT;
+      return byReason.get('key_rejected')?.[0]?.source === 'ISO-NE'
+        ? ISONE_ACCOUNT_TEXT
+        : PJM_KEY_TEXT;
     case 'no_data': {
       if (asked === 'demand' && GENERATION_ONLY_AUTHORITIES.has(id)) {
         return `${id} reports generation only. Call usgrid_get_generation with regions ["${id}"].`;
@@ -252,6 +278,9 @@ export function upstreamUnavailableGuidance(source: SourceId): string {
 }
 
 /* ── Conditions, which are read for now and take no window ───────────── */
+
+export const ISONE_ACCOUNT_TEXT =
+  'ISO-NE refused the ISO Express account. Ask the server operator to check ISONE_USERNAME and ISONE_PASSWORD.';
 
 /** `partial` in conditions: nothing failed. `retryAfterSec` is set when a queue or a pause was in the way. */
 export const notAskedGuidance = (source: SourceId, retryAfterSec: number | undefined): string =>
@@ -330,12 +359,3 @@ export function forecastNotPublishedGuidance(
   }
   return `No public wind and solar forecast covers ${regionLabel(region)}. CAISO, ERCOT, and SPP publish one.`;
 }
-
-/**
- * `no_data` for a point whose `marketTypes` lack `day_ahead`, such as many western load points.
- * `hasRealTime` is for a call that asked for both, whose real-time prices are a result of their own.
- */
-export const realTimeOnlyGuidance = ({ hasRealTime }: { hasRealTime: boolean }): string =>
-  hasRealTime
-    ? 'This point has real-time prices only, and they are in its real_time result.'
-    : 'This point has real-time prices only. Call again with market_type "real_time".';

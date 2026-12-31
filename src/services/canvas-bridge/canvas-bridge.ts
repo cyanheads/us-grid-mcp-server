@@ -11,6 +11,7 @@ import type { AppConfig } from '@cyanheads/mcp-ts-core/config';
 import { JsonRpcErrorCode, McpError, notFound } from '@cyanheads/mcp-ts-core/errors';
 import { idGenerator } from '@cyanheads/mcp-ts-core/utils';
 import { localIso, wallAt } from '@/services/grid/clock.js';
+import { emissionValues } from '@/services/grid/emissions.js';
 import { FUELS } from '@/services/grid/fuels.js';
 import { forecastError, totalMw } from '@/services/grid/intervals.js';
 import { missingGaps } from '@/services/grid/series.js';
@@ -81,6 +82,7 @@ const TABLE_COLUMNS: Readonly<Record<TableKind, readonly TableColumn[]>> = {
       'net_interchange_mw',
     ].map(mw),
     { name: 'estimated', type: 'BOOLEAN' },
+    text('missing_authorities'),
     ...SOURCE_COLUMNS,
   ],
   generation: [
@@ -88,6 +90,9 @@ const TABLE_COLUMNS: Readonly<Record<TableKind, readonly TableColumn[]>> = {
     ...TIME_COLUMNS,
     ...FUELS.map((fuel) => mw(fuelColumn(fuel))),
     ...['imports_mw', 'total_mw', 'eia_total_mw'].map(mw),
+    { name: 'co2_tonnes', type: 'DOUBLE', unit: 'tonnes CO2' },
+    { name: 'co2_lb_per_mwh', type: 'DOUBLE', unit: 'lb CO2/MWh' },
+    text('missing_authorities'),
     ...SOURCE_COLUMNS,
   ],
 };
@@ -217,6 +222,7 @@ function toSeries(request: StageRequest): StagedSeries[] {
           net_interchange_mw: row.netInterchangeMw,
           // Only EIA replaces values, and it marks each one, so an unmarked row was not replaced.
           estimated: row.estimated ?? false,
+          missing_authorities: row.missingAuthorities?.join(','),
         })),
       );
     case 'generation':
@@ -226,6 +232,8 @@ function toSeries(request: StageRequest): StagedSeries[] {
           imports_mw: row.importsMw,
           total_mw: totalMw(row),
           eia_total_mw: row.eiaTotalMw,
+          ...emissionValues(row.emissions),
+          missing_authorities: row.missingAuthorities?.join(','),
         })),
       );
   }

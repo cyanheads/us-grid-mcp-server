@@ -59,7 +59,7 @@ interface Result {
   window?: { end: string; start: string };
 }
 interface Generation {
-  dataset?: { row_count: number };
+  dataset?: { name: string; row_count: number };
   deferred?: string[];
   next_offset?: number;
   notice?: string;
@@ -126,6 +126,7 @@ describe('without a window', () => {
       await grid.run(getGenerationTool, { regions: ['New York'] }),
     );
     expect(results[0]?.rows?.[0]).toMatchObject({ mw: { dual_fuel: 3_108, natural_gas: 3_566 } });
+    expect(results[0]?.rows?.[0]).toMatchObject({ co2_tonnes: 255.01, co2_lb_per_mwh: 1010.848 });
     expect(notice).toContain('EIA counts most of their output as natural_gas');
     const plain = generationIn(
       await openNewYork().run(getGenerationTool, { regions: ['New York'] }),
@@ -168,6 +169,37 @@ describe('without a window', () => {
 
 describe('a day from EIA', () => {
   const ASK = { regions: ['Texas'], ...DAY, source: 'eia' };
+
+  it('keeps the whole-day total beyond the last page with only wind requested', async () => {
+    const grid = openGrid(NOW, { [HOSTS.eiaFiles]: saved() });
+    const result = only(
+      generationIn(
+        await grid.run(getGenerationTool, {
+          ...ASK,
+          offset: 24,
+          limit: 1,
+          fuels: ['wind'],
+        }),
+      ),
+    );
+    expect(result).toMatchObject({
+      rows: [],
+      rows_total: 24,
+      summary: { average_total_mw: 50_101.292, minutes_covered: 1440 },
+    });
+  });
+
+  it('estimates emissions before filtering or paging and renders both fields', async () => {
+    const grid = openGrid(NOW, { [HOSTS.eiaFiles]: saved() });
+    const surfaces = await grid.run(getGenerationTool, { ...ASK, fuels: ['wind'], limit: 1 });
+    const { results, notice } = generationIn(surfaces);
+    expect(results[0]?.rows?.[0]).toMatchObject({ co2_tonnes: 13639.041, co2_lb_per_mwh: 636.676 });
+    expect(notice).toContain('CO2');
+    const past = only(generationIn(await grid.run(getGenerationTool, { ...ASK, offset: 24 })));
+    for (const summary of [past.summary, results[0]?.summary]) {
+      expect(summary).toMatchObject({ co2_tonnes: 308792.283, co2_lb_per_mwh: 553.2 });
+    }
+  });
 
   it('has storage below zero, no share for it, and a total that counts it', async () => {
     const grid = openGrid(NOW, { [HOSTS.eiaFiles]: saved() });
@@ -278,6 +310,8 @@ describe('an hour that was never filed with EIA', () => {
         'EIA has no usable figures for ISNE from 2025-06-25T21:00:00Z to 2025-06-25T22:00:00Z. Asking again will not add them.',
     });
     expect(notice ?? '').not.toContain('eia_total_mw');
+    expect(result?.summary).not.toHaveProperty('co2_tonnes');
+    expect(result?.summary).not.toHaveProperty('co2_lb_per_mwh');
   });
 
   it('has EIA’s total beside fuels that are far from it, and a notice with the count', async () => {
@@ -621,6 +655,12 @@ describe('a table stored beside the rows', () => {
     const { dataset, results } = result.structuredContent as unknown as Generation;
     expect(dataset).toMatchObject({ row_count: 24 });
     expect(results[0]?.rows).toHaveLength(5);
+    const stored = await store.bridge.query(
+      store.start(),
+      `SELECT co2_tonnes, co2_lb_per_mwh FROM ${dataset?.name} ORDER BY interval_start DESC LIMIT 1`,
+      { limit: 1, offset: 0 },
+    );
+    expect(stored.rows).toEqual([{ co2_tonnes: 0, co2_lb_per_mwh: 0 }]);
   });
 
   it('that can’t be stored leaves the rows, and a notice in its place', async () => {

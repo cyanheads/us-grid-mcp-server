@@ -4,6 +4,7 @@
  */
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
+import { eiaNotices } from '@/mcp-server/tools/shared/eia-notices.js';
 import { ALL_SOURCES_UNAVAILABLE, INVALID_WINDOW } from '@/mcp-server/tools/shared/errors.js';
 import {
   FLOW_SIGNS,
@@ -29,6 +30,7 @@ import {
   gapOutput,
   intervalInput,
   itemsInput,
+  missingAuthoritiesOutput,
   optionalNumber,
   outcomeFields,
   outcomeOutput,
@@ -63,6 +65,7 @@ import {
   pagesOf,
 } from '@/mcp-server/tools/shared/series-results.js';
 import { getCanvasBridge } from '@/services/canvas-bridge/canvas-bridge.js';
+import { byRespondent } from '@/services/eia/aggregates.js';
 import { createCallScope, splitRows } from '@/services/grid/call-scope.js';
 import { dayBounds, localDate } from '@/services/grid/clock.js';
 import { getGridService } from '@/services/grid/grid-service.js';
@@ -85,6 +88,7 @@ const POOR_FORECAST_SHARE = 0.15;
 const rowOutput = z
   .object({
     ...rowFields,
+    missing_authorities: missingAuthoritiesOutput,
     demand_mw: optionalNumber(
       'Demand, in MW. Absent for hours without a usable figure, such as those still to come.',
     ),
@@ -94,7 +98,7 @@ const rowOutput = z
       'Demand minus the day-ahead forecast, in MW, or minus the latest forecast where there is no day-ahead one. Positive means demand came in above the forecast. Absent on an estimated row.',
     ),
     net_interchange_mw: optionalNumber(
-      'Generation minus demand, in MW. Positive is a net export. Only EIA has it.',
+      'Net interchange in MW, positive for exports. EIA reports it hourly. ISO-NE sums the actual flows at its external interfaces.',
     ),
     estimated: z
       .boolean()
@@ -255,6 +259,7 @@ function toRow(row: LoadRow, timeZone: string, segment?: number): z.infer<typeof
   const error = forecastError(row);
   return {
     ...toRowTimes(row, timeZone, segment),
+    ...(row.missingAuthorities && { missing_authorities: row.missingAuthorities }),
     ...(demandMw !== undefined && { demand_mw: roundMw(demandMw) }),
     ...(dayAheadForecastMw !== undefined && {
       day_ahead_forecast_mw: roundMw(dayAheadForecastMw),
@@ -277,7 +282,7 @@ const usesEiaForecast = ({ match, series }: LoadRead): boolean =>
   SPP_AUTHORITIES.has(match.region.authority) &&
   series.segments.some(
     ({ rows, sources }) =>
-      sources.some(({ source }) => source === 'EIA') &&
+      sources.some(({ source, supplies }) => source === 'EIA' && supplies !== 'demand') &&
       rows.some(({ dayAheadForecastMw }) => dayAheadForecastMw !== undefined),
   );
 
@@ -331,7 +336,9 @@ function dataNotices(reads: readonly LoadRead[]): string[] {
   const lacksInterchange = reads.some(
     ({ match, series: { segments } }) =>
       match.region.subRegion === undefined &&
-      segments.some(({ sources }) => sources.some(({ source }) => source !== 'EIA')) &&
+      segments.some(({ sources }) =>
+        sources.some(({ source, basis }) => source !== 'EIA' && basis !== 'forecast'),
+      ) &&
       !segments.some(({ rows }) => rows.some((row) => row.netInterchangeMw !== undefined)),
   );
   const poorForecasts = new Map(
@@ -350,7 +357,11 @@ function dataNotices(reads: readonly LoadRead[]): string[] {
   return [
     ...basisNotices(reads.map(({ series }) => series)),
     ...(lacksInterchange
-      ? ['Net interchange comes only from EIA. Set source to "eia" to get it.']
+      ? [
+          getGridService().operators.get('ISO-NE')?.load
+            ? 'For regions without an operator interchange figure, set source to "eia" for hourly net interchange.'
+            : 'Net interchange comes only from EIA. Set source to "eia" to get it.',
+        ]
       : []),
     ...(reads.some(usesEiaForecast)
       ? [
@@ -358,7 +369,9 @@ function dataNotices(reads: readonly LoadRead[]): string[] {
         ]
       : []),
     ...charging,
-    ...(charging.length > 0 && getGridService().operators.has('CAISO')
+    ...(charging.length > 0 &&
+    reads.some(({ match }) => match.region.authority === 'CISO') &&
+    getGridService().operators.has('CAISO')
       ? ['CAISO\'s own demand for CISO leaves charging out too, and source "auto" reads it.']
       : []),
     ...poorForecasts.values(),
@@ -378,7 +391,7 @@ export const getLoadTool = tool('usgrid_get_load', {
 
   input: z.object({
     regions: itemsInput(
-      'Grid regions by name or id: a grid operator ("ERCOT"), a state ("Texas"), a city ("Chicago"), a county ("Cook County, IL"), or an EIA code ("PJM", "PJM:CE"). The first 10 distinct entries are read.',
+      'Grid operator ("ERCOT"), state ("Texas"), city ("Chicago"), county ("Cook County, IL"), EIA code ("PJM", "PJM:CE"), EIA region ("EIA:FLA") or Lower 48 ("US48"). The first 10 distinct entries are read.',
     ),
     ...windowInputs('today through the last forecast hour'),
     interval: intervalInput,
@@ -421,7 +434,9 @@ export const getLoadTool = tool('usgrid_get_load', {
     const flows = input.include_neighbors
       ? await eia.flows(
           regions
-            .filter(({ subRegion }) => subRegion === undefined)
+            .filter(
+              ({ subRegion, authority }) => subRegion === undefined && !byRespondent.has(authority),
+            )
             .map((region) => ({ ...region, ...windowOf(region) })),
           scope,
         )
@@ -465,6 +480,13 @@ export const getLoadTool = tool('usgrid_get_load', {
       notices: [
         clamped,
         ...dataNotices(reads),
+        ...eiaNotices(
+          reads.map(({ match, series }) => ({
+            key: match.region.key,
+            load: series,
+            flows: flows?.get(match.region.key),
+          })),
+        ),
         hasFlows ? FLOW_SIGNS : undefined,
         staged?.stored === false ? staged.notice : undefined,
       ],

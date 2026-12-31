@@ -545,6 +545,9 @@ describe('both in one call', () => {
         'imports_mw',
         'total_mw',
         'eia_total_mw',
+        'co2_tonnes',
+        'co2_lb_per_mwh',
+        'missing_authorities',
         'source',
         'basis',
         'revision',
@@ -555,6 +558,10 @@ describe('both in one call', () => {
         FUEL_COLUMNS.map((name) => expect.objectContaining({ name, type: 'DOUBLE', unit: 'MW' })),
       ),
     );
+    expect(columns.filter(({ name }) => name.startsWith('co2_'))).toEqual([
+      { name: 'co2_tonnes', type: 'DOUBLE', unit: 'tonnes CO2' },
+      { name: 'co2_lb_per_mwh', type: 'DOUBLE', unit: 'lb CO2/MWh' },
+    ]);
 
     const answer = await store.run(dataframeQueryTool, {
       sql: `SELECT region_id, count(*) AS intervals, max(interval_start) AS newest, any_value(basis) AS basis FROM ${dataset?.name} GROUP BY region_id ORDER BY region_id`,

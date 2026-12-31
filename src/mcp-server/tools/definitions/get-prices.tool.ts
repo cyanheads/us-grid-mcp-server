@@ -12,7 +12,6 @@ import {
   type FailedItem,
   INVALID_WINDOW,
 } from '@/mcp-server/tools/shared/errors.js';
-import { realTimeOnlyGuidance } from '@/mcp-server/tools/shared/guidance.js';
 import {
   closeWindow,
   MARKET_TYPES,
@@ -223,7 +222,7 @@ interface PriceRead {
 const readKey = ({ point }: PricedPlace, type: MarketType): string => `${pointText(point)} ${type}`;
 
 /**
- * Reads each point once for each market type it has, however many texts named it, with the markets
+ * Reads each point once for each market type requested, however many texts named it, with the markets
  * side by side. Keyed by `readKey()`.
  */
 async function readPrices(
@@ -234,12 +233,12 @@ async function readPrices(
 ): Promise<ReadonlyMap<string, PriceRead>> {
   const distinct = new Map(items.map((item) => [pointText(item.place.point), item])).values();
   const plans = [...Map.groupBy(distinct, ({ operator }) => operator)].flatMap(([operator, own]) =>
-    [...priceWindows(input, types, operator.timeZone)].flatMap(([type, window]) => {
-      const places = own
-        .map(({ place }) => place)
-        .filter(({ point }) => point.marketTypes.includes(type));
-      return places.length > 0 ? [{ operator, places, type, window }] : [];
-    }),
+    [...priceWindows(input, types, operator.timeZone)].map(([type, window]) => ({
+      operator,
+      places: own.map(({ place }) => place),
+      type,
+      window,
+    })),
   );
   const scope = splitRows(
     call,
@@ -274,12 +273,10 @@ function windowOf(series: Series<PriceRow>, window: Window, isOpen: boolean): Pr
 
 /** One text in one market. */
 interface Answer extends PricedItem {
+  bothMarkets: boolean;
   /** Set when the call asked for them. */
   days?: readonly PriceDay[] | undefined;
-  /** The call asked for real-time prices, alone or beside these. */
-  hasRealTime: boolean;
-  /** Absent when the point has no prices of this type. */
-  read?: ShownRead | undefined;
+  read: ShownRead;
   type: MarketType;
 }
 
@@ -290,13 +287,10 @@ interface ShownRead extends PriceRead {
   rows: Series<PriceRow>;
 }
 
-function toResult({ days, hasRealTime, operator, place, read, requested, type }: Answer): Result {
+function toResult({ days, bothMarkets, operator, place, read, requested, type }: Answer): Result {
   const { timeZone } = operator;
   const location = toLocation(place, timeZone);
   const item = { requested, market_type: type, unit: 'USD/MWh', location } as const;
-  if (!read) {
-    return { ...item, outcome: 'no_data', guidance: realTimeOnlyGuidance({ hasRealTime }) };
-  }
   const { outcome, page, rows, series, window } = read;
   const whole = window && summarizePrices(series, window);
   const isOneRow = whole?.intervals === 1 && whole.minutesCovered === whole.minutesExpected;
@@ -312,7 +306,14 @@ function toResult({ days, hasRealTime, operator, place, read, requested, type }:
     ...(window && { window: toWindow(window) }),
     ...(summary && { summary: toSummary(summary, timeZone) }),
     ...(days && { days: days.map((day) => toDay(day, timeZone)) }),
-    ...outcomeDetails({ asked: type, id: location.id, series, source: operator.id }),
+    ...outcomeDetails({
+      asked: type,
+      id: location.id,
+      series,
+      source: operator.id,
+      confirmed: !place.point.unconfirmed,
+      bothMarkets,
+    }),
     rows: page.rows.map(({ row, segment }) => ({
       ...toRowTimes(row, timeZone, segment),
       ...toPriceFields(row),
@@ -452,16 +453,15 @@ export const getPricesTool = tool('usgrid_get_prices', {
       };
     };
     const shown = new Map(Array.from(found, ([key, read]) => [key, show(read)]));
-    const hasRealTime = types.includes('real_time');
     const hasDays = input.include_days && input.start !== undefined;
     const answers = items.flatMap((item): (Answer | Exclude<Item, PricedItem>)[] => {
       if (item.unpriced) return [item];
       const { operator, place } = item;
       const dayAhead = shown.get(readKey(place, 'day_ahead'));
       return types.map((type) => {
-        const read = shown.get(readKey(place, type));
+        const read = foundFor(shown, readKey(place, type));
         const days =
-          hasDays && read?.window
+          hasDays && read.window
             ? dailyPrices(
                 read.series,
                 read.window,
@@ -469,12 +469,10 @@ export const getPricesTool = tool('usgrid_get_prices', {
                 type === 'real_time' ? dayAhead?.series : undefined,
               )
             : undefined;
-        return { ...item, days, hasRealTime, read, type };
+        return { ...item, days, bothMarkets: input.market_type === 'both', read, type };
       });
     });
-    const reads = answers.flatMap((answer) =>
-      !answer.unpriced && answer.read ? { ...answer, read: answer.read } : [],
-    );
+    const reads = answers.filter((answer): answer is Answer => !answer.unpriced);
 
     const failed = reads.filter(({ read }) => read.outcome === 'upstream_unavailable');
     if (failed.length > 0 && failed.length === answers.length) {

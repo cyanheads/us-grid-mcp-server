@@ -5,6 +5,7 @@
  */
 
 import type { Context } from '@cyanheads/mcp-ts-core';
+import type { Emissions } from './emissions.js';
 
 export type OperatorId = 'CAISO' | 'ERCOT' | 'MISO' | 'NYISO' | 'ISO-NE' | 'SPP' | 'PJM';
 export type SourceId = OperatorId | 'EIA';
@@ -37,7 +38,11 @@ export interface LoadRow extends Interval {
   demandMw?: number;
   /** EIA only: the source replaced or filled the reported value. */
   estimated?: boolean;
+  /** An aggregate contains ISNE interchange to which EIA's data note applies. */
+  includesIsne?: true;
   latestForecastMw?: number;
+  /** Members without demand in a partial EIA aggregate. */
+  missingAuthorities?: string[];
   /** Generation minus demand. Positive is a net export. */
   netInterchangeMw?: number;
   /** EIA only, on an estimated row: the value the authority reported, when it reported one. */
@@ -64,9 +69,15 @@ export type Fuel =
 export interface GenerationRow extends Interval {
   /** EIA's own total for a whole hour, set only where it and the sum of `mw` are far apart. */
   eiaTotalMw?: number;
+  /** Production estimate for this entire interval, before grouping or filtering fuels. */
+  emissions?: Emissions;
   estimatedFuels?: Fuel[];
   /** CAISO and MISO list imports beside generation. Never part of `mw`. */
   importsMw?: number;
+  /** An aggregate contains ISNE fuels to which EIA's data note applies. */
+  includesIsne?: true;
+  /** Members without fuel data in a partial EIA aggregate. */
+  missingAuthorities?: string[];
   /** MW by fuel. Storage is negative while charging. A fuel the source doesn't report is absent. */
   mw: Partial<Record<Fuel, number>>;
 }
@@ -89,6 +100,8 @@ export interface SourceRef {
   /** Set where what this report gave is forecasts alone, and its segment has another basis. */
   basis?: 'forecast';
   publishedAtMs?: number; // stated by the source, else Last-Modified, else absent
+  /** A refresh failed. The timestamps still belong to the last successful download. */
+  refreshFailed?: true;
   report: string;
   retrievedAtMs: number;
   source: SourceId;
@@ -103,7 +116,7 @@ export type GapReason =
   | 'missing_upstream' // the source's archive lacks it
   | 'needs_eia_key' // past the end of EIA's files, no key set
   | 'upstream_unavailable' // the source failed after retries
-  | 'key_rejected' // PJM refused this server's key
+  | 'key_rejected' // the operator refused this server's credentials
   | 'time_budget' // the call ran out of time; always the end of the window
   | 'row_ceiling'; // the series reached its share of the row ceiling; always the end
 
@@ -146,9 +159,11 @@ export interface LocationRecord {
   marketTypes: readonly MarketType[];
   name: string;
   type: LocationType;
+  /** An ID sent through to the operator without a match in its location list. */
+  unconfirmed?: true;
 }
 
-/** An EIA authority code, and one of its sub-region codes. `key` is `PJM` or `PJM:CE`. */
+/** EIA respondent and optional sub-region. An aggregate has key US48 or EIA:FLA and respondent US48 or FLA. */
 export interface RegionRef {
   authority: string;
   key: string;
@@ -187,6 +202,11 @@ export interface CallScope {
   readonly signal: AbortSignal; // the caller's signal joined with the deadline
 }
 
+/** A missing sample leaves coverage unknown. */
+export type PriceCoverage = Partial<
+  Record<MarketType, { startMs: number; ids: ReadonlySet<string> }>
+>;
+
 export interface OperatorModule {
   /**
    * What this module's own feeds serve for a region, from the first whole local day to the last
@@ -198,6 +218,8 @@ export interface OperatorModule {
   readonly id: OperatorId;
   load?(region: RegionRef, window: Window, call: CallScope): Promise<Series<LoadRow>>;
   locations(call: CallScope): Promise<readonly LocationRecord[]>;
+  /** Recent prices for discovery only. */
+  priceCoverage?(call: CallScope): Promise<PriceCoverage>;
   prices(
     points: readonly string[],
     type: MarketType,
@@ -214,9 +236,9 @@ export interface OperatorModule {
   readonly timeZone: string;
 }
 
-/** NYISO: the newest message and its time. ERCOT: the condition and emergency level. */
+/** ISO-NE publishes the current condition without a posting time. */
 export interface OperatorStatus {
-  asOfMs: number;
+  asOfMs?: number;
   condition: string;
   emergencyLevel?: number;
   source: SourceRef;

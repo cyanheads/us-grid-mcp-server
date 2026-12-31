@@ -19,6 +19,7 @@ import {
   ERCOT_HOST,
   ercotHost,
   flatOasis,
+  noOasisData,
   nyisoSite,
   oasisHost,
 } from '../../../helpers/tool-sites.js';
@@ -587,8 +588,48 @@ describe('include_days', () => {
     ]);
   });
 
-  it('of a point with real-time prices only has its days on Pacific time, and no spread', async () => {
+  it('keeps a western point with day-ahead prices in both markets', async () => {
     const grid = openGrid(NOW, { [HOSTS.caisoOasis]: oasisHost((ask) => flatOasis(ask, NOW)) });
+    const { results } = pricesIn(
+      await grid.run(getPricesTool, { ...ASK, locations: ['ELAP_PACW-APND'] }),
+    );
+    expect(results.map(({ outcome }) => outcome)).toEqual(['ok', 'ok']);
+    expect(results[0]?.days?.[1]).toMatchObject({ spread_minutes: 1500, mean_spread: 0 });
+  });
+
+  it('uses published hours on either side of a change in day-ahead coverage', async () => {
+    const grid = openGrid(NOW, {
+      [HOSTS.caisoOasis]: oasisHost((ask) => {
+        if (ask.market === 'real_time') return flatOasis(ask, NOW);
+        const edge = utc('2026-05-01T07:00Z');
+        return flatOasis({ ...ask, nodes: ['ELAP_SCL-APND'], endMs: edge }, NOW);
+      }),
+    });
+    const { results } = pricesIn(
+      await grid.run(getPricesTool, {
+        ...ASK,
+        locations: ['Seattle', 'ELAP_PGE-APND'],
+        start: '2026-04-30',
+        end: '2026-05-01',
+      }),
+    );
+    expect(results[0]?.days?.map((day) => day.spread_minutes)).toEqual([1440, undefined]);
+    expect(results[1]).toMatchObject({
+      outcome: 'partial',
+      days: [{ date: '2026-04-30', minutes_covered: 1440 }],
+      gaps: [{ reason: 'missing_upstream', start: '2026-05-01T07:00:00Z' }],
+    });
+    expect(results[3]?.guidance).toContain('no day-ahead prices');
+    expect(results[3]?.guidance).not.toContain('check the id');
+    expect(grid.asked()).toHaveLength(2);
+  });
+
+  it('of a point without day-ahead prices in this window has its days on Pacific time, and no spread', async () => {
+    const grid = openGrid(NOW, {
+      [HOSTS.caisoOasis]: oasisHost((ask) =>
+        ask.market === 'real_time' ? flatOasis(ask, NOW) : noOasisData(),
+      ),
+    });
     const { notice, results } = pricesIn(
       await grid.run(getPricesTool, { ...ASK, locations: ['Seattle'] }),
     );
@@ -604,7 +645,7 @@ describe('include_days', () => {
       interval_start_local: '2026-11-02T00:00:00-08:00',
     });
     expect(dayAhead).toMatchObject({ outcome: 'no_data' });
-    expect(dayAhead).not.toHaveProperty('days');
+    expect(dayAhead?.days).toEqual([]);
     expect(notice).not.toContain('mean_spread');
   });
 

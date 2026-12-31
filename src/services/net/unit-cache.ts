@@ -130,6 +130,11 @@ export class UnitCache<T> {
     this.#budget = budget;
   }
 
+  /** Last successful read, even if expired. Looking does not extend its lifetime or prevent eviction. */
+  held(key: string): T | undefined {
+    return this.#entries.get(key)?.value;
+  }
+
   /**
    * Returns the value under `unit.key`, reading it if it is missing, out of date, or doesn't cover
    * this caller. Callers that ask for the same key while it is being read share that one read. It

@@ -19,6 +19,7 @@ import type {
 } from '@/services/grid/types.js';
 import { findPoint, marketRegion, regionOf, regionText } from '@/services/places/bundled-places.js';
 import type { RegionMatch } from '@/services/places/types.js';
+import { eiaNotices } from './eia-notices.js';
 import { seriesGuidance } from './guidance.js';
 import { foundFor } from './regions.js';
 import {
@@ -86,7 +87,10 @@ export const contextFields = {
     .optional()
     .describe("ID of the grid region in context, which the peak's location is in."),
   context_region_name: z.string().optional().describe('Name of that region.'),
-  context_guidance: z.string().optional().describe('What to do about conditions that are missing.'),
+  context_guidance: z
+    .string()
+    .optional()
+    .describe('Caveats on the figures and what to do about missing conditions.'),
   context_sources: z.array(sourceOutput).optional().describe('Where the conditions came from.'),
 };
 
@@ -175,7 +179,13 @@ export async function readContext(
   const [forLoad, forGeneration] = [guide('demand', load), guide('generation', generation)];
   // Past the end of EIA's files, what to do about generation repeats all there is to do about demand.
   const isRepeated = forLoad !== undefined && forGeneration?.startsWith(forLoad);
-  const guidance = [isRepeated ? undefined : forLoad, forGeneration].filter(Boolean).join(' ');
+  const guidance = [
+    isRepeated ? undefined : forLoad,
+    forGeneration,
+    ...eiaNotices([{ key: region.key, demandOnly: load, generation }]),
+  ]
+    .filter(Boolean)
+    .join(' ');
   return {
     context: [hourMs - HOUR_MS, hourMs].map((startMs) =>
       toConditions(load, generation, { startMs, endMs: startMs + HOUR_MS }, timeZone),

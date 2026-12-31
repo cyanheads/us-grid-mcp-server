@@ -19,7 +19,7 @@ import { authorityNote, regionOf, regionText } from '@/services/places/bundled-p
 import type { Matched, RegionMatch } from '@/services/places/types.js';
 import { describeFailures, type FailureReport } from './errors.js';
 import { type Outcome, type outcomeFields, seriesOutcome, toCandidates } from './schemas.js';
-import { retryAfter, sourcesOf, wordList } from './series-results.js';
+import { retryAfter, wordList } from './series-results.js';
 
 type MatchedRegion = Matched & { region: RegionMatch; utilities?: readonly string[] };
 
@@ -35,11 +35,15 @@ export type RegionItem =
   | { requested: string; unresolved: UnresolvedResult };
 
 /** Resolves each text. The bundled tables answer for every region, so this makes no request. */
-export function resolveRegions(texts: readonly string[], call: CallScope): Promise<RegionItem[]> {
+export function resolveRegions(
+  texts: readonly string[],
+  call: CallScope,
+  target: 'region' | 'conditions' = 'region',
+): Promise<RegionItem[]> {
   const { places } = getGridService();
   return Promise.all(
     texts.map(async (requested): Promise<RegionItem> => {
-      const found = await places.resolve(requested, 'region', call);
+      const found = await places.resolve(requested, target, call);
       if (found.kind === 'ambiguous') {
         const candidates = toCandidates(found.candidates);
         const { guidance, total } = found;
@@ -195,11 +199,14 @@ export function chargingNotices(
 ): string[] {
   const countsCharging = loads.some(
     ({ region, series }) =>
-      region.authority === 'CISO' &&
+      (region.authority === 'CISO' || region.key === 'EIA:CAL' || region.key === 'US48') &&
       series.segments.some(
         ({ rows, sources }) =>
           sources.some(({ source }) => source === 'EIA') &&
-          rows.some(({ demandMw }) => demandMw !== undefined),
+          rows.some(
+            ({ demandMw, missingAuthorities }) =>
+              demandMw !== undefined && !missingAuthorities?.includes('CISO'),
+          ),
       ),
   );
   return countsCharging
@@ -227,7 +234,15 @@ export function eiaTotalNotices(
 
 /** What to say when the rows of a result hold more than one kind of number. */
 export function basisNotices(all: readonly Series<Interval>[]): string[] {
-  const sources = sourcesOf(all);
+  const sources = [
+    ...new Set(
+      all.flatMap(({ segments }) =>
+        segments.flatMap(({ sources }) =>
+          sources.flatMap(({ source, basis }) => (basis === 'forecast' ? [] : [source])),
+        ),
+      ),
+    ),
+  ];
   const isRawAfterFiles = all.some(({ segments }) => {
     const bases = new Set(segments.map(({ basis }) => basis));
     return bases.has('eia_adjusted') && bases.has('eia_as_reported');

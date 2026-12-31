@@ -21,6 +21,7 @@ import {
 import { enrichPages, wordList } from '@/mcp-server/tools/shared/series-results.js';
 import { GENERATION_ONLY_AUTHORITIES } from '@/services/eia/authorities.js';
 import { createCallScope } from '@/services/grid/call-scope.js';
+import { localIso } from '@/services/grid/clock.js';
 import { getGridService } from '@/services/grid/grid-service.js';
 import type { CallScope, OperatorId } from '@/services/grid/types.js';
 import type { OperatorRegistry } from '@/services/operators/registry.js';
@@ -55,14 +56,16 @@ const matchOutput = z
       .describe('Grid operator it belongs to. Absent for an area outside the organized markets.'),
     market_types: z
       .array(z.enum(MARKET_TYPES))
-      .describe('Markets that price it. Empty for a region.'),
+      .describe(
+        'Markets that price it. Empty for a region. For CAISO see notice for the sample dates and any unverified markets. An empty sample does not rule out prices at other times.',
+      ),
     matched_on: regionOutput.shape.matched_on,
     matched_name: regionOutput.shape.matched_name,
     region: regionOutput
       .omit({ matched_name: true, matched_on: true, utilities: true })
       .optional()
       .describe(
-        'The grid region it is in. Its id works in usgrid_get_load, usgrid_get_generation, and usgrid_get_conditions. Absent for a CAISO or SPP node, since their lists also cover neighboring regions and do not say which.',
+        'The grid region it is in. Its id works in usgrid_get_load and usgrid_get_generation. Only individual authorities and sub-regions also work in usgrid_get_conditions. Absent for a CAISO or SPP node, since their lists also cover neighboring regions and do not say which.',
       ),
     utilities: regionOutput.shape.utilities,
     data_year: z
@@ -86,6 +89,8 @@ function availableFor(
     : region !== undefined && pointsIn(region).some((point) => operators.has(point.market));
   // The region tools don't know a node's id. Its region has one that they do.
   const isRegionInput = region !== undefined && placeWithId(id) !== undefined;
+  if (region && (region.key === 'US48' || region.key.startsWith('EIA:')))
+    return ['usgrid_get_load', 'usgrid_get_generation'];
   return [
     ...(isPriced ? (['usgrid_get_prices', 'usgrid_find_price_spikes'] as const) : []),
     ...(isRegionInput && !GENERATION_ONLY_AUTHORITIES.has(region.authority)
@@ -239,6 +244,24 @@ export const findLocationsTool = tool('usgrid_find_locations', {
     const total = matches.length;
     const hasMore = total > offset + limit;
     const page = matches.slice(offset, offset + limit);
+    const caiso = operators.get('CAISO');
+    const coverage =
+      page.some((match) => match.market === 'CAISO' && match.type) && caiso?.priceCoverage
+        ? await caiso.priceCoverage(call)
+        : undefined;
+    const coverageNotes =
+      coverage && caiso
+        ? MARKET_TYPES.map((type) => {
+            const sample = coverage[type];
+            if (!sample) {
+              return `CAISO ${type} coverage is unknown. For this market, market_types shows the usual listing without confirming prices.`;
+            }
+            const start = localIso(sample.startMs, caiso.timeZone);
+            return type === 'day_ahead'
+              ? `CAISO day_ahead reflects prices on ${start.slice(0, 10)}.`
+              : `CAISO real_time reflects only the hour starting ${start}.`;
+          })
+        : [];
     const isPast = total > 0 && offset >= total;
     enrichPages(ctx, {
       cap: limit,
@@ -251,6 +274,7 @@ export const findLocationsTool = tool('usgrid_find_locations', {
       shown: page.length,
       notices: [
         clamped,
+        ...coverageNotes,
         notChecked.length > 0
           ? `The location list of ${wordList(notChecked)} did not load, so nodes there were not searched.`
           : undefined,
@@ -258,7 +282,14 @@ export const findLocationsTool = tool('usgrid_find_locations', {
     });
     return {
       outcome: total > 0 ? ('ok' as const) : ('not_found' as const),
-      matches: page.map((match) => toMatch(match, operators)),
+      matches: page.map((match) => {
+        if (!coverage || match.market !== 'CAISO' || !match.type) return toMatch(match, operators);
+        const id = match.id.startsWith('CAISO:') ? match.id.slice(6) : match.id;
+        const marketTypes = MARKET_TYPES.filter(
+          (type) => coverage[type]?.ids.has(id) ?? match.marketTypes.includes(type),
+        );
+        return toMatch({ ...match, marketTypes }, operators);
+      }),
       total,
       ...(hasMore && { next_offset: offset + limit }),
       ...(total === 0 && (await explainNothing(query, filter, call))),

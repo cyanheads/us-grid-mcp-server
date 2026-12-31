@@ -5,6 +5,7 @@
  * @module services/grid/intervals
  */
 
+import type { Emissions } from './emissions.js';
 import type { Fuel, GenerationRow, Interval, LoadRow, PriceRow, Series, Span } from './types.js';
 
 const SECOND_MS = 1000;
@@ -121,16 +122,25 @@ export function hourlyLoad(rows: readonly LoadRow[]): LoadRow[] {
     return {
       startMs,
       lengthSec: secondsIn(used),
-      ...meansOf(used, [
-        'demandMw',
-        'dayAheadForecastMw',
-        'latestForecastMw',
-        'netInterchangeMw',
-        'reportedDemandMw',
-      ]),
+      ...meansOf(used, ['demandMw', 'dayAheadForecastMw', 'latestForecastMw', 'reportedDemandMw']),
+      ...(used.every(({ row }) => row.netInterchangeMw !== undefined) &&
+        meansOf(used, ['netInterchangeMw'])),
       ...(used.some(({ row }) => row.estimated) && { estimated: true }),
     };
   });
+}
+
+/** A missing estimate anywhere would make the mass look too small. */
+function emissionsIn(parts: readonly Part<GenerationRow>[]): Pick<GenerationRow, 'emissions'> {
+  let pounds = 0;
+  let positiveMwh = 0;
+  for (const { row, seconds } of parts) {
+    if (!row.emissions) return {};
+    const fraction = seconds / row.lengthSec;
+    pounds += row.emissions.pounds * fraction;
+    positiveMwh += row.emissions.positiveMwh * fraction;
+  }
+  return { emissions: { pounds, positiveMwh } };
 }
 
 /** Hourly means. A fuel is averaged over the intervals that report it. */
@@ -141,6 +151,7 @@ export function hourlyGeneration(rows: readonly GenerationRow[]): GenerationRow[
       startMs,
       lengthSec: secondsIn(parts),
       mw: Object.fromEntries(meanByFuel(parts)),
+      ...emissionsIn(parts),
       ...meansOf(parts, ['importsMw']),
       ...(estimated.size > 0 && { estimatedFuels: [...estimated] }),
     };
@@ -375,6 +386,8 @@ export interface GenerationSummary extends Coverage {
   /** Set only when every row lists imports, so that it speaks for the same time as the total. */
   averageImportsMw?: number;
   averageTotalMw: number;
+  /** Only when every second of the requested window has an estimate. */
+  emissions?: Emissions;
   /** Largest average first. */
   fuels: FuelAverage[];
 }
@@ -407,6 +420,7 @@ export function summarizeGeneration(
   return {
     ...coverageOf(parts, window),
     averageTotalMw: averages.reduce((sum, [, mw]) => sum + mw, 0),
+    ...(seconds * SECOND_MS === window.endMs - window.startMs && emissionsIn(parts)),
     ...(importsMw !== undefined && { averageImportsMw: importsMw }),
     fuels: averages.map(([fuel, averageMw]) => ({
       fuel,

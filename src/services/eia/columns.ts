@@ -28,6 +28,7 @@ export interface FileColumns {
   localEnd: number;
   /** EIA's own total, which the fuels don't always add up to. */
   netGeneration?: number;
+  region?: number;
   /** Absent when the file has only one demand column, so nothing in it can be marked estimated. */
   reportedDemand?: number;
   subRegion?: number;
@@ -97,6 +98,7 @@ export function readFileHeader(
         interchange: 'Total Interchange (MW) (Adjusted)',
         netGeneration: 'Net Generation (MW) (Adjusted)',
         reportedDemand: 'Demand (MW)',
+        region: 'Region',
       },
     ),
     ...fuelColumns(header),

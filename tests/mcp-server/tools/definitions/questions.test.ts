@@ -490,7 +490,8 @@ describe('Seattle’s wholesale price?', () => {
     expect(dayAhead).toMatchObject({
       outcome: 'no_data',
       market_type: 'day_ahead',
-      guidance: 'This point has real-time prices only, and they are in its real_time result.',
+      guidance:
+        'CAISO has no day-ahead prices for ELAP_SCL-APND in this window. See its real_time result or try another window.',
     });
   });
 });

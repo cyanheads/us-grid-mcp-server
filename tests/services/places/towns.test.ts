@@ -30,6 +30,37 @@ const ask = async (text: string, want: 'price' | 'region' = 'region') => {
 
 describe('a town with its state', () => {
   it.each([
+    ['Hanover, NH', 'city', 'Hanover, NH (Grafton County)'],
+    ['Rockingham County, NH', 'county', 'Rockingham County, NH'],
+    ['Hanover, Grafton County, NH', 'city', 'Hanover, NH (Grafton County)'],
+  ])('uses the single zone for %s', async (text, matchedOn, matchedName) => {
+    expect(await ask(text)).toMatchObject({
+      kind: 'region',
+      matchedOn,
+      matchedName,
+      region: { key: 'ISNE:4002' },
+    });
+    expect(await ask(text, 'price')).toMatchObject({
+      kind: 'point',
+      matchedOn,
+      matchedName,
+      point: { id: '.Z.NEWHAMPSHIRE' },
+      alternates: [{ id: '.H.INTERNAL_HUB' }],
+    });
+  });
+
+  it.each(['Calais, ME', 'Washington County, ME'])(
+    'keeps partial coverage on the price at %s',
+    async (text) => {
+      expect(await ask(text, 'price')).toMatchObject({
+        kind: 'point',
+        point: { id: '.Z.MAINE' },
+        note: expect.stringContaining('New Brunswick'),
+      });
+    },
+  );
+
+  it.each([
     // The county of the same name is 400 miles away, in SPP.
     ['Sherman, TX', 'ERCO', 'Sherman, TX (Grayson County)'],
     ['Benton, AR', 'MISO', 'Benton, AR (Saline County)'],
@@ -343,12 +374,12 @@ describe('northern Maine, on New Brunswick’s system', () => {
   it('is only part of the counties below it, and none of the coast', async () => {
     expect(await ask('Calais, ME')).toMatchObject({
       region: {
-        key: 'ISNE',
+        key: 'ISNE:4001',
         note: "Part of Washington County, ME is on New Brunswick's system, which isn't covered: customers there of Eastern Maine Electric Coop.",
       },
     });
     const { region } = (await ask('Bar Harbor, ME')) as { region?: { key: string; note?: string } };
-    expect(region).toMatchObject({ key: 'ISNE' });
+    expect(region).toMatchObject({ key: 'ISNE:4001' });
     expect(region?.note).toBeUndefined();
   });
 });

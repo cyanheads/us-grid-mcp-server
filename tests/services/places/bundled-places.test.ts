@@ -69,6 +69,30 @@ function onlyPriced(answers: readonly string[]): string[] {
 }
 
 describe('every name of', () => {
+  it('resolves all eleven New York sub-region labels to their load and price zones', async () => {
+    const zones = SUB_REGIONS.filter(({ authority }) => authority === 'NYIS');
+    expect(zones).toHaveLength(11);
+    const names = zones.map(({ name }) => name);
+    expect((await answers(names, 'region')).map(brief)).toEqual(
+      zones.map(({ id }) => `region NYIS:${id}`),
+    );
+    expect((await answers(names, 'price')).map(brief)).toEqual(
+      [
+        'WEST',
+        'GENESE',
+        'CENTRL',
+        'NORTH',
+        'MHK VL',
+        'CAPITL',
+        'HUD VL',
+        'MILLWD',
+        'DUNWOD',
+        'N.Y.C.',
+        'LONGIL',
+      ].map((id) => `NYISO:${id}`),
+    );
+  });
+
   it('a trading point finds it', async () => {
     const rows = TRADING_POINTS.filter(({ type }) => type !== 'interface').flatMap((point) =>
       [point.id, point.name, ...point.aliases]
@@ -152,6 +176,14 @@ describe('every named area', () => {
       const wrong = texts.flatMap(({ name, row }, index) => {
         const answer = found[index];
         const listed = readAll(row[want]);
+        const aggregate = new Map([
+          ['Northwest', 'NW'],
+          ['Southwest', 'SW'],
+          ['Southeast', 'SE'],
+          ['Carolinas', 'CAR'],
+          ['Midwest', 'MIDW'],
+        ]).get(name);
+        if (want === 'region' && aggregate) listed.unshift(`region EIA:${aggregate}`);
         const got =
           answer?.kind === 'ambiguous' ? readAll(offered[index] ?? []) : [answer && brief(answer)];
         return got.join() === onlyPriced(listed).join()
@@ -298,6 +330,13 @@ describe('every county', () => {
 
   it('gives the authorities its row records', async () => {
     expect(rows).toHaveLength(3_106);
+    const zones: Record<string, string> = {
+      ME: 'ISNE:4001',
+      NH: 'ISNE:4002',
+      VT: 'ISNE:4003',
+      CT: 'ISNE:4004',
+      RI: 'ISNE:4005',
+    };
     const texts = rows.map((row): [string, string] => {
       const codes = covered(row).map((code) => (code === 'SC' ? 'EIA:SC' : code));
       return [
@@ -306,7 +345,7 @@ describe('every county', () => {
         codes.length === 0
           ? 'not_found not_covered'
           : codes.length === 1
-            ? `region ${codes[0]}`
+            ? `region ${zones[row.state] ?? codes[0]}`
             : `one of ${codes.join(', ')}`,
       ];
     });

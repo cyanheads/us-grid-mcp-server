@@ -9,6 +9,8 @@ import type { CallScope, LocationRecord, OperatorId } from '@/services/grid/type
 import { OPERATOR_IDS, parseOperatorId } from '@/services/operators/operator-ids.js';
 import type { OperatorRegistry } from '@/services/operators/registry.js';
 import {
+  aggregateId,
+  aggregateNamed,
   authorityNote,
   citiesNamed,
   countiesCalled,
@@ -21,7 +23,6 @@ import {
   findRegion,
   hubBeside,
   idForm,
-  isCountry,
   isLocalUtility,
   isOutsideCity,
   isUtilityInFull,
@@ -81,6 +82,7 @@ import {
   countiesOf,
   countyNames,
   list,
+  localZone,
   marketsIn,
   matchedTown,
   ON_NEW_BRUNSWICK,
@@ -118,8 +120,9 @@ const CHOICE_LIST = new Intl.ListFormat('en', { type: 'disjunction' });
 const sentences = (...parts: (string | undefined)[]): string =>
   parts.filter((part) => part !== undefined).join(' ');
 
-function toRecord({ id, market, marketTypes, name, type }: LocationRecord): LocationRecord {
-  return { id, market, marketTypes, name, type };
+function toRecord(point: LocationRecord): LocationRecord {
+  const { id, market, marketTypes, name, type, unconfirmed } = point;
+  return { id, market, marketTypes, name, type, ...(unconfirmed && { unconfirmed }) };
 }
 
 /** An answer that a location list might have changed, had it loaded. */
@@ -162,13 +165,24 @@ function noMatch(want: Want, more?: string): Resolution {
   return notFound('no_match', sentences(guidance, more));
 }
 
-const explainCountry = (text: string): Resolution | undefined =>
-  isCountry(text)
-    ? notFound(
-        'whole_country',
-        'There is no figure for the whole country. Ask for regions, such as "PJM", "MISO", and "Texas". usgrid_list_reference with topic "regions" lists them all.',
-      )
-    : undefined;
+function aggregateAnswer(
+  text: string,
+  want: 'price' | 'region' | 'conditions',
+): Resolution | undefined {
+  const region = aggregateId(text);
+  if (!region) return;
+  if (want !== 'region')
+    return notFound(
+      region.key === 'US48' ? 'whole_country' : 'not_covered',
+      `${region.key === 'US48' ? 'There is no national price or conditions report' : 'EIA regions have no single price or conditions report'}. Use usgrid_get_load or usgrid_get_generation with "${region.key}".`,
+    );
+  return {
+    kind: 'region',
+    region,
+    matchedName: text,
+    matchedOn: idForm(text) === region.key ? 'id' : 'alias',
+  };
+}
 
 /** `East Tennessee`, or `Western US`: a part of something that no listed area is. */
 function explainPart(text: string): Resolution | undefined {
@@ -373,7 +387,17 @@ export function createPlaceResolver({ operators }: PlaceResolverDeps): PlaceReso
     if (want === 'region') {
       return { kind: 'region', region, ...matched, ...(utilities.length > 0 && { utilities }) };
     }
-    const { note: hubNote, points } = ownHubFirst(pointsIn(region), state);
+    const all = pointsIn(region);
+    // Massachusetts alone has several ISO-NE zones. Keep the shared trading hub beside them.
+    const local =
+      region.authority === 'ISNE' && state === 'MA'
+        ? all.filter(
+            (point) =>
+              point.type === 'hub' ||
+              regionOf(point.authority, point.subRegion).subRegionName?.endsWith(stateName(state)),
+          )
+        : all;
+    const { note: hubNote, points } = ownHubFirst(local, state);
     const [point] = points;
     if (!point) {
       return isUncovered(region.market)
@@ -646,9 +670,9 @@ export function createPlaceResolver({ operators }: PlaceResolverDeps): PlaceReso
   ): Resolution | undefined {
     const [only, ...others] = served;
     if (!only) return note === undefined ? undefined : notFound('not_covered', note);
-    const region = withNote(only.region, note);
+    const region = withNote(localZone(served, state) ?? only.region, note);
     if (others.length === 0) {
-      return answerRegion(region, matched, want, { state, utilities: only.utilities });
+      return answerRegion(region, matched, want, { state, note, utilities: only.utilities });
     }
     return answerSeveral(
       served.map((entry) => regionCandidate(entry.region, entry.utilities)),
@@ -725,9 +749,23 @@ export function createPlaceResolver({ operators }: PlaceResolverDeps): PlaceReso
     return town ? answerTown(town, want) : answerCounty(county, want);
   }
 
-  function byUtility(rows: readonly UtilityRow[], want: Want): Resolution | undefined {
-    const names = list(rows.map(({ name }) => name));
+  function byUtility(
+    text: string,
+    rows: readonly UtilityRow[],
+    want: Want,
+  ): Resolution | undefined {
     const served = readUtilities(rows);
+    if (served.length === 1 && readPart(text)) {
+      return ambiguous(
+        served.map(({ region, utilities }) => regionCandidate(region, utilities)),
+        `A direction alone doesn't identify a utility. ${PICK_ONE}`,
+      );
+    }
+    const names = list(
+      served.length === 1
+        ? served.flatMap(({ utilities }) => utilities)
+        : rows.map(({ name }) => name),
+    );
     return answerServed(
       {
         served,
@@ -845,7 +883,7 @@ export function createPlaceResolver({ operators }: PlaceResolverDeps): PlaceReso
       const several = list(kinds.map((kind, index) => (index === 0 ? kind : `of ${kind}`)));
       return ambiguous(looseCandidates(matches), `This is the name of ${several}. ${PICK_ONE}`);
     }
-    if (utilities.length > 0) return byUtility(utilities, want);
+    if (utilities.length > 0) return byUtility(text, utilities, want);
     return towns.length > 0 ? byTown(text, want) : answerCounties(counties, want);
   }
 
@@ -858,6 +896,7 @@ export function createPlaceResolver({ operators }: PlaceResolverDeps): PlaceReso
       id,
       market,
       marketTypes: ['real_time', 'day_ahead'],
+      unconfirmed: true,
       name: id,
       type: 'node',
     };
@@ -992,16 +1031,30 @@ export function createPlaceResolver({ operators }: PlaceResolverDeps): PlaceReso
 
   /** What a text gives without a look at the location lists, a reason why nothing can included. */
   const answerAtOnce = (text: string, want: Want): Resolution | undefined =>
-    isTooShort(text)
-      ? tooShort()
-      : (resolveBundled(text, want) ?? explainCountry(text) ?? explainPart(text));
+    isTooShort(text) ? tooShort() : (resolveBundled(text, want) ?? explainPart(text));
 
   return {
-    async resolve(typed, want, call) {
-      const reading = readText(tidyText(typed), (name) => answerAtOnce(name, want));
+    async resolve(typed, target, call) {
+      const want = target === 'conditions' ? 'region' : target;
+      const tidy = tidyText(typed);
+      const explicit = aggregateAnswer(tidy, target);
+      if (explicit) return explicit;
+      const reading = readText(tidy, (name) => answerAtOnce(name, want));
       const { market, name, prefix, text } = reading;
-      if (reading.answer) return reading.answer;
+      const withAggregate = (answer: Resolution): Resolution => {
+        if (target !== 'region' || answer.kind !== 'ambiguous') return answer;
+        const aggregate = aggregateNamed(name);
+        return aggregate
+          ? ambiguous([regionCandidate(aggregate), ...answer.candidates], answer.guidance)
+          : answer;
+      };
+      if (reading.answer) return withAggregate(reading.answer);
       if (prefix !== undefined) return resolvePrefixed(prefix, name, want, call);
+      // SPP's three bundled prices are hubs. Its node list has unrelated IDs containing HUB.
+      if (market === 'SPP' && want === 'price' && idForm(name) === 'HUB') {
+        const hubs = byAlias(market, want);
+        if (hubs) return hubs;
+      }
       const inMarket = market ? await lookIn(market, name, want, call) : {};
       if (inMarket.answer) return inMarket.answer;
 
@@ -1012,14 +1065,16 @@ export function createPlaceResolver({ operators }: PlaceResolverDeps): PlaceReso
       if (want === 'region') {
         const coded = subRegionsCoded(text).map((region) => regionCandidate(region));
         if (coded.length === 0) {
-          return resolveLoose(text, want) ?? miss ?? elsewhere ?? suggest(text) ?? noMatch(want);
+          const loose = resolveLoose(text, want);
+          if (loose) return withAggregate(loose);
+          return miss ?? elsewhere ?? suggest(text) ?? noMatch(want);
         }
         return ambiguous(coded, `A sub-region needs its authority in front. ${PICK_ONE}`);
       }
       const { towns, utilities } = looseMatches(text);
       const utility =
         towns.length === 0 && utilities.length > 0 && isUtilityInFull(text)
-          ? byUtility(utilities, want)
+          ? byUtility(text, utilities, want)
           : undefined;
       if (utility) return utility;
       const shape = marketOfShape(text);

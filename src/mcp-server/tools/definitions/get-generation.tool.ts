@@ -5,6 +5,7 @@
  */
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
+import { eiaNotices } from '@/mcp-server/tools/shared/eia-notices.js';
 import { ALL_SOURCES_UNAVAILABLE, INVALID_WINDOW } from '@/mcp-server/tools/shared/errors.js';
 import {
   forecastNotPublishedGuidance,
@@ -32,6 +33,7 @@ import {
   intervalInput,
   isStuck,
   itemsInput,
+  missingAuthoritiesOutput,
   nextStart,
   optionalNumber,
   outcomeFields,
@@ -72,6 +74,7 @@ import {
 import { getCanvasBridge } from '@/services/canvas-bridge/canvas-bridge.js';
 import { createCallScope, splitRows } from '@/services/grid/call-scope.js';
 import { addDays, dayBounds, localDate } from '@/services/grid/clock.js';
+import { type Emissions, emissionValues, withEmissions } from '@/services/grid/emissions.js';
 import { FUELS, nativeFuelLabels } from '@/services/grid/fuels.js';
 import { getGridService } from '@/services/grid/grid-service.js';
 import {
@@ -110,9 +113,28 @@ const fuelInput = z.preprocess(
   fuelName,
 );
 
+const emissionFields = {
+  co2_tonnes: optionalNumber(
+    'Estimated tonnes of CO2 from local generation, excluding imports. Absent for unknown fuel, missing factors or incomplete window totals.',
+  ),
+  co2_lb_per_mwh: optionalNumber(
+    'Estimated pounds of CO2 per MWh of positive generation. Absent without an estimate or positive generation.',
+  ),
+};
+
+function toEmissions(emissions: Emissions | undefined) {
+  const { co2_tonnes, co2_lb_per_mwh } = emissionValues(emissions);
+  return {
+    ...(co2_tonnes !== undefined && { co2_tonnes: roundMw(co2_tonnes) }),
+    ...(co2_lb_per_mwh !== undefined && { co2_lb_per_mwh: roundMw(co2_lb_per_mwh) }),
+  };
+}
+
 const rowOutput = z
   .object({
     ...rowFields,
+    ...emissionFields,
+    missing_authorities: missingAuthoritiesOutput,
     mw: fuelMwOutput,
     imports_mw: z
       .number()
@@ -142,6 +164,7 @@ const forecastRowOutput = z
 
 const summaryOutput = z
   .object({
+    ...emissionFields,
     average_total_mw: z.number().describe('Average generation of all fuels, in MW.'),
     average_imports_mw: optionalNumber(
       'Average net imports the operator lists beside generation, in MW. Not in average_total_mw or the shares. Absent unless every interval lists them.',
@@ -294,11 +317,19 @@ const appliedSpan = ({ series, window }: RegionRead<GenerationRow>): Span | unde
   window.kind === 'range' ? window : (series.segments[0]?.span ?? series.gaps[0]);
 
 function toSummary(
-  { averageImportsMw, averageTotalMw, fuels, minutesCovered, minutesExpected }: GenerationSummary,
+  {
+    averageImportsMw,
+    averageTotalMw,
+    emissions,
+    fuels,
+    minutesCovered,
+    minutesExpected,
+  }: GenerationSummary,
   isWanted: Wanted,
 ): z.infer<typeof summaryOutput> {
   return {
     average_total_mw: roundMw(averageTotalMw),
+    ...toEmissions(emissions),
     ...(averageImportsMw !== undefined && { average_imports_mw: roundMw(averageImportsMw) }),
     fuels: fuels
       .filter(({ fuel }) => isWanted(fuel))
@@ -326,9 +357,11 @@ function toRow(
   }
   return {
     ...toRowTimes(row, timeZone, segment),
+    ...(row.missingAuthorities && { missing_authorities: row.missingAuthorities }),
     mw,
     ...(row.importsMw !== undefined && { imports_mw: roundMw(row.importsMw) }),
     total_mw: roundMw(totalMw(row)),
+    ...toEmissions(row.emissions),
     ...(row.eiaTotalMw !== undefined && { eia_total_mw: roundMw(row.eiaTotalMw) }),
     ...(estimated.length > 0 && { estimated_fuels: estimated }),
   };
@@ -400,16 +433,24 @@ function dataNotices(
   });
   return [
     ...basisNotices(reads.map(({ series }) => series)),
+    ...eiaNotices(
+      reads.map(({ match, series }) => ({ key: match.region.key, generation: series })),
+    ),
+    ...(reads.some(({ series }) => series.segments.some(({ rows }) => rows.length > 0))
+      ? [
+          "CO2 estimates cover local production from coal, gas and oil using EIA's annual average factors. They exclude other fuels, storage and imports. Unknown fuel or missing factors leave estimates blank. A window total requires an estimate for every interval.",
+        ]
+      : []),
     ...eiaTotalNotices(reads.map(({ match, series }) => ({ region: match.region, series }))),
     ...new Set(reads.flatMap((read) => partlyListed(read, fuels))),
-    ...(fromEia.some(({ region }) => region.key === 'CISO')
+    ...(fromEia.some(({ region }) => ['CISO', 'US48', 'EIA:CAL'].includes(region.key))
       ? [
           "In EIA's data for CISO, other appears to include batteries: battery is empty, and other runs strongly negative around midday.",
         ]
       : []),
     ...(reads.some(({ series }) => fuelsIn(series).has('dual_fuel'))
       ? [
-          'NYISO counts units that can burn gas or oil as dual_fuel. EIA counts most of their output as natural_gas, so add the two to compare.',
+          'NYISO counts units that can burn gas or oil as dual_fuel. EIA counts most of their output as natural_gas, so add the two to compare. CO2 estimates count dual_fuel as gas.',
         ]
       : []),
     ...(crossesChange
@@ -429,14 +470,14 @@ function dataNotices(
 
 export const getGenerationTool = tool('usgrid_get_generation', {
   description:
-    'Get electricity generation by fuel for grid regions over a window, with each fuel\'s average and share. Storage is negative while charging. Set include_forecast for wind and solar forecasts where the operator publishes them. Use source "eia" to compare regions on one basis.',
+    'Get electricity generation by fuel for grid regions over a window, with each fuel\'s average and share, estimated CO2 emissions and pounds per MWh. Storage is negative while charging. Set include_forecast for wind and solar forecasts where the operator publishes them. Use source "eia" to compare regions on one basis.',
   annotations: { readOnlyHint: true, openWorldHint: true },
   enrichment: dataEnrichment,
   errors: [INVALID_WINDOW, ALL_SOURCES_UNAVAILABLE],
 
   input: z.object({
     regions: itemsInput(
-      'Grid regions by name or id: a grid operator ("ERCOT"), a state ("Texas"), a city ("Chicago"), a county ("Cook County, IL"), or an EIA code ("PJM"). A place inside a region gets the whole region\'s generation. The first 10 distinct entries are read.',
+      'Grid operator ("ERCOT"), state ("Texas"), city ("Chicago"), county ("Cook County, IL"), EIA code ("PJM"), EIA region ("EIA:FLA") or Lower 48 ("US48"). A place inside a region gets the whole region\'s generation. The first 10 distinct entries are read.',
     ),
     ...windowInputs('the latest interval'),
     interval: intervalInput,
@@ -503,13 +544,15 @@ export const getGenerationTool = tool('usgrid_get_generation', {
 
     const answers = found.map((item) => {
       if (item.unresolved) return item;
-      const { match, series, window } = item;
+      const { match, window } = item;
+      const series = withEmissions(match.region.authority, item.series);
       // The latest interval is shown as it is, not as an hour with a few minutes in it.
       const interval = window.kind === 'latest' ? 'native' : input.interval;
       const rows = atInterval(series, interval, hourlyGeneration);
       const forecast = forecasts?.get(match.region.key);
       return {
         ...item,
+        series,
         forecast,
         forecastPage: forecast && pageOf(forecast, paging),
         page: pageOf(rows, paging),

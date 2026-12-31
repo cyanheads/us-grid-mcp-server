@@ -8,6 +8,7 @@ import { config } from '@cyanheads/mcp-ts-core/config';
 import type { CallScope, Gap, RegionSpan, SourceRef, Span } from '@/services/grid/types.js';
 import { readLines, splitCells, splitRow } from '@/services/net/csv.js';
 import {
+  failedRead,
   fetchFrom,
   isHtml,
   lastModifiedMs,
@@ -39,7 +40,7 @@ const NEW_FILE_GRACE_MS = 7 * DAY_MS;
 
 /** A file's dates are local, so it begins and ends 4 to 8 hours after midnight in UTC. */
 export const EARLIEST_MIDNIGHT_MS = 4 * HOUR_MS;
-const LATEST_MIDNIGHT_MS = 8 * HOUR_MS;
+export const LATEST_MIDNIGHT_MS = 8 * HOUR_MS;
 
 /**
  * How far into a half-year the file before it is read too. Some sub-regions lag by weeks, so their
@@ -268,12 +269,14 @@ export function createHalfYearFiles<Region extends Span>({
         maxBytes: kind.maxBytes,
         acceptsHtml: isRecent && Date.now() < halfYearStart(half) + NEW_FILE_GRACE_MS,
       };
+      const whole = kind.isWhole(isRecent);
       const covers = (file: File) =>
-        !file?.kept || authorities.every((authority) => file.kept?.has(authority));
+        !file?.kept || (!whole && authorities.every((authority) => file.kept?.has(authority)));
       const waiting = wanted.get(name) ?? new Set();
       wanted.set(name, waiting.add(authorities));
+      const cache = isRecent ? recent : older;
       try {
-        return await (isRecent ? recent : older).read(call, {
+        return await cache.read(call, {
           key: name,
           costMs: kind.costMs,
           ttlMs: isRecent ? RECENT_TTL_MS : OLDER_TTL_MS,
@@ -288,12 +291,27 @@ export function createHalfYearFiles<Region extends Span>({
               if (changedMs !== undefined && changedMs === value.source.publishedAtMs) return value;
             }
             // What was kept is read again with the rest, since EIA may have written the file anew.
-            const kept = kind.isWhole(isRecent)
+            const kept = whole
               ? undefined
               : new Set([...((isFresh && value?.kept) || []), ...[...waiting].flat()]);
-            return download(scope, request, { half, kind }, kept);
+            // An absent file is normal only before the first publication.
+            const file = await download(scope, request, { half, kind }, kept);
+            if (!file && value)
+              throw unexpectedReply(request.report, 'the published file is missing');
+            return file;
           },
         });
+      } catch (error) {
+        // Each waiter needs its own coverage check. Never put the fallback back in the cache.
+        const held = cache.held(name);
+        if (
+          !held ||
+          !covers(held) ||
+          Date.now() - held.source.retrievedAtMs >= DAY_MS ||
+          failedRead(error, call).reason !== 'upstream_unavailable'
+        )
+          throw error;
+        return { ...held, source: { ...held.source, refreshFailed: true } };
       } finally {
         waiting.delete(authorities);
       }

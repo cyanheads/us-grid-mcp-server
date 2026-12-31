@@ -70,6 +70,22 @@ const REGIONS: Record<string, string[]> = {
 };
 
 describe('a utility by its everyday name', () => {
+  it.each([
+    ['Eastern', 'MISO', ['Eastern Illinois Elec Coop', 'Eastern Iowa Light & Power Coop']],
+    ['Northeastern', 'PJM', ['Northeastern Rural E M C']],
+  ] as const)(
+    'offers a choice even when %s has just one covered authority',
+    async (text, id, utilities) => {
+      expect(await answer(text)).toMatchObject({
+        kind: 'ambiguous',
+        candidates: [{ id, utilities }],
+        total: 1,
+        guidance: expect.stringContaining('Call again'),
+      });
+      expect(brief(await answer('Northern States Power'))).toBe('region MISO:0001');
+    },
+  );
+
   it.each(Object.entries(REGIONS))('in %s', async (key, texts) => {
     const found = await openPlaces().resolveAll(texts, 'region');
     expect(found.map((one, index) => [texts[index], brief(one)])).toEqual(

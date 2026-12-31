@@ -24,6 +24,8 @@ import type {
 } from '@/services/grid/types.js';
 import type { Pacers } from '@/services/net/pacers.js';
 import { CacheBudget } from '@/services/net/unit-cache.js';
+import { aggregateHours, type Combine, combineGeneration, combineLoad } from './aggregate-hours.js';
+import { byRespondent } from './aggregates.js';
 import type { EiaFileKind } from './columns.js';
 import { API_START_MS, type ApiRows, createEiaApi, type EiaApi } from './eia-api.js';
 import {
@@ -57,7 +59,7 @@ export interface EiaBudgets {
   readonly currentFile: CacheBudget;
   /** Files of flows, apart from the others so that they never push out the current demand. */
   readonly flowFiles: CacheBudget;
-  /** Older files, only the authorities that were asked for. */
+  /** Older files, with all members for aggregate reads. */
   readonly olderFiles: CacheBudget;
 }
 
@@ -65,7 +67,9 @@ export function createEiaBudgets(): EiaBudgets {
   return {
     currentFile: new CacheBudget(24 * MB),
     flowFiles: new CacheBudget(8 * MB),
-    olderFiles: new CacheBudget(24 * MB),
+    // A full US48 history needs 180 MB of columns. Evicting its first half causes
+    // a new download of every half-year, in order, on each subsequent page.
+    olderFiles: new CacheBudget(256 * MB),
   };
 }
 
@@ -85,6 +89,7 @@ interface DataKind<Row extends Interval> {
   answers(row: Row, nowMs: number): boolean;
   /** Where the API stops having anything to ask for. */
   apiEndMs(nowMs: number): number;
+  combine: Combine<Row>;
   firstHalf: Record<EiaFileKind, HalfYear>;
   /** False for a row with nothing to show. */
   hasValues(row: Row): boolean;
@@ -103,6 +108,7 @@ interface DataKind<Row extends Interval> {
 }
 
 const LOAD: DataKind<LoadRow> = {
+  combine: combineLoad,
   firstHalf: { BALANCE: halfYearAt(Date.UTC(2015, 6)), SUBREGION: halfYearAt(Date.UTC(2018, 6)) },
   answers: ({ dayAheadForecastMw, demandMw, startMs }, nowMs) =>
     demandMw !== undefined || (dayAheadForecastMw !== undefined && startMs + HOUR_MS > nowMs),
@@ -133,6 +139,7 @@ const LOAD: DataKind<LoadRow> = {
 };
 
 const GENERATION: DataKind<GenerationRow> = {
+  combine: combineGeneration,
   firstHalf: { BALANCE: halfYearAt(Date.UTC(2018, 6)), SUBREGION: halfYearAt(Date.UTC(2018, 6)) },
   answers: () => true,
   apiEndMs: (nowMs) => hourOf(nowMs) + HOUR_MS,
@@ -338,9 +345,17 @@ export function createEiaService({ apiKey, budgets, pacers }: EiaDeps): EiaServi
     const ceilingMs = hourOf(startMs) + call.rowsPerSeries * HOUR_MS;
     const span = { startMs, endMs: Math.min(window.endMs, ceilingMs) };
     const asked = regions.map((region) => ({ ...region, ...span }));
+    const kind = EIA_FILES[fileKind];
+    const needsWhole = regions.some(({ authority }) => byRespondent.has(authority));
     const read: FilesRead<RegionHours> =
       span.startMs < span.endMs
-        ? await readHalfYears(files, EIA_FILES[fileKind], asked, { firstHalf, nowMs }, call)
+        ? await readHalfYears(
+            files,
+            needsWhole ? { ...kind, isWhole: () => true } : kind,
+            asked,
+            { firstHalf, nowMs },
+            call,
+          )
         : { results: new Map() };
     // A sub-region file has one demand column, with nothing adjusted in it.
     const basis = fileKind === 'BALANCE' ? 'eia_adjusted' : 'eia_as_reported';
@@ -349,7 +364,10 @@ export function createEiaService({ apiKey, budgets, pacers }: EiaDeps): EiaServi
       endMs: Math.min(Math.ceil(span.endMs / HOUR_MS) * HOUR_MS, data.apiEndMs(nowMs)),
     };
     const answers = regions.map((region) => {
-      const inFiles = regionInFiles(data, basis, region.key, read, span);
+      const aggregate = byRespondent.get(region.authority);
+      const inFiles: RegionFiles<Row> = aggregate
+        ? aggregateHours(read, span, call, { ...region, timeZone: aggregate.timeZone }, data)
+        : regionInFiles(data, basis, region.key, read, span);
       const { failed, tail } = inFiles;
       /** The hours to ask the API for: those past the files, and those of files that failed. */
       const wanted = [

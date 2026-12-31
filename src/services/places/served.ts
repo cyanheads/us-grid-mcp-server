@@ -11,6 +11,7 @@ import {
   findRegion,
   pointsIn,
   regionOf,
+  stateSubRegion,
   townLabel,
 } from './bundled-places.js';
 import type { CountyRow, Matched, RegionMatch, TownRow, UtilityRow } from './types.js';
@@ -19,6 +20,16 @@ import type { CountyRow, Matched, RegionMatch, TownRow, UtilityRow } from './typ
 export interface Served {
   region: RegionMatch;
   utilities: readonly string[];
+}
+
+/** A town or county identifies its zone only where one zone covers the state. */
+export function localZone(
+  served: readonly Served[],
+  state: string | undefined,
+): RegionMatch | undefined {
+  return state && served.length === 1 && served[0]?.region.authority === 'ISNE'
+    ? stateSubRegion(state)
+    : undefined;
 }
 
 const WORD_LIST = new Intl.ListFormat('en');

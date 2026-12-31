@@ -1,8 +1,8 @@
 /**
  * @fileoverview The hubs, zones, western load points, and interfaces that the operators publish
  * prices for. Kept by hand. Outside PJM, each returned a price without a key in every one of its
- * `marketTypes` for an hour in November or December 2026. A western load point has day-ahead prices
- * only where its utility is in CAISO's day-ahead market.
+ * `marketTypes` for an hour in November or December 2026. CAISO coverage changes over time.
+ * These samples describe the reference list, never the dates a caller can ask for.
  *
  * PJM's prices need a key, so its names come from the hub, zone, and interface list on its LMP model
  * page (https://www.pjm.com/markets-and-operations/energy/lmp-model-info), updated for 2026-12-16.

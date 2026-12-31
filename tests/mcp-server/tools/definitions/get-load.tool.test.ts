@@ -10,6 +10,8 @@ import { getLoadTool } from '@/mcp-server/tools/definitions/get-load.tool.js';
 import { restoreClockAfterEach } from '../../../helpers/clock.js';
 import { eiaFixture } from '../../../helpers/eia.js';
 import type { Site } from '../../../helpers/market.js';
+import { sent, siteWith } from '../../../helpers/nyiso.js';
+import { MIX, openSpp } from '../../../helpers/spp-portal.js';
 import { only, toldError } from '../../../helpers/surfaces.js';
 import { openTableStore, setCalendar } from '../../../helpers/table-store.js';
 import { checkedData, nyisoSite } from '../../../helpers/tool-sites.js';
@@ -608,6 +610,72 @@ describe('a region as people type or paste it', () => {
 });
 
 describe('a table stored beside the rows', () => {
+  it('keeps the NYISO forecast and error with EIA demand on both pages and in storage', async () => {
+    const start = '2026-11-10T05:00Z';
+    const end = '2026-11-10T07:00Z';
+    const key = 'NYIS:ZONJ';
+    // First two rows of NYISO's 20261110isolf.csv and corresponding EIA sub-region values.
+    const forecast = `"Time Stamp","Capitl","Centrl","Dunwod","Genese","Hud Vl","Longil","Mhk Vl","Millwd","N.Y.C.","North","West","NYISO"
+"11/10/2026 00:00",1107,1441,512,878,894,1718,682,217,4352,586,1365,13752
+"11/10/2026 01:00",1082,1408,495,854,864,1643,664,209,4185,583,1345,13332
+`;
+    const grid = openGrid(NOW, {
+      [HOSTS.nyiso]: siteWith({ '20261110isolf.csv': sent(forecast) }),
+      [HOSTS.eiaFiles]: eiaHost({
+        SUBREGION_2026_Jul_Dec: subRegionFile([{ key, start, end }])
+          .replace('277645', '4348')
+          .replace('277646', '4173'),
+      }),
+    });
+    const ask = { regions: [key], start, end, limit: 1 };
+    const first = loadIn(await grid.run(getLoadTool, ask));
+    expect(first.notice).not.toMatch(/different bases|no forecast/);
+    expect(first.next_offset).toBe(1);
+    const expected = [
+      { demand_mw: 4348, day_ahead_forecast_mw: 4352, latest_forecast_mw: 4352, error_mw: -4 },
+      { demand_mw: 4173, day_ahead_forecast_mw: 4185, latest_forecast_mw: 4185, error_mw: -12 },
+    ];
+    expect(only(first)).toMatchObject({
+      rows: [expected[0]],
+      summary: {
+        error_rows: 2,
+        mean_error_mw: -8,
+        mean_absolute_error_mw: 8,
+        minutes_covered: 120,
+      },
+      sources: [
+        { source: 'EIA', supplies: 'demand' },
+        { source: 'NYISO', basis: 'forecast' },
+      ],
+    });
+    const second = loadIn(await grid.run(getLoadTool, { ...ask, offset: 1 }));
+    expect(only(second).rows).toMatchObject([expected[1]]);
+    const store = openTableStore();
+    setCalendar(NOW);
+    const staged = await store.run(getLoadTool, { ...ask, stage: true });
+    const [table] = await store.bridge.describe(store.start());
+    expect(staged.structuredContent).toMatchObject({ dataset: { row_count: 2 } });
+    const result = await store.bridge.query(
+      store.start(),
+      `SELECT demand_mw, day_ahead_forecast_mw, latest_forecast_mw, error_mw FROM ${table?.name} ORDER BY interval_start`,
+      { limit: 2, offset: 0 },
+    );
+    expect(result.rows).toEqual(expected);
+  });
+
+  it('does not warn about EIA forecasts where SPP supplied the forecast', async () => {
+    const portal = openSpp(NOW, {
+      [`${MIX}/SPP/GenMix365_SPP.csv`]: () => new Response(null, { status: 403 }),
+    });
+    const grid = openGrid(NOW, { [HOSTS.spp]: portal.site, [HOSTS.eiaFiles]: eiaSite() });
+    const data = loadIn(await grid.run(getLoadTool, { regions: ['SWPP'], ...DAY, limit: 1 }));
+    expect(only(data).sources).toMatchObject([
+      { source: 'EIA', supplies: 'demand' },
+      { source: 'SPP', supplies: 'day-ahead forecast', basis: 'forecast' },
+    ]);
+    expect(data.notice).not.toMatch(/different bases|EIA's day-ahead forecast/);
+  });
+
   const ASK = { regions: ['New York', 'Zone J'], ...DAY, limit: 5 };
 
   it('has every row read, at the interval asked for', async () => {

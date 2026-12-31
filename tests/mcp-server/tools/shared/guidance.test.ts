@@ -12,7 +12,6 @@ import {
   noMarketGuidance,
   notAskedGuidance,
   priceNotCoveredGuidance,
-  realTimeOnlyGuidance,
   type SeriesQuestion,
   seriesGuidance,
   upstreamUnavailableGuidance,
@@ -68,6 +67,21 @@ describe('a series that is complete', () => {
 });
 
 describe('a series cut short', () => {
+  it.each([false, true])(
+    'gives a waiting caller the retry time before any rows (scan %s)',
+    (isScan) => {
+      const gaps = [
+        gap('2026-07-04T07:00Z', '2026-07-05T07:00Z', 'time_budget', { retryAfterSec: 179 }),
+      ];
+      expect(guide({ gaps, isScan })).toBe(
+        'CAISO could not be asked within this call. Send the same call again in 179 seconds.',
+      );
+      expect(guide({ gaps, isScan, hasRows: true })).toContain(
+        isScan ? 'finish the scan' : 'start set to that time',
+      );
+    },
+  );
+
   it.each(['time_budget', 'row_ceiling'] as const)(
     'by %s names the start of the rest',
     (reason) => {
@@ -451,12 +465,12 @@ describe('prices this server does not have', () => {
     );
   });
 
-  it('do not exist where there is no market, or no day-ahead one', () => {
+  it('distinguishes no market from a known point without day-ahead prices in a window', () => {
     expect(noMarketGuidance({ key: 'SOCO', name: 'Southern Company' })).toBe(
       'Southern Company (SOCO) has no locational market price. For its demand and fuel mix, call usgrid_get_load or usgrid_get_generation with regions ["SOCO"].',
     );
-    expect(realTimeOnlyGuidance({ hasRealTime: false })).toBe(
-      'This point has real-time prices only. Call again with market_type "real_time".',
+    expect(guide({ confirmed: true, asked: 'day_ahead' })).toBe(
+      'CAISO has no day-ahead prices for TH_SP15_GEN-APND in this window. Try another window or market_type "real_time".',
     );
   });
 });

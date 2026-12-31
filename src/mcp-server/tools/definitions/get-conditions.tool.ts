@@ -5,6 +5,8 @@
  */
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
+import { McpError } from '@cyanheads/mcp-ts-core/errors';
+import { eiaNotices } from '@/mcp-server/tools/shared/eia-notices.js';
 import {
   ALL_SOURCES_UNAVAILABLE,
   describeFailures,
@@ -12,6 +14,7 @@ import {
 } from '@/mcp-server/tools/shared/errors.js';
 import {
   hiddenPeakGuidance,
+  ISONE_ACCOUNT_TEXT,
   noMarketGuidance,
   notAskedGuidance,
   nothingNowGuidance,
@@ -213,7 +216,9 @@ const statusOutput = z
     as_of: z.string().optional().describe('When the operator posted it, in UTC.'),
     source: publisherOutput,
   })
-  .describe("The operator's stated condition. ERCOT and NYISO publish one.");
+  .describe(
+    "The operator's stated condition. ERCOT, NYISO and the registered ISO-NE service publish one.",
+  );
 
 const reportOutput = sourceOutput
   .pick({ source: true, report: true, url: true, supplies: true })
@@ -286,7 +291,7 @@ async function readPrices(
   return new Map(found.flat());
 }
 
-type StatusRead = { failed: FailedRead } | { status: OperatorStatus };
+type StatusRead = { failed: FailedRead; refused: boolean } | { status: OperatorStatus };
 
 /** Each operator's status. One that publishes none, or isn't in use, has no entry. */
 async function readStatuses(
@@ -302,7 +307,15 @@ async function readStatuses(
       try {
         return [[market, { status: await reading }]];
       } catch (error) {
-        return [[market, { failed: failedRead(error, call) }]];
+        return [
+          [
+            market,
+            {
+              failed: failedRead(error, call),
+              refused: error instanceof McpError && error.data?.reason === 'key_rejected',
+            },
+          ],
+        ];
       }
     }),
   );
@@ -365,7 +378,7 @@ function toHead(question: SeriesQuestion): BlockHead {
 const lastRow = <Row extends Interval>({ segments }: Series<Row>): Row | undefined =>
   segments.at(-1)?.rows.at(-1);
 
-/** Who gave the numbers. In an operator's segment, every report is the operator's. */
+/** The primary publisher comes before supplemental forecasts. */
 const publisherOf = ({ segments }: Series<Interval>): SourceId | undefined =>
   segments.at(-1)?.sources[0]?.source;
 
@@ -488,9 +501,11 @@ function toStatus(market: OperatorId | undefined, read: StatusRead | undefined):
     const isLate = reason === 'time_budget';
     return {
       outcome: isLate ? 'partial' : 'upstream_unavailable',
-      guidance: isLate
-        ? notAskedGuidance(market, retryAfterSec)
-        : upstreamUnavailableGuidance(market),
+      guidance: read.refused
+        ? ISONE_ACCOUNT_TEXT
+        : isLate
+          ? notAskedGuidance(market, retryAfterSec)
+          : upstreamUnavailableGuidance(market),
       ...(retryAfterSec !== undefined && { retry_after_seconds: retryAfterSec }),
     };
   }
@@ -499,7 +514,7 @@ function toStatus(market: OperatorId | undefined, read: StatusRead | undefined):
     outcome: 'ok',
     condition,
     ...(emergencyLevel !== undefined && { emergency_level: emergencyLevel }),
-    as_of: utcIso(asOfMs),
+    ...(asOfMs !== undefined && { as_of: utcIso(asOfMs) }),
     source: market,
   };
 }
@@ -555,7 +570,7 @@ function regionOutcome(outcomes: readonly BlockOutcome[]): Exclude<BlockOutcome,
 
 export const getConditionsTool = tool('usgrid_get_conditions', {
   description:
-    "Report current grid conditions for one or more regions: latest demand against forecast, today's expected peak, generation by fuel, latest real-time and day-ahead hub prices, and the operator's status where published. Each block has its own time and source, because one can be older than another.",
+    "Report current grid conditions for one or more regions: latest demand against forecast, today's expected peak, generation by fuel, latest real-time and day-ahead hub prices, and the operator's status where published. Check the source and time of each block. One can be older than another, and a status may have no posting time.",
   annotations: { readOnlyHint: true, openWorldHint: true },
   enrichment: { notice: dataEnrichment.notice },
   errors: [ALL_SOURCES_UNAVAILABLE],
@@ -578,7 +593,7 @@ export const getConditionsTool = tool('usgrid_get_conditions', {
     const nowMs = Date.now();
     const { deferred, processed } = splitItems(input.regions);
     const items = wholeAuthorities(
-      await resolveRegions(processed, call),
+      await resolveRegions(processed, call, 'conditions'),
       (whole, part) =>
         `Conditions are for all of ${whole}. usgrid_get_load has demand for ${part}.`,
     );
@@ -658,6 +673,16 @@ export const getConditionsTool = tool('usgrid_get_conditions', {
       throw ctx.fail('all_sources_unavailable', message, data, { literals });
     }
     const notices = [
+      ...eiaNotices(
+        regions.flatMap(({ key }) => [
+          {
+            key,
+            demandOnly: foundFor(demand, key).series,
+            generation: foundFor(generation, key).series,
+          },
+          { key, demandOnly: foundFor(days, key).series },
+        ]),
+      ),
       ...chargingNotices(
         regions.flatMap((region) =>
           [demand, days].map((found) => ({ region, series: foundFor(found, region.key).series })),

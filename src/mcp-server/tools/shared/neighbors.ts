@@ -5,7 +5,9 @@
  */
 
 import { z } from '@cyanheads/mcp-ts-core';
+import { byRespondent } from '@/services/eia/aggregates.js';
 import { isFarApart } from '@/services/eia/unfiled.js';
+import { hourlyLoad } from '@/services/grid/intervals.js';
 import { endOf, hourOf } from '@/services/grid/series.js';
 import type {
   FlowSeries,
@@ -138,7 +140,9 @@ function summarize({ mw }: NeighborFlows) {
 
 /** Hours whose flows, all of them known, add up to something far from the net interchange read. */
 function hoursApart({ baseMs, neighbors }: FlowSeries, loads: readonly LoadRow[]): number {
-  return loads.filter(({ netInterchangeMw, startMs }) => {
+  const hourly = hourlyLoad(loads.filter(({ netInterchangeMw }) => netInterchangeMw !== undefined));
+  return hourly.filter(({ netInterchangeMw, startMs, lengthSec }) => {
+    if (lengthSec !== 3600) return false;
     const listed = neighbors.filter((own) => own.startMs <= startMs && startMs < own.endMs);
     if (netInterchangeMw === undefined || listed.length === 0) return false;
     // A flow without a figure makes the sum NaN, which is never far from anything.
@@ -185,7 +189,9 @@ export function toNeighborResult(
   if (!flows) {
     return {
       neighbor_outcome: 'no_data',
-      neighbor_guidance: wholeAuthorityFlowsGuidance(regionText({ key: region.authority })),
+      neighbor_guidance: byRespondent.has(region.authority)
+        ? 'Neighbor flows are available for individual balancing authorities only. Choose one from usgrid_list_reference with topic "regions".'
+        : wholeAuthorityFlowsGuidance(regionText({ key: region.authority })),
     };
   }
   const { baseMs } = flows;

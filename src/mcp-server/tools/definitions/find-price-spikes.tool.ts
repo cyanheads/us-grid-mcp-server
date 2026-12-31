@@ -17,7 +17,6 @@ import {
   type EventContext,
   readContext,
 } from '@/mcp-server/tools/shared/event-context.js';
-import { realTimeOnlyGuidance } from '@/mcp-server/tools/shared/guidance.js';
 import {
   closeWindow,
   MARKET_TYPES,
@@ -29,6 +28,7 @@ import {
   priceWindows,
   toPriceFields,
 } from '@/mcp-server/tools/shared/prices.js';
+import { foundFor } from '@/mcp-server/tools/shared/regions.js';
 import { renderSections } from '@/mcp-server/tools/shared/render.js';
 import {
   findTargets,
@@ -327,7 +327,7 @@ function ruleText({ direction, threshold }: Asked, { byHour }: PriceScan): strin
 
 function noneFoundText({ direction, threshold }: Asked): string {
   const [past, change] = direction === 'high' ? ['above', 'lower'] : ['below', 'higher'];
-  return `No interval was at or ${past} ${threshold} USD/MWh. most_extreme is the closest. Send a ${change} threshold, or none for the most extreme 1% of intervals.`;
+  return `No interval was at or ${past} ${threshold} USD/MWh. most_extreme is the closest. Send a ${change} threshold, or omit it for the most extreme 1% of intervals, at least 12 when available, plus ties.`;
 }
 
 /** Names what a scan covers. It starts with a whole ID, which says how far back ERCOT goes. */
@@ -367,6 +367,7 @@ function pageResult(
   const { next_start, ...details } = outcomeDetails({
     asked: asked.market_type,
     id: scannedText(leads),
+    confirmed: leads.every((point) => !point.unconfirmed),
     isScan: true,
     series,
     source: operator.id,
@@ -509,21 +510,11 @@ async function answer(
   asked: Asked,
   { limit, offset }: Paging,
   call: CallScope,
+  western: { ids: string[]; read?: ReturnType<OperatorModule['prices']> },
 ): Promise<Answer> {
-  const { extras, leads, operator, requested } = target;
+  const { extras, leads, operator } = target;
   const { include_context, market_type: type } = asked;
   const { timeZone } = operator;
-  if (!leads.some(({ marketTypes }) => marketTypes.includes(type))) {
-    const head = toHead(requested, operator, type);
-    return {
-      notices: [],
-      result: {
-        ...head,
-        outcome: 'no_data',
-        guidance: realTimeOnlyGuidance({ hasRealTime: false }),
-      },
-    };
-  }
   const { end } = asked;
   const isDefault = asked.start === undefined && end === undefined;
   const start = isDefault
@@ -533,7 +524,23 @@ async function answer(
   if (open?.kind !== 'range') throw new Error('A scan needs a window.');
 
   const scope = include_context ? holdBack(call, CONTEXT_RESERVE_MS) : call;
-  const read = await scanMarket(target, asked, open, scope);
+  /**
+   * Western points have separate rankings and can share a day-ahead request for up to 31 days.
+   * Each scan has just one lead, so its row share fits in memory without a split.
+   */
+  const [point] = leads;
+  let read: PriceScan;
+  if (type === 'day_ahead' && point?.type === 'western_load_point') {
+    western.read ??= operator.prices(western.ids, type, open, scope);
+    const series = foundFor(await western.read, point.id);
+    read = scanPrices(new Map([[point.id, series]]), {
+      direction: asked.direction,
+      leads: [point.id],
+      window: open,
+    });
+  } else {
+    read = await scanMarket(target, asked, open, scope);
+  }
   const last = read.intervals.at(-1);
   const { gaps, window } =
     type === 'day_ahead' && end === undefined
@@ -584,7 +591,7 @@ function eventPages(answers: readonly Answer[], { limit, offset }: Paging): Page
 
 export const findPriceSpikesTool = tool('usgrid_find_price_spikes', {
   description:
-    'Find when and where wholesale prices were most extreme, without naming an hour or a location. Scans the main hubs and load zones of each market over a window and returns events with their peak price, every scanned location\'s price at that moment, and demand and generation for that hour and the hour before. Without a threshold the events are the most extreme 1% of the window\'s own intervals, so a calm window has them too. Set only_named to true to scan only the places in where. Set direction to "low" for the lowest prices; for time spent below zero at one location, usgrid_get_prices has it in its summary.',
+    'Find when and where wholesale prices were most extreme, without naming an hour or a location. Scans the main hubs and load zones of each market over a window and returns events with their peak price, every scanned location\'s price at that moment, and demand and generation for that hour and the hour before. Without a threshold the scan keeps the most extreme 1% of intervals, at least 12 when available, plus ties. Even a calm window can have events. Set only_named to true to scan only the places in where. Set direction to "low" for the lowest prices; for time spent below zero at one location, usgrid_get_prices has it in its summary.',
   annotations: { readOnlyHint: true, openWorldHint: true },
   enrichment: {
     notice: z.string().optional().describe('What to know before using these events.'),
@@ -624,7 +631,7 @@ export const findPriceSpikesTool = tool('usgrid_find_price_spikes', {
       .number()
       .optional()
       .describe(
-        "Price in USD/MWh that an interval has to reach: at least this for high, at most this for low. Without it, the most extreme 1% of intervals are kept, and never fewer than 12. Where a window has hourly prices and shorter ones, as MISO's does up to today, they are then ranked by clock hour.",
+        "Price in USD/MWh that an interval has to reach: at least this for high, at most this for low. Without it, the scan keeps the most extreme 1% of intervals, at least 12 when available, plus ties. Where a window has hourly prices and shorter ones, as MISO's does up to today, they are then ranked by clock hour.",
       ),
     include_context: z
       .boolean()
@@ -670,12 +677,21 @@ export const findPriceSpikesTool = tool('usgrid_find_price_spikes', {
     const { deferred, processed } = splitItems(input.where);
     const entries = await findTargets(processed, input.only_named, call);
     const scope = splitRows(call, entries.filter(({ unpriced }) => !unpriced).length);
+    const western = {
+      ids: entries.flatMap((entry) =>
+        entry.unpriced
+          ? []
+          : entry.leads
+              .filter((point) => point.type === 'western_load_point')
+              .map((point) => point.id),
+      ),
+    };
     const answers = await Promise.all(
       entries.map(
         async (entry): Promise<Answer> =>
           entry.unpriced
             ? { notices: [], result: entry.unpriced }
-            : answer(entry, input, paging, scope),
+            : answer(entry, input, paging, scope, western),
       ),
     );
 

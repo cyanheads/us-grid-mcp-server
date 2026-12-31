@@ -727,13 +727,23 @@ export function toLocation(
   };
 }
 
+/** Aggregate file hours can be missing a member whose other hours are present. */
+export const missingAuthoritiesOutput = z
+  .array(z.string())
+  .optional()
+  .describe(
+    'Balancing authorities missing from this sum within their reporting spans. EIA aggregate API rows do not identify missing members.',
+  );
+
 export const regionOutput = z
   .object({
     id: z
       .string()
-      .describe('EIA authority code, with a sub-region code after a colon. Works as input.'),
+      .describe(
+        'A balancing authority, sub-region or aggregate ID, such as PJM, PJM:CE, EIA:FLA or US48. Works as input.',
+      ),
     name: z.string().describe('Name of the region.'),
-    authority: z.string().describe('EIA code of the balancing authority.'),
+    authority: z.string().describe('EIA respondent code of the balancing authority or aggregate.'),
     sub_region: z.string().optional().describe('EIA code of the sub-region within the authority.'),
     sub_region_name: z.string().optional().describe('Name of the sub-region.'),
     timezone: z.string().describe('Clock that a bare date and local times use.'),

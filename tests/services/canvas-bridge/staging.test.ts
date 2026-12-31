@@ -362,6 +362,7 @@ describe('a table of demand', () => {
       ['error_mw', 'DOUBLE'],
       ['net_interchange_mw', 'DOUBLE'],
       ['estimated', 'BOOLEAN'],
+      ['missing_authorities', 'VARCHAR'],
       ['source', 'VARCHAR'],
       ['basis', 'VARCHAR'],
       ['revision', 'VARCHAR'],
@@ -459,6 +460,7 @@ const ARIZONA_MIX: GenerationRow[] = [
     startMs: utc('2026-12-03T15:00Z'),
     lengthSec: 3600,
     eiaTotalMw: 9_000,
+    emissions: { pounds: 12_000_000, positiveMwh: 12_000 },
     importsMw: 1342,
     mw: {
       coal: 985,
@@ -510,12 +512,19 @@ describe('a table of generation', () => {
       imports_mw: null,
       total_mw: 2921,
       eia_total_mw: null,
+      co2_tonnes: null,
+      co2_lb_per_mwh: null,
+      missing_authorities: null,
       source: 'NYISO',
       basis: 'market_result',
       revision: 'not_stated',
     });
     // Imports stand beside the total, never in it.
     expect(second).toMatchObject({ imports_mw: 1342, total_mw: 11_557, eia_total_mw: 9_000 });
+    expect(second).toMatchObject({
+      co2_tonnes: expect.closeTo(5443.10844, 5),
+      co2_lb_per_mwh: 1000,
+    });
   });
 });
 

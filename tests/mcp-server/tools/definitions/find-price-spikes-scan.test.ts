@@ -271,7 +271,7 @@ describe('a scan that finds no event', () => {
       scanned: { minutes_covered: 4_320, minutes_expected: 4_320 },
     });
     expect(market.guidance).toBe(
-      'No interval was at or above 900.01 USD/MWh. most_extreme is the closest. Send a lower threshold, or none for the most extreme 1% of intervals.',
+      'No interval was at or above 900.01 USD/MWh. most_extreme is the closest. Send a lower threshold, or omit it for the most extreme 1% of intervals, at least 12 when available, plus ties.',
     );
   });
 
@@ -283,6 +283,7 @@ describe('a scan that finds no event', () => {
     expect(market.most_extreme).toMatchObject({ location_id: 'CAPITL', price: 30 });
     expect(market.guidance).toContain('No interval was at or below 0 USD/MWh.');
     expect(market.guidance).toContain('Send a higher threshold');
+    expect(market.guidance).toContain('at least 12 when available, plus ties');
   });
 
   it("isn't what is said of a window without prices, threshold or not", async () => {
@@ -560,6 +561,7 @@ describe('a scan of the named places alone', () => {
 
   it.each([
     ['one zone under two names', ['Zone J', 'New York City'], ['N.Y.C.']],
+    ['the published name of Zone F', ['Capital (Zone F)'], ['CAPITL']],
     ['two zones, in the market’s order', ['Long Island', 'Zone J'], ['N.Y.C.', 'LONGIL']],
     ['the zones of a utility', ['Con Edison'], ['MILLWD', 'DUNWOD', 'N.Y.C.']],
     [

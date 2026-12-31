@@ -153,8 +153,10 @@ export function readText(text: string, answer: Answer): Reading {
   const whole = named(text) ?? (bare === text ? undefined : named(bare));
   if (whole) return whole;
   const inMarket = readMarket(bare);
-  // What a name ends in can look like an aside: `NYISO West zone (Zone A)`.
-  if (inMarket?.market && answer(inMarket.name)) return { ...inMarket, text };
+  // Protect a bracketed zone from being stripped as an aside. A trailing country comes off first.
+  if (inMarket?.market && text.endsWith(')') && answer(inMarket.name)) {
+    return { ...inMarket, text };
+  }
   const local = withoutExtras(text);
   if (local !== undefined && (!looksLikeId(local) || placeWithId(local))) {
     return readText(tidyText(local), answer);

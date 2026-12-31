@@ -472,7 +472,9 @@ describe('a search', () => {
       'SOCO county',
       'TVA county',
       // Georgia, Vermont.
+      '.Z.VERMONT city',
       'ISNE city',
+      'ISNE:4003 city',
     ]);
   });
 

@@ -17,6 +17,9 @@ type Row = [text: string, price: string, region: string, found: readonly string[
 const ZONE_J = ['NYISO:N.Y.C.', 'region NYIS:ZONJ', ['N.Y.C.', 'NYIS:ZONJ']] as const;
 
 const BESIDE_A_MARKET: Row[] = [
+  ['NYISO Capital (Zone F)', 'NYISO:CAPITL', 'region NYIS:ZONF', ['CAPITL', 'NYIS:ZONF']],
+  ['Capital (Zone F), NYISO', 'NYISO:CAPITL', 'region NYIS:ZONF', ['CAPITL', 'NYIS:ZONF']],
+  ['NYISO:Central (Zone C)', 'NYISO:CENTRL', 'region NYIS:ZONC', ['CENTRL', 'NYIS:ZONC']],
   ['NYISO Zone J', ...ZONE_J],
   ['Zone J, NYISO', ...ZONE_J],
   ['Zone J NYISO', ...ZONE_J],
@@ -69,6 +72,21 @@ describe.each([
 });
 
 describe('the whole grid of', () => {
+  it.each(['CAISO', 'ERCOT', 'ISO NE', 'MISO', 'NYISO', 'PJM', 'SPP'])(
+    '%s with a country suffix still names the market',
+    async (market) => {
+      const places = openPlaces();
+      for (const want of ['region', 'price'] as const) {
+        const plain = await places.resolve(market, want);
+        expect(plain.kind).not.toBe('not_found');
+        for (const suffix of [', USA', ' U.S.', ', United States', ', United States of America']) {
+          expect(await places.resolve(market + suffix, want)).toEqual(plain);
+        }
+      }
+      expect(places.asked()).toEqual([]);
+    },
+  );
+
   it.each([
     ['the ERCOT grid', 'ERCOT', 'ERCO'],
     ['Texas power grid', 'Texas', 'ERCO'],
@@ -142,6 +160,28 @@ describe('Mid-Columbia', () => {
 });
 
 describe('a search', () => {
+  it('offers the Central EIA region alongside its namesake utilities and towns', async () => {
+    const places = openPlaces();
+    const result = await places.resolve('Central', 'region');
+    expect(result).toMatchObject({
+      kind: 'ambiguous',
+      candidates: expect.arrayContaining([
+        expect.objectContaining({ id: 'EIA:CENT' }),
+        expect.objectContaining({ id: 'ISNE', utilities: ['Central Maine Power Co'] }),
+        expect.objectContaining({ id: 'Central, LA' }),
+      ]),
+    });
+    expect(places.asked()).toEqual([]);
+  });
+
+  it('distinguishes a market from the neighboring interface named after it', async () => {
+    const places = openPlaces();
+    expect(brief(await places.resolve('PJM', 'region'))).toBe('region PJM');
+    expect(brief(await places.resolve('NYISO:PJM', 'price'))).toBe('NYISO:PJM');
+    const filtered = await places.search('PJM interface', { market: 'PJM' });
+    expect(filtered.matches.map(({ id }) => id)).toEqual(['WEST INT HUB']);
+  });
+
   it('has the location that prices a name, where that goes by another name', async () => {
     const { matches } = await openPlaces().search('NV Energy', { market: 'CAISO' });
     expect(matches).toMatchObject([
@@ -171,6 +211,22 @@ describe('a node with its market in front', () => {
 `);
   const open = () =>
     openPlaces({ disabled: ['CAISO', 'ERCOT', 'ISO-NE', 'MISO'], sites: { 'spp.org': LIST } });
+
+  it('takes SPP hub for the bundled hubs, even when a node includes that word', async () => {
+    const places = open();
+    places.sites['spp.org'] =
+      csv(`Interval,GMTIntervalEnd,Settlement Location,Pnode,LMP,MLC,MCC,MEC,BAA
+12/23/2026 23:00:00,12/24/2026 05:00:00,NPPD.HUB.PY2018,NPPD.HUB.PY2018,6.5938,-1.7808,-9.0046,17.3792,SPP
+`);
+    expect(brief(await places.resolve('SPP hub', 'price'))).toBe(
+      'one of SPPNORTH_HUB, SPPSOUTH_HUB, SWPW_HUB',
+    );
+    expect(places.asked()).toEqual([]);
+    expect(brief(await places.resolve('SPP West hub', 'price'))).toBe('SPP:SWPW_HUB');
+    for (const text of ['SPP NPPD.HUB.PY2018', 'SPP:NPPD.HUB.PY2018']) {
+      expect(brief(await places.resolve(text, 'price'))).toBe('SPP:NPPD.HUB.PY2018');
+    }
+  });
 
   it('is looked for in that market’s list, by the rest of the text', async () => {
     const places = open();

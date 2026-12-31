@@ -7,6 +7,8 @@
 import type { CallScope, LocationRecord, OperatorId } from '@/services/grid/types.js';
 import { OPERATOR_IDS } from '@/services/operators/operator-ids.js';
 import {
+  aggregateId,
+  aggregateNamed,
   authorityNote,
   citiesNamed,
   countiesNamed,
@@ -44,12 +46,14 @@ import {
   regionOfPoint,
   withNote,
 } from './candidates.js';
+import { TRADING_POINTS } from './data/trading-points.data.js';
 import type { NodeIndex } from './node-index.js';
-import { tidyText } from './normalize.js';
+import { compactName, tidyText } from './normalize.js';
 import { isTooShort, type Reading } from './reading.js';
 import {
   authoritiesIn,
   list,
+  localZone,
   marketsIn,
   matchedTown,
   readCounties,
@@ -84,6 +88,9 @@ type Found = Awaited<ReturnType<PlaceResolver['search']>>;
 
 /** These lists also have nodes in other authorities' areas, and don't say which. */
 const LISTS_ACROSS_AREAS: ReadonlySet<OperatorId> = new Set(['CAISO', 'SPP']);
+
+/** A neighboring market can be part of a point's own name, as in NYISO's PJM interface. */
+const pointsByName = Map.groupBy(TRADING_POINTS, (point) => compactName(point.name));
 
 /** The area to show beside a location, when it is known. */
 function knownRegionOf(point: LocationRecord): RegionMatch | undefined {
@@ -217,9 +224,22 @@ const cityAreaMatches = (rows: readonly CityRow[]): PlaceMatch[] =>
 const servedMatches = (served: readonly Served[], matched: Matched): PlaceMatch[] =>
   served.map(({ region, utilities }) => regionMatch(region, matched, utilities));
 
+function localMatches(rows: readonly CountyRow[], state: string, matched: Matched): PlaceMatch[] {
+  const { served, note } = readCounties(rows);
+  const zone = localZone(served, state);
+  const areas = servedMatches(served, matched);
+  if (!zone) return areas;
+  const region = withNote(zone, note);
+  return [
+    ...pointsIn(zone).map((point) => ({ ...pointMatch(point, matched), region })),
+    regionMatch(region, matched),
+    ...areas,
+  ];
+}
+
 const countyMatches = (rows: readonly CountyRow[]): PlaceMatch[] =>
   rows.flatMap((row) =>
-    servedMatches(readCounties([row]).served, {
+    localMatches([row], row.state, {
       matchedName: countyLabel(row),
       matchedOn: 'county',
     }),
@@ -229,7 +249,7 @@ const countyMatches = (rows: readonly CountyRow[]): PlaceMatch[] =>
 const townMatches = (rows: readonly TownRow[]): PlaceMatch[] =>
   rows
     .filter(({ name, state }) => !citiesNamed(name).some((city) => city.state === state))
-    .flatMap((town) => servedMatches(readCounties(town.counties).served, matchedTown(town)));
+    .flatMap((town) => localMatches(town.counties, town.state, matchedTown(town)));
 
 const utilityMatches = (rows: readonly UtilityRow[]): PlaceMatch[] =>
   readUtilities(rows).flatMap((served) =>
@@ -337,15 +357,41 @@ export function createPlaceSearch({
   }
 
   return async (typed, filter, call) => {
-    const { market, name, prefix, text } = read(tidyText(typed));
+    const tidy = tidyText(typed);
+    const aggregate = aggregateId(tidy);
+    if (aggregate) {
+      const matched = regionMatch(aggregate, {
+        matchedName: tidy,
+        matchedOn: tidy.toUpperCase() === aggregate.key ? 'id' : 'alias',
+      });
+      return { matches: keep([matched], filter.market, filter.types), notChecked: [] };
+    }
+    const { market, name, prefix, text } = read(tidy);
     if (isTooShort(text)) return { matches: [], notChecked: [] };
     const found = await find(
       { name, ...(prefix !== undefined && { prefix }) },
       { ...(market !== undefined && { market }), ...filter },
       call,
     );
+    if (!prefix && !market && !filter.market && !filter.types) {
+      const area = aggregateNamed(name);
+      if (area) {
+        const extra = regionMatch(area, { matchedName: name, matchedOn: 'alias' });
+        const first = ['FLA', 'TEN', 'NW', 'MIDW', 'CAR', 'SE', 'SW'].includes(area.authority);
+        return { ...found, matches: first ? [extra, ...found.matches] : [...found.matches, extra] };
+      }
+    }
     // `SPP South Hub Gen` can be all of a node's name.
-    const isWhole = prefix !== undefined || market === undefined;
-    return isWhole || found.matches.length > 0 ? found : find({ name: text }, filter, call);
+    if (prefix !== undefined || market === undefined) return found;
+    const full = pointsByName.get(compactName(text));
+    if (full) {
+      const matches = keep(
+        [...nodeMatches(full, 'node_name'), ...found.matches],
+        filter.market,
+        filter.types,
+      );
+      if (matches.length > 0) return { ...found, matches };
+    }
+    return found.matches.length > 0 ? found : find({ name: text }, filter, call);
   };
 }

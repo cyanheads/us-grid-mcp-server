@@ -76,7 +76,11 @@ export interface PlaceMatch extends Matched {
 }
 
 export interface PlaceResolver {
-  resolve(text: string, want: 'price' | 'region', call: CallScope): Promise<Resolution>;
+  resolve(
+    text: string,
+    want: 'price' | 'region' | 'conditions',
+    call: CallScope,
+  ): Promise<Resolution>;
   /** Every match from every step. `notChecked` names markets whose location list couldn't be loaded. */
   search(
     text: string,

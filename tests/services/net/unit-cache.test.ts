@@ -478,7 +478,7 @@ describe('readUnits', () => {
   it('leaves a hole where the source failed, and reads on', async () => {
     stopClock(START);
     const results = await readUnits(startCall().call, UNITS.slice(0, 3), 1, async (unit) => {
-      if (unit === '12-02') throw serviceUnavailable('503', { retryAfter: '120' });
+      if (unit === '12-02') throw serviceUnavailable('503', { retryAfter: 120 });
       return unit;
     });
     expect(results).toEqual([
