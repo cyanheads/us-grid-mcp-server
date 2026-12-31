@@ -6,7 +6,7 @@
     "url": "https://github.com/cyanheads/us-grid-mcp-server",
     "source": "github"
   },
-  "version": "0.2.0",
+  "version": "0.2.1",
   "remotes": [
     {
       "type": "streamable-http",
@@ -19,7 +19,7 @@
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@cyanheads/us-grid-mcp-server",
       "runtimeHint": "npx",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "environmentVariables": [
         {
           "name": "ISONE_USERNAME",
@@ -87,7 +87,7 @@
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@cyanheads/us-grid-mcp-server",
       "runtimeHint": "npx",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "environmentVariables": [
         {
           "name": "ISONE_USERNAME",
