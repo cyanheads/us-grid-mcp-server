@@ -8,7 +8,7 @@
 import type { AnyToolDefinition } from '@cyanheads/mcp-ts-core';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { onTestFinished, vi } from 'vitest';
-import type { ServerConfig } from '@/config/server-config.js';
+import { inputHandling, type ServerConfig } from '@/config/server-config.js';
 import {
   disposeGridService,
   type GridService,
@@ -128,7 +128,8 @@ export function openGrid(
           changes,
         ),
       ),
-    run: async (tool, input) => surfacesOf(await settle(runToolContract(tool, input))),
+    run: async (tool, input) =>
+      surfacesOf(await settle(runToolContract(tool, input, { input: inputHandling }))),
   };
   return grid;
 }

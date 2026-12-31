@@ -15,7 +15,7 @@ import { restoreClockAfterEach, stopClock, utc } from '../../helpers/clock.js';
 import { price, series } from '../../helpers/series.js';
 import { openTableStore, type TableStore } from '../../helpers/table-store.js';
 
-// DuckDB takes its clock from here once, when its first query runs.
+// Keep the host outside UTC to catch any dependence on its zone.
 beforeAll(() => vi.stubEnv('TZ', 'America/Los_Angeles'));
 afterAll(() => vi.unstubAllEnvs());
 restoreClockAfterEach();
@@ -166,10 +166,10 @@ describe('a statement', () => {
 
   it('compares interval_start with a time that has a zone as the tool describes, on any machine', async () => {
     const { store, table } = await openDay();
-    // `now()` is such a time. Without the last words, the machine's own zone would count.
+    // `now()` also includes a zone.
     const page = await ask(
       store,
-      `SELECT price FROM ${table} WHERE interval_start = TIMESTAMPTZ '2026-11-01 06:00:00+00' AT TIME ZONE 'UTC'`,
+      `SELECT price FROM ${table} WHERE interval_start = TIMESTAMPTZ '2026-11-01 06:00:00+00'`,
     );
     expect(hours(page)).toEqual([2]);
   });

@@ -3,8 +3,8 @@
  * @module tests/index
  */
 
-import { DuckDBInstance } from '@duckdb/node-api';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
+import { openTableStore } from './helpers/table-store.js';
 
 /** The zone the process had at each start of the server. */
 const zonesAtStart = vi.hoisted((): (string | undefined)[] => []);
@@ -20,19 +20,16 @@ beforeAll(async () => {
 });
 afterAll(() => vi.unstubAllEnvs());
 
-it('puts the process on UTC, whatever zone the machine is in', () => {
-  expect(zonesAtStart).toEqual(['UTC']);
+it('leaves the host time zone unchanged', () => {
+  expect(zonesAtStart).toEqual(['America/Los_Angeles']);
 });
 
-// Bun keeps the change to itself, so there now() needs the form that the description of `sql` gives.
-it.skipIf('bun' in process.versions)(
-  'and DuckDB with it on Node, so that now() can be compared with stored times',
-  async () => {
-    const connection = await (await DuckDBInstance.create()).connect();
-    const reader = await connection.runAndReadAll(
-      "SELECT TIMESTAMP '2026-11-01 06:00:00' = TIMESTAMPTZ '2026-11-01 06:00:00+00' AS same",
-    );
-    expect(reader.getRowObjects()).toEqual([{ same: true }]);
-    connection.closeSync();
-  },
-);
+it('compares stored times with zoned times in UTC on both runtimes', async () => {
+  const store = openTableStore();
+  const ctx = store.start();
+  const canvas = await store.canvas?.acquire(undefined, ctx);
+  const result = await canvas?.query(
+    "SELECT TIMESTAMP '2026-11-01 06:00:00' = TIMESTAMPTZ '2026-11-01 06:00:00+00' AS same",
+  );
+  expect(result?.rows).toEqual([{ same: true }]);
+});

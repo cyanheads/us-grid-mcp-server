@@ -5,7 +5,12 @@
  */
 
 import { createApp } from '@cyanheads/mcp-ts-core';
-import { canvasProvider, getServerConfig, isStagingEnabled } from '@/config/server-config.js';
+import {
+  canvasProvider,
+  getServerConfig,
+  inputHandling,
+  isStagingEnabled,
+} from '@/config/server-config.js';
 import { allTools } from '@/mcp-server/tools/index.js';
 import { initCanvasBridge } from '@/services/canvas-bridge/canvas-bridge.js';
 import { disposeGridService, initGridService } from '@/services/grid/grid-service.js';
@@ -18,12 +23,6 @@ if (canvasProvider() === undefined) {
   process.env.CANVAS_PROVIDER_TYPE = 'duckdb';
 }
 
-/**
- * DuckDB compares the stored UTC times with `now()` in the host's time zone, and takes it from here
- * when it first loads. Bun doesn't pass the change on, so there the host has to be on UTC.
- */
-process.env.TZ = 'UTC';
-
 const stagingAdvice = isStagingEnabled()
   ? 'For analysis over many rows set stage to true, then use usgrid_dataframe_describe and usgrid_dataframe_query. '
   : '';
@@ -32,6 +31,7 @@ await createApp({
   name: 'us-grid-mcp-server',
   title: 'us-grid-mcp-server',
   tools: allTools,
+  input: inputHandling,
   skills: 'skills',
   sessionMode: 'stateless',
   // Sends nothing unless the user sets MCP_USAGE_REPORTING=true.

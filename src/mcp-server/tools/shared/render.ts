@@ -20,10 +20,7 @@ function isPlain(value: unknown): boolean {
 
 /** A source's text for a table cell, which would end at a line break. */
 export function toCell(text: string): string {
-  return text
-    .split(/\r\n|\r|\n/)
-    .map(escapeMarkdownInline)
-    .join('<br>');
+  return text.split('\n').map(escapeMarkdownInline).join('<br>');
 }
 
 /** `write` escapes one text. A list item, unlike a cell, can hold line breaks as they are. */

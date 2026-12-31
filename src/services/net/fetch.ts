@@ -423,15 +423,6 @@ export interface FailedRead {
   retryAfterSec?: number;
 }
 
-/** `Retry-After` is seconds or a date. */
-function retrySeconds(value: unknown): number | undefined {
-  if (value === undefined) return;
-  const text = String(value).trim();
-  const seconds = text === '' ? Number.NaN : Number(text);
-  const wait = Number.isNaN(seconds) ? (Date.parse(text) - Date.now()) / 1000 : seconds;
-  return Number.isFinite(wait) ? Math.max(1, Math.ceil(wait)) : undefined;
-}
-
 /**
  * Turns what a read threw into a gap's reason: the call ran out of time, or the source failed.
  * Throws the error again, untouched, when it is neither: the caller left, or this server has a bug.
@@ -446,9 +437,9 @@ export function failedRead(error: unknown, call: CallScope): FailedRead {
     return { reason: 'time_budget' };
   }
   if (!isTimeout && (code === undefined || !SOURCE_FAILURES.has(code))) throw error;
-  const retryAfterSec = retrySeconds(data?.retryAfter);
+  const wait = data?.retryAfter;
   return {
     reason: 'upstream_unavailable',
-    ...(retryAfterSec !== undefined && { retryAfterSec }),
+    ...(typeof wait === 'number' && { retryAfterSec: Math.max(1, wait) }),
   };
 }

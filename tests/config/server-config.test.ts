@@ -8,6 +8,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const NAMES = [
   'EIA_API_KEY',
+  'ISONE_USERNAME',
+  'ISONE_PASSWORD',
   'PJM_API_KEY',
   'USGRID_DISABLED_MARKETS',
   'USGRID_DATAFRAME_DROP_ENABLED',
@@ -57,6 +59,13 @@ describe('getServerConfig', () => {
     expect(await parse({ EIA_API_KEY: ' abc123\n', PJM_API_KEY: 'def456 ' })).toMatchObject({
       eiaApiKey: 'abc123',
       pjmApiKey: 'def456',
+    });
+  });
+
+  it('preserves spaces in an ISO Express password', async () => {
+    expect(await parse({ ISONE_USERNAME: ' test ', ISONE_PASSWORD: ' example ' })).toMatchObject({
+      isoneUsername: 'test',
+      isonePassword: ' example ',
     });
   });
 

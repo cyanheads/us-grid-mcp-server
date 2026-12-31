@@ -72,7 +72,8 @@ const CARETS = /\n *\^+ *(?=\n|$)/g;
 export function withoutQuotedLine(error: unknown): unknown {
   if (!(error instanceof McpError)) return error;
   const [message = ''] = error.message.split('\n\nLINE ');
-  return new McpError(error.code, message, error.data, {
+  const { binderMessage: _, ...data } = error.data ?? {};
+  return new McpError(error.code, message, data, {
     cause: error,
     ...(error.literals && { literals: error.literals }),
   });
@@ -81,8 +82,7 @@ export function withoutQuotedLine(error: unknown): unknown {
 /** The gate's error in this server's words. A missing table takes the hint in the tool's contract. */
 export function toCallerError(error: unknown, sql: string): unknown {
   if (!(error instanceof McpError)) return error;
-  // `binderMessage` is the message again, with the line it quotes.
-  const { binderMessage: _, recovery, ...data } = error.data ?? {};
+  const { binderMessage, recovery, ...data } = error.data ?? {};
   const options = { cause: error, ...(error.literals && { literals: error.literals }) };
   if (data.reason === 'non_select_statement') {
     const clearer = notSelectError(sql, options);
@@ -93,12 +93,21 @@ export function toCallerError(error: unknown, sql: string): unknown {
   }
   const hint = (recovery as { hint?: unknown } | undefined)?.hint;
   if (typeof hint !== 'string') return error;
+  // Keep the caller's line without restoring DuckDB's list of function signatures.
+  const line = typeof binderMessage === 'string' ? binderMessage.lastIndexOf('\n\nLINE ') : -1;
+  const message =
+    typeof binderMessage === 'string' && line >= 0 && !error.message.includes('\n\nLINE ')
+      ? error.message + binderMessage.slice(line)
+      : error.message;
   return new McpError(
     error.code,
-    error.message.replace(QUOTED_DESCRIBE, '$1').replace(CARETS, ''),
+    message.replace(QUOTED_DESCRIBE, '$1').replace(CARETS, ''),
     {
       ...data,
-      recovery: { hint: hint.replaceAll(GENERIC_DESCRIBE_TOOL, 'usgrid_dataframe_describe') },
+      // Default hints are marked by identity. Preserve that mark for the tool's errors[].
+      recovery: hint.includes(GENERIC_DESCRIBE_TOOL)
+        ? { hint: hint.replaceAll(GENERIC_DESCRIBE_TOOL, 'usgrid_dataframe_describe') }
+        : recovery,
     },
     options,
   );

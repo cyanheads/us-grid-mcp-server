@@ -9,6 +9,9 @@ import { normalizeEnv, parseEnvConfig } from '@cyanheads/mcp-ts-core/config';
 import type { OperatorId } from '@/services/grid/types.js';
 import { OPERATOR_IDS, parseOperatorId } from '@/services/operators/operator-ids.js';
 
+/** A blank array or number must not silently remove a filter. Text fields opt in individually. */
+export const inputHandling = { blankAsUnset: false } as const;
+
 /** `parseEnvConfig` drops an empty string. A value of only spaces needs the same treatment. */
 const trimmed = <T extends z.ZodType>(schema: T) =>
   z.preprocess((value) => (typeof value === 'string' ? value.trim() || undefined : value), schema);
@@ -34,6 +37,13 @@ const disabledMarkets = z
 
 const ServerConfigSchema = z.object({
   eiaApiKey: trimmed(z.string().optional()).describe('EIA API v2 key.'),
+  isoneUsername: trimmed(z.string().optional()).describe('ISO Express username.'),
+  isonePassword: z
+    .preprocess(
+      (value) => (typeof value === 'string' && !value.trim() ? undefined : value),
+      z.string().optional(),
+    )
+    .describe('ISO Express password.'),
   pjmApiKey: trimmed(z.string().optional()).describe('PJM Data Miner 2 key.'),
   disabledMarkets: trimmed(disabledMarkets).describe('Operators switched off.'),
   dataframeDropEnabled: trimmed(z.stringbool().default(false)).describe(
@@ -43,6 +53,8 @@ const ServerConfigSchema = z.object({
 
 const ENV_NAMES = {
   eiaApiKey: 'EIA_API_KEY',
+  isoneUsername: 'ISONE_USERNAME',
+  isonePassword: 'ISONE_PASSWORD',
   pjmApiKey: 'PJM_API_KEY',
   disabledMarkets: 'USGRID_DISABLED_MARKETS',
   dataframeDropEnabled: 'USGRID_DATAFRAME_DROP_ENABLED',

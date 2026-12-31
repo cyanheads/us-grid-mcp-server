@@ -100,7 +100,8 @@ export const dataframeQueryTool = tool('usgrid_dataframe_query', {
       reason: 'sql_read_only',
       code: JsonRpcErrorCode.ValidationError,
       when: 'The SQL names a file as a table, or tries to write.',
-      recovery: 'Read only the stored tables, by the name in the dataset field of the result.',
+      recovery:
+        'Read only the stored tables. Pass the name from dataset to usgrid_dataframe_describe to check its columns.',
       thrownBy: 'service',
     },
     {
@@ -116,7 +117,7 @@ export const dataframeQueryTool = tool('usgrid_dataframe_query', {
       code: JsonRpcErrorCode.ValidationError,
       when: 'The query plan uses an operation outside the read-only set.',
       recovery:
-        'Rewrite with joins, aggregates, window functions, and CTEs over the stored tables.',
+        'Write one SELECT over the stored tables. Joins, aggregates, window functions, and CTEs work.',
       thrownBy: 'service',
     },
     {
@@ -136,6 +137,14 @@ export const dataframeQueryTool = tool('usgrid_dataframe_query', {
       thrownBy: 'service',
     },
     {
+      reason: 'query_out_of_memory',
+      code: JsonRpcErrorCode.DatabaseError,
+      when: 'The query ran out of memory. Concurrent queries share the same memory.',
+      recovery:
+        'Wait for other queries to finish and retry, or filter rows before joining or aggregating and select fewer columns.',
+      thrownBy: 'service',
+    },
+    {
       reason: 'query_timeout',
       code: JsonRpcErrorCode.Timeout,
       when: 'The query ran past the time one call has.',
@@ -152,7 +161,7 @@ export const dataframeQueryTool = tool('usgrid_dataframe_query', {
       .min(1)
       .max(MOST_SQL_CHARACTERS)
       .describe(
-        "One SELECT. Tables are the df_ names returned in dataset. For the hourly gap between real-time and day-ahead prices, stage them with interval \"hourly\" and join the table to itself on location_id and interval_start, with market_type 'real_time' on one side and 'day_ahead' on the other. interval_start is UTC without a zone, so the last six hours are WHERE interval_start > (now() - INTERVAL 6 HOUR) AT TIME ZONE 'UTC'.",
+        "One SELECT. Tables are the df_ names returned in dataset. For the hourly gap between real-time and day-ahead prices, stage them with interval \"hourly\" and join the table to itself on location_id and interval_start, with market_type 'real_time' on one side and 'day_ahead' on the other. The query runs in UTC. For the last six hours use WHERE interval_start > now() - INTERVAL 6 HOUR.",
       ),
     limit: z
       .number()

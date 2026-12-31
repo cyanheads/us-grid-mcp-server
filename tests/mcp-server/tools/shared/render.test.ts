@@ -184,7 +184,7 @@ describe('renderFields', () => {
     it('stays in its own item of the list, line breaks and all', () => {
       const message = 'Thunder Storm Alert\r\n\r\n# issued\n- at 16:05';
       expect(render({ message, outcome: 'ok' })).toBe(
-        '- **message:** Thunder Storm Alert\\\n\\\n\\# issued\\\n\\- at 16:05\n- **outcome:** ok',
+        '- **message:** Thunder Storm Alert&#13;\\\n&#13;\\\n\\# issued\\\n\\- at 16:05\n- **outcome:** ok',
       );
     });
 

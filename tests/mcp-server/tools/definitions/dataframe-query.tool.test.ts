@@ -4,7 +4,7 @@
  * @module tests/mcp-server/tools/definitions/dataframe-query
  */
 
-import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { databaseError, JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { describe, expect, it, vi } from 'vitest';
 import { dataframeQueryTool } from '@/mcp-server/tools/definitions/dataframe-query.tool.js';
 import { restoreClockAfterEach, stopClock } from '../../../helpers/clock.js';
@@ -93,6 +93,7 @@ describe('a result', () => {
   it.each([
     ['a pipe', 'A | B | C'],
     ['line breaks', 'one\ntwo\n\nthree'],
+    ['carriage returns', 'one\r\ntwo\rthree'],
     ['a row of a table', '|\n| --- |\n| forged |'],
     ['emphasis and code', '**bold** _it_ `code` ~~gone~~ \\'],
     ['a link, an image, and a tag', '[a](https://x.test) ![b](https://x.test/p.png) <img src=x>'],
@@ -174,6 +175,23 @@ describe('a result', () => {
 
 describe('pages', () => {
   const NUMBERS = 'SELECT i::INTEGER AS i FROM range(250) t(i) ORDER BY i';
+
+  it('keeps repeated names aligned with the values on every page', async () => {
+    const { store, table } = await openHours();
+    const sql = `SELECT price, loss AS price FROM ${table} ORDER BY interval_start`;
+    const columns = ['price', 'price_1'];
+    for (const [offset, price, loss] of [
+      [0, 34.77, 1.62],
+      [1, 33.3, 1.56],
+      [2, 32.72, null],
+    ] as const) {
+      const page = await ask(store, { sql, limit: 1, offset });
+      expect(page.structured).toMatchObject({ columns, rows: [{ price, price_1: loss }] });
+      expect(shownTables(page.text)).toEqual([
+        { columns, rows: [[String(price), String(loss ?? 'NULL')]] },
+      ]);
+    }
+  });
 
   it('are of 100 rows, and next_offset walks them to the end', async () => {
     const { store } = await openHours();
@@ -264,6 +282,23 @@ describe('pages', () => {
 
 describe('a refusal', () => {
   const { NotFound, ServiceUnavailable, Timeout, ValidationError } = JsonRpcErrorCode;
+
+  it('explains how to reduce memory use and leaves the table available', async () => {
+    const { store, table } = await openHours();
+    vi.spyOn(store.bridge, 'query').mockRejectedValueOnce(
+      databaseError('Query ran out of memory.', { reason: 'query_out_of_memory' }),
+    );
+    const sql = `SELECT price FROM ${table}`;
+    const error = toldError(await ask(store, { sql }));
+    expect(error).toMatchObject({
+      code: JsonRpcErrorCode.DatabaseError,
+      data: {
+        reason: 'query_out_of_memory',
+        recovery: { hint: expect.stringContaining('filter rows') },
+      },
+    });
+    expect(shownRows(await ask(store, { sql }))).toHaveLength(3);
+  });
 
   it.each([
     ['invalid_sql', ValidationError, 'SELECT prise FROM T', 'usgrid_dataframe_describe'],

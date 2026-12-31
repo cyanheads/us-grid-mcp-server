@@ -13,6 +13,7 @@ import {
   runToolContract,
 } from '@cyanheads/mcp-ts-core/testing';
 import { onTestFinished, vi } from 'vitest';
+import { inputHandling } from '@/config/server-config.js';
 import {
   type CanvasBridge,
   getCanvasBridge,
@@ -70,7 +71,7 @@ export function openTableStore({
       runToolContract(
         { ...tool, handler: (parsed, ctx) => tool.handler(parsed, shareState(ctx)) },
         input,
-        { context },
+        { context, input: inputHandling },
       ),
     async stage(request) {
       const result = await bridge.stage(start(), request);
