@@ -41,6 +41,7 @@ import type {
   LocationRecord,
   MarketType,
   OperatorModule,
+  PriceCoverage,
   PriceRow,
   RegionRef,
   RenewableForecastRow,
@@ -59,6 +60,7 @@ import {
 } from '@/services/net/csv.js';
 import {
   type FailedRead,
+  failedRead,
   fetchFrom,
   lastModifiedMs,
   parseReply,
@@ -68,6 +70,7 @@ import {
 import type { Pacers } from '@/services/net/pacers.js';
 import { readCached, readUnits, UnitCache, type UnitResult } from '@/services/net/unit-cache.js';
 import { openZip } from '@/services/net/zip.js';
+import { pricedIds } from './caiso-coverage.js';
 import { holesInLoad, isMeasured } from './load-rows.js';
 import { noFeed, type OperatorBudgets } from './operator-deps.js';
 import { postedBeforeMs, readNewestPrices } from './price-days.js';
@@ -472,8 +475,6 @@ interface ListedNode {
 }
 
 const WESTERN_POINT = 'ELAP_';
-/** Day-ahead reserve points exist only for the utilities in CAISO's day-ahead market. */
-const DAY_AHEAD_MARK = 'IRDR_';
 
 function locationType(id: string, apnodeType: string): LocationRecord['type'] {
   if (id.startsWith(WESTERN_POINT)) return 'western_load_point';
@@ -1076,21 +1077,68 @@ export function createCaiso({ budgets, pacers }: CaisoDeps): OperatorModule {
       bytes: (records) => records.length * 250,
       load: async (scope) => {
         const lists = await Promise.all(LOCATION_REPORTS.map((asked) => listNodes(asked, scope)));
-        const nodes = lists.flat();
-        const ids = new Set(nodes.map(({ id }) => id));
-        return nodes.map(({ id, name, type }): LocationRecord => {
-          const isRealTimeOnly =
-            id.startsWith(WESTERN_POINT) && !ids.has(id.replace(WESTERN_POINT, DAY_AHEAD_MARK));
-          return {
+        return lists.flat().map(
+          ({ id, name, type }): LocationRecord => ({
             id,
             name,
             type: locationType(id, type),
             market: 'CAISO',
-            marketTypes: isRealTimeOnly ? ['real_time'] : ['real_time', 'day_ahead'],
-          };
-        });
+            marketTypes: ['real_time', 'day_ahead'],
+          }),
+        );
       },
     });
+
+  const samples = new UnitCache<ReadonlySet<string>>(budgets.locations);
+
+  /** Only discovery needs these files. Price reads always use the dates requested. */
+  const priceCoverage = async (call: CallScope): Promise<PriceCoverage> => {
+    const now = Date.now();
+    const today = localDate(now, ZONE);
+    const tomorrow = dayBounds(addDays(today, 1), ZONE);
+    const dam = now >= dayAheadExpectedAtMs(tomorrow.startMs) ? tomorrow : dayBounds(today, ZONE);
+    const rtEnd = hourOf(now);
+    const samplesFor = [
+      {
+        type: 'day_ahead',
+        ...dam,
+        address:
+          'https://oasis.caiso.com/oasisapi/GroupZip?resultformat=6&groupid=DAM_LMP_GRP&version=12',
+      },
+      {
+        type: 'real_time',
+        startMs: rtEnd - HOUR_MS,
+        endMs: rtEnd,
+        address: `${OASIS}&${MARKETS.real_time.query}&grp_type=ALL`,
+      },
+    ] as const;
+    const coverage: PriceCoverage = {};
+    for (const { type, startMs, endMs, address } of samplesFor) {
+      const url = `${address}&startdatetime=${oasisTime(startMs)}&enddatetime=${oasisTime(endMs)}`;
+      const report = `CAISO all-node ${type} prices`;
+      const costMs = 5_000;
+      try {
+        const ids = await samples.read(call, {
+          key: `CAISO:coverage:${type}:${startMs}`,
+          costMs,
+          bytes: (ids) => ids.size * 100,
+          ttlMs: type === 'day_ahead' ? DAY_MS : HOUR_MS,
+          load: (scope) =>
+            fetchFrom(pacers.caisoOasis, scope, { url, report, costMs }, async (reply) =>
+              pricedIds(
+                await reply.bytes(),
+                { ...MARKETS[type], type, report, startMs, endMs },
+                scope.signal,
+              ),
+            ),
+        });
+        coverage[type] = { startMs, ids };
+      } catch (error) {
+        failedRead(error, call);
+      }
+    }
+    return coverage;
+  };
 
   const requireCaiso = (region: RegionRef): void => {
     if (region.key !== REGION) throw noFeed('CAISO', region);
@@ -1100,6 +1148,7 @@ export function createCaiso({ budgets, pacers }: CaisoDeps): OperatorModule {
     id: 'CAISO',
     timeZone: ZONE,
     locations: readLocations,
+    priceCoverage,
 
     coverage(_kind, { key }, nowMs) {
       if (key !== REGION) return;

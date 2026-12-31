@@ -8,12 +8,14 @@
 import { describe, expect, it } from 'vitest';
 import type { ServerConfig } from '@/config/server-config.js';
 import { findLocationsTool } from '@/mcp-server/tools/definitions/find-locations.tool.js';
+import { findPriceSpikesTool } from '@/mcp-server/tools/definitions/find-price-spikes.tool.js';
 import { getConditionsTool } from '@/mcp-server/tools/definitions/get-conditions.tool.js';
+import { getPricesTool } from '@/mcp-server/tools/definitions/get-prices.tool.js';
 import { restoreClockAfterEach } from '../../../helpers/clock.js';
 import { fixtureBytes } from '../../../helpers/fixtures.js';
 import type { Site } from '../../../helpers/market.js';
 import { toldError } from '../../../helpers/surfaces.js';
-import { checkedData, ERCOT_HOST, zipReply } from '../../../helpers/tool-sites.js';
+import { checkedData, ERCOT_HOST, noOasisData, zipReply } from '../../../helpers/tool-sites.js';
 import { csv, down } from '../../../helpers/upstream.js';
 import { HOSTS, openGrid } from '../../../helpers/whole-grid.js';
 import { buildZip } from '../../../helpers/zip.js';
@@ -84,6 +86,131 @@ const ALL_DOWN = {
   'docs.misoenergy.org': down,
   'www.iso-ne.com': down,
 };
+
+describe('CAISO price coverage', () => {
+  const ask = { query: '0096WD_7_N001', market: 'CAISO' };
+  const known = '0096WD_7_N001';
+  const report = (dam: boolean, edit = (text: string) => text) => {
+    const start = Date.parse(dam ? '2026-12-24T08:00Z' : '2026-12-24T06:00Z');
+    const header = `INTERVALSTARTTIME_GMT,INTERVALENDTIME_GMT,NODE,MARKET_RUN_ID,LMP_TYPE,GRP_TYPE,${dam ? 'MW' : 'VALUE'},GROUP`;
+    const ids = [
+      '0096WD_7_N002',
+      'TH_SP15_GEN-APND',
+      'TH_NP15_GEN-APND',
+      'TH_ZP26_GEN-APND',
+      'DLAP_PGAE-APND',
+      'DLAP_SCE-APND',
+      'DLAP_SDGE-APND',
+      'DLAP_VEA-APND',
+      ...(dam ? ['ELAP_SCL-APND'] : [known]),
+    ];
+    const step = dam ? 3600000 : 300000;
+    const rows = ids.flatMap((id, index) =>
+      Array.from(
+        { length: dam ? 24 : 12 },
+        (_, i) =>
+          `${new Date(start + i * step).toISOString()},${new Date(start + (i + 1) * step).toISOString()},${id},${dam ? 'DAM' : 'RTM'},LMP,${id.endsWith('-APND') ? 'ALL_APNODES' : 'ALL'},0,${index + 1}`,
+      ),
+    );
+    return zipReply(
+      buildZip([
+        { name: '20261224_20261224_PRC_LMP_DAM_MCE_v12.csv', text: 'ignore', method: 99 },
+        {
+          // Keep the fake pacer clock independent of Node's off-thread decompressor.
+          method: 0,
+          name: dam
+            ? '20261224_20261224_PRC_LMP_DAM_LMP_v12.csv'
+            : '20261223_20261223_PRC_INTVL_LMP_RTM_LMP_23_v3.csv',
+          text: edit([header, ...rows, ''].join('\n')),
+        },
+      ]),
+    );
+  };
+  const gridFor = (edit?: (text: string) => string) => {
+    const site: Site = (url, request) => {
+      if (url.searchParams.get('groupid') === 'DAM_LMP_GRP') return report(true, edit);
+      if (url.searchParams.get('grp_type') === 'ALL') return report(false);
+      if (url.searchParams.has('node')) return zipReply(noOasisData());
+      return caisoLists(url, request);
+    };
+    return openGrid(NOW, { [HOSTS.caisoOasis]: site });
+  };
+  it('reports actual samples for both listed and bundled IDs, reused across searches', async () => {
+    const grid = gridFor();
+    const found = foundIn(await grid.run(findLocationsTool, ask));
+    expect(found.matches[0]?.market_types).toEqual(['real_time']);
+    expect(found.notice).toContain('2026-12-24');
+    expect(grid.asked()).toHaveLength(4);
+    const bundled = foundIn(await grid.run(findLocationsTool, { ...ask, query: 'Seattle' }));
+    expect(bundled.matches.find((m) => m.id === 'ELAP_SCL-APND')?.market_types).toEqual([
+      'day_ahead',
+    ]);
+    expect(grid.asked()).toHaveLength(0);
+    const neither = foundIn(await grid.run(findLocationsTool, { ...ask, query: 'ELAP_BHBA-APND' }));
+    expect(neither.matches[0]?.market_types).toEqual([]);
+    expect(neither.matches[0]?.available).toContain('usgrid_get_prices');
+    expect(neither.notice).toContain('only the hour');
+  });
+  it('keeps the day-ahead sample when a hub splits off-peak hours into a separate ID', async () => {
+    const grid = gridFor((text) => {
+      const extra = text
+        .split('\n')
+        .filter((line) => line.includes('TH_SP15_GEN-APND'))
+        .map((line, i) =>
+          line
+            .replace('GEN-APND', i < 8 ? 'GEN_OFFPEAK-APND' : 'GEN_ONPEAK-APND')
+            .replace(',0,2', i < 8 ? ',0,10' : ',0,11'),
+        );
+      return `${text}${extra.join('\n')}\n`;
+    });
+    const found = foundIn(await grid.run(findLocationsTool, ask));
+    expect(found.matches[0]?.market_types).toEqual(['real_time']);
+  });
+  it.each([
+    ['missing hour', (s: string) => s.slice(0, s.lastIndexOf('\n', s.length - 2) + 1)],
+    [
+      'duplicate hour',
+      (s: string) => s.replace('T08:00:00.000Z,2026-12-24T09', 'T09:00:00.000Z,2026-12-24T10'),
+    ],
+    ['other day', (s: string) => s.replaceAll('2026-12-24', '2026-12-22')],
+    ['unpriced row', (s: string) => s.replace(',ALL,0,', ',ALL,,')],
+    ['missing single nodes', (s: string) => s.replaceAll(',ALL,', ',ALL_APNODES,')],
+    [
+      'partial list',
+      (s: string) =>
+        s
+          .split('\n')
+          .filter((line) => !line.includes('TH_NP15_GEN-APND'))
+          .join('\n'),
+    ],
+    ['unreadable report', () => '<error/>\n'],
+  ] as const)('does not infer absence from a %s', async (_, edit) => {
+    const found = foundIn(await gridFor(edit).run(findLocationsTool, ask));
+    expect(found.matches[0]?.market_types).toEqual(['real_time', 'day_ahead']);
+    expect(found.notice).toContain('day_ahead coverage is unknown');
+  });
+  it('suggests checking only an unconfirmed id, even with the same empty OASIS reply', async () => {
+    const grid = gridFor();
+    const locations = [`CAISO:${known}`, 'CAISO:HYDA_LNODEBDX'];
+    const input = { start: '2026-12-20', end: '2026-12-20', market_type: 'day_ahead' };
+    const { results } = checkedData<{ results: { guidance: string }[] }>(
+      await grid.run(getPricesTool, { ...input, locations }),
+    );
+    expect(results[0]?.guidance).toContain('no day-ahead prices');
+    expect(results[1]?.guidance).toContain('check the id');
+    for (const id of locations) {
+      const { markets } = checkedData<{ markets: { guidance: string }[] }>(
+        await grid.run(findPriceSpikesTool, {
+          ...input,
+          where: [id],
+          only_named: true,
+          include_context: false,
+        }),
+      );
+      expect(markets[0]?.guidance.includes('check the id')).toBe(id === locations[1]);
+    }
+  });
+});
 
 /* ── Matches ────────────────────────────────────────────────────────── */
 
@@ -211,6 +338,30 @@ describe('a match', () => {
 });
 
 describe('a search as people type or paste it', () => {
+  it('puts a whole interface name before a partial market match and honors filters', async () => {
+    const grid = openSome();
+    const query = 'PJM interface';
+    const first = foundIn(await grid.run(findLocationsTool, { query, limit: 1 }));
+    expect(first.matches.map(({ id }) => id)).toEqual(['NYISO:PJM']);
+    expect(first.next_offset).toBe(1);
+    const rest = foundIn(await grid.run(findLocationsTool, { query, offset: 1 }));
+    expect(rest.matches.map(({ id }) => id)).toEqual(['WEST INT HUB']);
+    const hubs = foundIn(await grid.run(findLocationsTool, { query, types: ['hub'] }));
+    expect(hubs.matches.map(({ id }) => id)).toEqual(['WEST INT HUB']);
+  });
+
+  it.each([
+    ['Hanover, NH', ['.Z.NEWHAMPSHIRE', 'ISNE:4002', 'ISNE']],
+    ['Rockingham County, NH', ['.Z.NEWHAMPSHIRE', 'ISNE:4002', 'ISNE']],
+    ['NW', ['BPAT', 'SCL']],
+    ['Capital (Zone F)', ['CAPITL', 'NYIS:ZONF']],
+  ] as const)('finds the price and region matches for %s', async (query, ids) => {
+    const { matches } = foundIn(
+      await openGrid(NOW, ALL_DOWN).run(findLocationsTool, { query, limit: 100 }),
+    );
+    expect(matches.map(({ id }) => id)).toEqual(expect.arrayContaining([...ids]));
+  });
+
   it.each([
     ['SP15', ['SP-15', 'sp–15', ' sp 15 ', '“SP15”']],
     ['Zone J', ['zone–j', 'ZONE\u00a0J', '‘Zone J’']],
@@ -231,6 +382,7 @@ describe('a search as people type or paste it', () => {
     ['PJM RTO', ['PJM', 'PJM']],
     ['Zone J (NYC)', ['N.Y.C.', 'NYIS:ZONJ']],
     ['NYISO Zone J', ['N.Y.C.', 'NYIS:ZONJ']],
+    ['Capital (Zone F)', ['CAPITL', 'NYIS:ZONF']],
     ['Commonwealth Edison (PJM:CE)', ['PJM:CE', 'PJM:CE']],
     ['the ERCOT grid', ['ERCO', 'ERCO']],
     ['Dairyland Power Company', ['MISO:0001', 'MISO:0001']],
@@ -257,6 +409,13 @@ describe('a search as people type or paste it', () => {
       await openSome().run(findLocationsTool, { query: 'Zone J', market: '', types: [] }),
     );
     expect(matches[0]).toMatchObject({ id: 'N.Y.C.', market: 'NYISO' });
+  });
+
+  it.each(['', '   '])('does not drop a malformed types filter %j', async (types) => {
+    const result = await openSome().run(findLocationsTool, { query: 'Zone J', types });
+    expect(result.isError).toBe(true);
+    expect(result.structured).toMatchObject({ error: { data: { reason: 'invalid_arguments' } } });
+    expect(result.text).toContain('types');
   });
 
   it('refuses a market that isn’t one', async () => {
@@ -297,7 +456,7 @@ describe('pages', () => {
     expect(over.notice).toContain('limit 501 is over the maximum, so 500 was used.');
     expect(over.matches).toHaveLength(57);
     const at = foundIn(await grid.run(findLocationsTool, { ...ASK, limit: 500 }));
-    expect(at).not.toHaveProperty('notice');
+    expect(at.notice).not.toContain('over the maximum');
     // Exactly as many as there are leaves no page after it.
     const all = foundIn(await grid.run(findLocationsTool, { ...ASK, limit: 57 }));
     expect(all.matches).toHaveLength(57);

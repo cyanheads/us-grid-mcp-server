@@ -1546,7 +1546,45 @@ describe('the location list', () => {
       listZip(url.searchParams.get('queryname') === 'ATL_PNODE' ? nodes : points);
   const askLocations = (module: OperatorModule, call: CallScope) => module.locations(call);
 
-  it('has the points in effect, by kind, and the markets each has prices in', async () => {
+  it.each([
+    ['2026-03-08T09:00Z', '2026-03-08T08:00Z', '2026-03-09T07:00Z'],
+    ['2026-10-31T21:00Z', '2026-11-01T07:00Z', '2026-11-02T08:00Z'],
+  ])(
+    'requests the latest day expected by %s and keeps the lists after a failed sample',
+    async (at, start, end) => {
+      const market = openMarket(createCaiso, at, status(404));
+      expect(await market.call(async (operator, call) => operator.priceCoverage?.(call))).toEqual(
+        {},
+      );
+      const [dam, rt] = market.asked();
+      expect(dam?.searchParams.get('groupid')).toBe('DAM_LMP_GRP');
+      expect(dam && oasisQuery(dam)).toMatchObject({ startMs: utc(start), endMs: utc(end) });
+      expect(rt && oasisQuery(rt)).toMatchObject({
+        market: 'RTM',
+        startMs: utc(at) - 3600000,
+        endMs: utc(at),
+      });
+      market.site = lists(LIST);
+      expect((await market.call(askLocations)).map((point) => point.id)).toContain('0096WD_7_N001');
+    },
+  );
+
+  it('propagates cancellation of discovery instead of reporting an unknown market', async () => {
+    const market = openMarket(createCaiso, '2026-12-24T07:00Z', (_, req) =>
+      delayed(10000, new Response(''), req),
+    );
+    const { call, leave } = startCall();
+    const reason = new DOMException('left', 'AbortError');
+    const pending = market.module.priceCoverage?.(call);
+    if (!pending) throw new Error('CAISO did not check coverage');
+    const failure = rejection(pending);
+    await vi.advanceTimersByTimeAsync(1000);
+    leave(reason);
+    expect(await settle(failure)).toBe(reason);
+    expect(market.asked()).toHaveLength(1);
+  });
+
+  it('has the points in effect by kind, without guessing availability from reserve points', async () => {
     const market = openMarket(createCaiso, '2026-12-24T06:17:46Z', lists(LIST));
     const found = await market.call(askLocations);
     const both = ['real_time', 'day_ahead'];
@@ -1554,8 +1592,7 @@ describe('the location list', () => {
       ['OTMESA_2_PL1X3-APND', 'node', both],
       ['TH_SP15_GEN-APND', 'hub', both],
       ['DLAP_SCE-APND', 'load_zone', both],
-      ['ELAP_PGE-APND', 'western_load_point', ['real_time']],
-      // Its utility is in CAISO's day-ahead market, which the `IRDR_` point shows.
+      ['ELAP_PGE-APND', 'western_load_point', both],
       ['ELAP_PACW-APND', 'western_load_point', both],
       ['IRDR_PACW-APND', 'node', both],
       ['0096WD_7_N001', 'node', both],
